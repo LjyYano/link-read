@@ -359,7 +359,7 @@ pub fn validate_preferences(value: &Value) -> Result<()> {
     }
     if !fields(
         value,
-        &["version", "preferences", "language", "theme", "reading"],
+        &["version", "preferences", "language", "theme", "reading", "updates"],
         &["version"],
     ) || value["version"] != 1
     {
@@ -488,6 +488,18 @@ pub fn validate_preferences(value: &Value) -> Result<()> {
             {
                 return Err(invalid());
             }
+        }
+    }
+    if let Some(updates) = obj.get("updates") {
+        if !updates.is_null()
+            && (!fields(
+                updates,
+                &["autoCheck", "autoDownload"],
+                &["autoCheck", "autoDownload"],
+            ) || !updates["autoCheck"].is_boolean()
+                || !updates["autoDownload"].is_boolean())
+        {
+            return Err(invalid());
         }
     }
     if serde_json::to_vec(value).map_err(|_| invalid())?.len() > PREFERENCES_LIMIT {
@@ -1135,6 +1147,15 @@ mod tests {
         let mut bad_size = with_reading.clone();
         bad_size["reading"]["fontSize"] = json!(30);
         assert!(save_preferences(dir.path(), &bad_size).is_err());
+
+        let mut with_updates = with_reading.clone();
+        with_updates["updates"] = json!({"autoCheck": true, "autoDownload": false});
+        save_preferences(dir.path(), &with_updates).unwrap();
+        assert_eq!(load_preferences(dir.path()).unwrap(), with_updates);
+
+        let mut bad_updates = with_updates.clone();
+        bad_updates["updates"]["autoDownload"] = json!("yes");
+        assert!(save_preferences(dir.path(), &bad_updates).is_err());
     }
     #[test]
     fn journal_round_trips_cli_reasoning_effort_and_rejects_invalid_values() {

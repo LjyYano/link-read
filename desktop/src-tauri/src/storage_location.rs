@@ -842,6 +842,20 @@ pub fn switch_library(
     Ok((target_path, result))
 }
 
+fn is_icloud_dataless(meta: &fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const SF_DATALESS: u32 = 0x4000_0000;
+        meta.file_type().is_file() && (meta.st_flags() & SF_DATALESS) != 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
 pub fn count_icloud_placeholders(library: &Path) -> usize {
     let Ok(entries) = fs::read_dir(library) else {
         return 0;
@@ -855,13 +869,20 @@ pub fn count_icloud_placeholders(library: &Path) -> usize {
             continue;
         }
         let path = entry.path();
-        if fs::symlink_metadata(&path)
-            .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
-        {
-            if let Ok(children) = fs::read_dir(&path) {
-                for child in children.flatten() {
-                    if child.file_name().to_string_lossy().ends_with(".icloud") {
-                        pending += 1;
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if is_icloud_dataless(&meta) {
+                pending += 1;
+                continue;
+            }
+            if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+                if let Ok(children) = fs::read_dir(&path) {
+                    for child in children.flatten() {
+                        if child.file_name().to_string_lossy().ends_with(".icloud")
+                            || fs::symlink_metadata(child.path())
+                                .is_ok_and(|child_meta| is_icloud_dataless(&child_meta))
+                        {
+                            pending += 1;
+                        }
                     }
                 }
             }

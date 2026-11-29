@@ -8,11 +8,12 @@ import {
   exportSubtitles, generateArticle, listArticles, loadPreferencesNative, loadTaskJournal,
   normalizeGenerationFailure, openVideo, pickSubtitle, providerNames, readSubtitleClipboard,
   resolveSubtitlePath, savePastedSubtitle, savePreferencesNative, saveTaskJournal, setNativeLanguage,
-  updateArticleState,
+  syncMenuContext, updateArticleState,
   type Article, type ArticleStatePatch, type DownloadedSubtitles, type Library, type LibrarySwitchResult,
   type Progress, type SubtitleExportFormat, type ToolStatus,
 } from "./api"
 import { AppUpdateDialog } from "./AppUpdateDialog"
+import { menuStatusForUpdate, type UpdateInstallBlocker } from "./appUpdateState"
 import { ArticleDetailsDialog } from "./ArticleDetailsDialog"
 import { defaultAsr, loadAsrOptions } from "./asrSettings"
 import { defaultCliPreferences, loadCliPreferences } from "./cliModels"
@@ -54,6 +55,10 @@ import { SerialTaskQueue } from "./taskQueue"
 import { loadThemeMode, resolveTheme, saveThemeMode, type ThemeMode } from "./themeState"
 import { TitleBar } from "./TitleBar"
 import { ToastBanner } from "./ToastBanner"
+import {
+  loadUpdatePreferences, normalizeUpdatePreferences, saveUpdatePreferencesLocal,
+  type UpdatePreferences,
+} from "./updatePreferences"
 import { useAppUpdates } from "./useAppUpdates"
 import { useContinueReading } from "./useContinueReading"
 import { useLinkPreview } from "./useLinkPreview"
@@ -148,6 +153,7 @@ async function persistNativeEnvelope(next: {
   language: LanguageSettings
   theme: ThemeMode
   reading: ReadingPreferences
+  updates: UpdatePreferences
 }) {
   await savePreferencesNative({
     version: 1,
@@ -155,6 +161,7 @@ async function persistNativeEnvelope(next: {
     language: next.language,
     theme: next.theme,
     reading: next.reading,
+    updates: next.updates,
   })
 }
 
@@ -207,6 +214,7 @@ function App() {
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(loadThemeMode)
   const [reading, setReading] = useState<ReadingPreferences>(loadReadingPreferences)
+  const [updatePreferences, setUpdatePreferences] = useState<UpdatePreferences>(loadUpdatePreferences)
   const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches)
   const [appNotice, setAppNotice] = useState("")
   const [screen, setScreen] = useState<Screen>("create")
@@ -229,6 +237,8 @@ function App() {
   themeModeRef.current = themeMode
   const readingRef = useRef(reading)
   readingRef.current = reading
+  const updatePreferencesRef = useRef(updatePreferences)
+  updatePreferencesRef.current = updatePreferences
   const preferencesWriteQueue = useRef<Promise<void>>(Promise.resolve())
   const [readerTheme, setReaderTheme] = useState<ReaderTheme>()
   const [readerLeadingSlot, setReaderLeadingSlot] = useState<HTMLDivElement | null>(null)
@@ -250,6 +260,7 @@ function App() {
             language: next,
             theme: themeModeRef.current,
             reading: readingRef.current,
+            updates: updatePreferencesRef.current,
           })
         } catch {
           const message = tr("无法保存语言设置，请重试。")
@@ -281,6 +292,7 @@ function App() {
             language: languageRef.current,
             theme: next,
             reading: readingRef.current,
+            updates: updatePreferencesRef.current,
           })
         } catch {
           const message = tr("无法保存外观设置，请重试。")
@@ -313,6 +325,7 @@ function App() {
             language: languageRef.current,
             theme: themeModeRef.current,
             reading: next,
+            updates: updatePreferencesRef.current,
           })
         } catch {
           const message = tr("无法保存阅读设置，请重试。")
@@ -332,6 +345,38 @@ function App() {
       readingRef.current = next
       setReaderTheme(undefined)
       setReading(next)
+    })
+  }
+
+  function changeUpdatePreferences(nextOrPatch: UpdatePreferences | Partial<UpdatePreferences>): Promise<void> {
+    return enqueuePreferencesWrite(async () => {
+      const next = normalizeUpdatePreferences({ ...updatePreferencesRef.current, ...nextOrPatch })
+      if (isTauri()) {
+        try {
+          await persistNativeEnvelope({
+            preferences: preferencesRef.current,
+            language: languageRef.current,
+            theme: themeModeRef.current,
+            reading: readingRef.current,
+            updates: next,
+          })
+        } catch {
+          const message = tr("无法保存更新设置，请重试。")
+          setAppNotice(message)
+          throw new Error(message)
+        }
+      }
+      try {
+        saveUpdatePreferencesLocal(next)
+      } catch {
+        if (!isTauri()) {
+          const message = tr("无法保存更新设置，请重试。")
+          setAppNotice(message)
+          throw new Error(message)
+        }
+      }
+      updatePreferencesRef.current = next
+      setUpdatePreferences(next)
     })
   }
   const [youtubePrompt, setYoutubePrompt] = useState<YoutubeSubtitlePrompt>()
@@ -432,7 +477,6 @@ function App() {
   const existingArticle = duplicate?.article
     ? library?.articles.find(item => item.id === duplicate.article?.id) ?? duplicate.article : undefined
   const existingTask = matchingTask(duplicate?.key)
-  const canInstallUpdate = !busy && !journalLoading
 
   function askConfirm(options: { title: string; message: string; confirmLabel?: string; danger?: boolean }): Promise<boolean> {
     return new Promise(resolve => {
@@ -451,17 +495,31 @@ function App() {
     if (settingsLeaveGuard.current.confirm(action)) action()
   }
 
-  const update = useAppUpdates(
-    () => canInstallUpdate && !submitting.current && !(screen === "settings" && settingsLeaveGuard.current?.isDirty()),
-    async () => {
+  function getUpdateInstallBlocker(): UpdateInstallBlocker | undefined {
+    if (busy || submitting.current) return "tasks"
+    if (journalLoading) return "journal"
+    if (screen === "settings" && settingsLeaveGuard.current?.isDirty()) return "unsavedSettings"
+    return undefined
+  }
+
+  const update = useAppUpdates({
+    preferences: updatePreferences,
+    preferencesReady,
+    getInstallBlocker: getUpdateInstallBlocker,
+    saveBeforeRestart: async () => {
       if (journalReady.current) await persistJournal()
       await flushReadingPositions()
     },
-  )
+  })
 
   const handleMenu = useEffectEvent((action: string) => {
     const modalOpen = Boolean(document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'))
-    if (action === "check-updates") { update.check(); return }
+    if (action === "check-updates") {
+      setQuickOpen(false)
+      setTaskCenterOpen(false)
+      update.check(true)
+      return
+    }
     if (action === "quick-open") {
       if (quickOpen) { setQuickOpen(false); return }
       if (!taskCenterOpen && !modalOpen) showQuickOpen()
@@ -541,6 +599,12 @@ function App() {
             setReading(nextReading)
             try { saveReadingPreferencesLocal(nextReading) } catch {}
           }
+          if (envelope.updates && typeof envelope.updates === "object") {
+            const nextUpdates = normalizeUpdatePreferences(envelope.updates)
+            updatePreferencesRef.current = nextUpdates
+            setUpdatePreferences(nextUpdates)
+            try { saveUpdatePreferencesLocal(nextUpdates) } catch {}
+          }
           try { localStorage.removeItem(storageKey) } catch {}
         } else {
           const legacy = readLegacyLocalPreferences()
@@ -550,6 +614,7 @@ function App() {
               language: languageRef.current,
               theme: themeModeRef.current,
               reading: readingRef.current,
+              updates: updatePreferencesRef.current,
             })
             if (!active) return
             preferencesRef.current = legacy.value
@@ -900,6 +965,7 @@ function App() {
           language: languageRef.current,
           theme: themeModeRef.current,
           reading: readingRef.current,
+          updates: updatePreferencesRef.current,
         })
       } else {
         localStorage.setItem(storageKey, JSON.stringify(next))
@@ -1555,14 +1621,40 @@ function App() {
   const sourceNeedsAsr = !hasDownloadedSubtitles && !sourceNeedsYoutubeCookies
     && sourceReadiness.result?.status === "needs_asr" && !preferences.asr.enabled
 
+  const activeTasks = activeTaskCount(jobs)
+  const menuModalOpen = Boolean(
+    update.dialogOpen || detailsArticle || exportArticle || pendingConfirm || closeConfirmOpen
+    || youtubePrompt || quickOpen || taskCenterOpen,
+  )
+  const menuUpdateStatus = menuStatusForUpdate(update.status)
+  const menuUpdatePhase = menuUpdateStatus.phase
+  const menuUpdateVersion = menuUpdateStatus.version ?? null
+  const menuUpdatePercent = menuUpdateStatus.percent ?? null
+
+  useEffect(() => {
+    if (!isTauri()) return
+    void syncMenuContext({
+      inReader: screen === "reader",
+      modalOpen: menuModalOpen,
+      activeTasks,
+      update: {
+        phase: menuUpdatePhase,
+        version: menuUpdateVersion,
+        percent: menuUpdatePercent,
+      },
+    }).catch(() => {})
+  }, [screen, menuModalOpen, activeTasks, menuUpdatePhase, menuUpdateVersion, menuUpdatePercent])
+
   return (
     <div className="app-shell">
       <TitleBar
         screen={screen}
-        taskCount={activeTaskCount(jobs)}
+        taskCount={activeTasks}
         unreadTasks={unreadTaskIds.length}
         themeMode={themeMode}
         resolvedTheme={resolvedAppTheme}
+        updateStatus={update.status}
+        onUpdateAction={update.openDialog}
         onToggleTheme={next => {
           void changeTheme(next).catch(() => {})
         }}
@@ -1614,7 +1706,11 @@ function App() {
           <Settings preferences={preferences} onSave={configure} leaveGuard={settingsLeaveGuard} target={settingsTarget}
             language={language} onLanguageChange={changeLanguage} languageError={languageError}
             theme={themeMode} onThemeChange={changeTheme} resolvedAppTheme={resolvedAppTheme}
-            reading={reading} onReadingChange={changeReading} unifiedHeader
+            reading={reading} onReadingChange={changeReading}
+            updatePreferences={updatePreferences} onUpdatePreferencesChange={changeUpdatePreferences}
+            updates={update}
+            updateInstallBlocker={busy || submitting.current ? "tasks" : journalLoading ? "journal" : undefined}
+            unifiedHeader
             busy={busy} storageVersion={storageVersion}
             onStorageChanged={handleStorageChanged} onSyncRefresh={refreshLibrary}
             onTokenChanged={() => setApiTokenVersion(current => current + 1)}
@@ -1647,9 +1743,16 @@ function App() {
           onImportSubtitles={() => { setYoutubePrompt(undefined); setTaskCenterOpen(false); setScreen("create"); void pick() }}
           onClose={() => setYoutubePrompt(undefined)} />
       )}
-      {update.prompt && !youtubePrompt && !detailsArticle && !exportArticle && !pendingConfirm && !closeConfirmOpen && !quickOpen && !taskCenterOpen && (
-        <AppUpdateDialog prompt={update.prompt} busy={!canInstallUpdate} onClose={update.dismiss}
-          onCheck={() => update.check()} onInstall={() => void update.install()} />
+      {update.dialogOpen && !pendingConfirm && !closeConfirmOpen && (
+        <AppUpdateDialog
+          status={update.status}
+          currentVersion={update.currentVersion}
+          blocker={getUpdateInstallBlocker()}
+          onClose={update.dismissDialog}
+          onCheck={() => update.check(true)}
+          onDownload={() => void update.download()}
+          onInstall={() => void update.install()}
+        />
       )}
       {taskCenterOpen && <TaskCenter jobs={jobs} reviewedIds={reviewedTasks} onReviewed={markReviewed}
         completed={completedArticles(library?.articles ?? [], completedArticleIds)}

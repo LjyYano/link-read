@@ -175,6 +175,161 @@
   .article-original { flex-direction: column; gap: 3px; }
   .article-dialog { max-height: calc(100dvh - 24px); }
 }
+
+.update-dialog {
+  width: min(360px, calc(100vw - 28px));
+  border-radius: 20px;
+}
+.update-dialog-compact {
+  width: min(308px, calc(100vw - 28px));
+}
+.update-dialog-with-notes {
+  width: min(416px, calc(100vw - 28px));
+}
+.update-dialog-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 24px 22px 20px;
+}
+.update-dialog-icon-wrap {
+  width: 60px;
+  height: 60px;
+  margin-bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.update-dialog-icon {
+  width: 60px;
+  height: 60px;
+  border-radius: 14px;
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.16));
+}
+.update-dialog-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+.update-dialog-message {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+  max-width: 340px;
+}
+.update-dialog-spinner {
+  flex-shrink: 0;
+}
+.update-dialog-progress {
+  width: 100%;
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+}
+.update-dialog-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  overflow: hidden;
+}
+.update-dialog-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width 140ms ease;
+}
+.update-dialog-progress-fill.is-indeterminate {
+  width: 38%;
+  animation: update-progress-slide 1.2s ease-in-out infinite;
+}
+.update-dialog-progress-meta {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.update-dialog-notes {
+  width: 100%;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  text-align: start;
+}
+.update-dialog-notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.update-dialog-notes-body {
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+.update-dialog-blocker {
+  width: 100%;
+  margin: 2px 0 0;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.update-dialog-error {
+  width: 100%;
+  margin: 2px 0 0;
+  text-align: center;
+}
+.update-dialog-actions {
+  width: 100%;
+  margin-top: 10px;
+}
+.update-dialog-btn-full {
+  width: 100%;
+  min-height: 36px;
+  border-radius: var(--radius-pill);
+  font-weight: 600;
+}
+.update-dialog-btn-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+.update-dialog-btn-row button {
+  min-height: 36px;
+  border-radius: var(--radius-pill);
+  font-weight: 600;
+}
+@keyframes update-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
 @media (prefers-reduced-motion: reduce) {
   .article-dialog[open], .article-dialog::backdrop { animation: none; }
+  .update-dialog-progress-fill, .update-dialog-progress-fill.is-indeterminate {
+    transition: none;
+    animation: none;
+  }
 }

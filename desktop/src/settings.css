@@ -607,6 +607,64 @@
 .storage-switch-val small { color: var(--muted); font-size: 12px; }
 .storage-switch-note { font-size: 12px; line-height: 1.6; color: var(--muted); margin: 0; }
 
+.update-settings-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+.update-settings-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.update-settings-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  flex-shrink: 0;
+}
+.update-settings-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.update-settings-meta strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.update-settings-meta span {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.update-settings-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.update-settings-actions button {
+  min-height: 32px;
+  padding-inline: 12px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.update-settings-blocker {
+  margin-top: -4px;
+}
+
 .settings-card-save {
   margin-top: 18px;
   padding-top: 16px;

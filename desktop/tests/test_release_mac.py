@@ -32,6 +32,15 @@ def test_update_feed_rejects_a_signature_bound_to_a_different_version(tmp_path):
     assert metadata["platforms"]["darwin-aarch64"] == {
         "url": f"{assets}/LinkRead-macos-arm64.app.tar.gz", "signature": signature,
     }
+    assert "notes" not in metadata
+
+    noted = release["manifest"](
+        "0.1.0", "aarch64", assets, archive, public_data,
+        notes="  - Added menu bar icon\n  - Added background auto-download  ",
+        pub_date="2026-11-29T06:00:00Z",
+    )
+    assert noted["notes"] == "- Added menu bar icon\n  - Added background auto-download"
+    assert noted["pub_date"] == "2026-11-29T06:00:00Z"
     with pytest.raises(ValueError, match="版本与发布版本不匹配"):
         release["manifest"]("0.2.0", "aarch64", assets, archive, public_data)
 

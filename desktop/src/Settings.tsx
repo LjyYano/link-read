@@ -16,6 +16,8 @@ import type { ReadingPreferences } from "./readingPreferences"
 import { SettingsHelp } from "./SettingsHelp"
 import { SettingsSecretField } from "./SettingsSecretField"
 import { StorageSettingsCard } from "./StorageSettingsCard"
+import { UpdateSettingsCard } from "./UpdateSettingsCard"
+import type { UpdateInstallBlocker } from "./appUpdateState"
 import type { GenerationSettingsGate } from "./generationSettings"
 import {
   dirtySettingsTabs, formSaveBarState, instantSaveStatus, isLoopbackBaseUrl, saveSettingsDraft,
@@ -23,6 +25,8 @@ import {
   type FormSettingsTabId, type InstantSaveState, type Preferences, type SettingsDraft, type SettingsTabId,
 } from "./settingsState"
 import type { ResolvedTheme, ThemeMode } from "./themeState"
+import type { UpdatePreferences } from "./updatePreferences"
+import type { AppUpdatesController } from "./useAppUpdates"
 import { YoutubeCookiesPanel } from "./YoutubeCookiesPanel"
 import { defaultYoutubeCookies } from "./youtubeCookies"
 import "./settings.css"
@@ -43,7 +47,8 @@ function tabForField(field: string): SettingsTarget {
 
 export function Settings({ preferences, onSave, onBack, onTokenChanged, settingsGate, settingsRecovery,
   leaveGuard, target, language, onLanguageChange, languageError, theme, onThemeChange, resolvedAppTheme,
-  reading, onReadingChange, unifiedHeader = false, busy = false, storageVersion = 0,
+  reading, onReadingChange, updatePreferences, onUpdatePreferencesChange, updates, updateInstallBlocker,
+  unifiedHeader = false, busy = false, storageVersion = 0,
   onStorageChanged, onSyncRefresh }: {
   preferences: Preferences
   onSave: (preferences: Preferences) => Promise<void> | void
@@ -61,6 +66,10 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   resolvedAppTheme: ResolvedTheme
   reading: ReadingPreferences
   onReadingChange: (reading: ReadingPreferences) => void | Promise<void>
+  updatePreferences?: UpdatePreferences
+  onUpdatePreferencesChange?: (next: UpdatePreferences) => void | Promise<void>
+  updates?: AppUpdatesController
+  updateInstallBlocker?: UpdateInstallBlocker
   unifiedHeader?: boolean
   busy?: boolean
   storageVersion?: number
@@ -437,6 +446,11 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     return applyInstantPreference(() => onReadingChange(next))
   }
 
+  function applyUpdatePreferences(next: UpdatePreferences) {
+    if (!onUpdatePreferencesChange) return Promise.resolve()
+    return applyInstantPreference(() => onUpdatePreferencesChange(next))
+  }
+
   const dirtyTabs = dirtySettingsTabs(draft, baseline)
   const generalSaveStatus = instantSaveStatus({
     instantSaveState: activeTab === "general" ? instantSaveState : "idle",
@@ -550,6 +564,15 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
             storageVersion={storageVersion}
             onStorageChanged={onStorageChanged}
             onSyncRefresh={onSyncRefresh}
+          />
+        )}
+        {updates && updatePreferences && onUpdatePreferencesChange && (
+          <UpdateSettingsCard
+            value={updatePreferences}
+            onChange={next => { void applyUpdatePreferences(next) }}
+            updates={updates}
+            installBlocker={updateInstallBlocker ?? (dirty || saving || asrTesting ? "unsavedSettings" : undefined)}
+            disabled={saving}
           />
         )}
       </div>

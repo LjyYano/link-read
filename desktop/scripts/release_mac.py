@@ -2,6 +2,7 @@
 
 import argparse
 from base64 import b64decode
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -75,7 +76,7 @@ def minisign_data(encoded):
     return b64decode(lines[1], validate=True)
 
 
-def manifest(version, arch, assets_base, archive, public_data):
+def manifest(version, arch, assets_base, archive, public_data, notes=None, pub_date=None):
     signature = archive.with_suffix(".gz.sig").read_text(encoding="ascii").strip()
     signed_data = minisign_data(signature)
     if len(signed_data) != 74 or public_data[2:10] != signed_data[2:10]:
@@ -84,10 +85,15 @@ def manifest(version, arch, assets_base, archive, public_data):
     version_field = f"version:{version}".encode("ascii")
     if not signed_comment or version_field not in signed_comment[0].split(b"\t"):
         raise ValueError("更新包签名中的版本与发布版本不匹配。")
-    return {"version": version, "platforms": {f"darwin-{arch}": {
+    payload = {"version": version, "platforms": {f"darwin-{arch}": {
         "url": f"{assets_base.rstrip('/')}/{quote(archive.name)}",
         "signature": signature,
     }}}
+    if notes is not None and str(notes).strip():
+        payload["notes"] = str(notes).strip()
+    if pub_date:
+        payload["pub_date"] = pub_date
+    return payload
 
 
 def notarize(submission, staple_target, credentials):
@@ -133,7 +139,14 @@ def main():
     parser.add_argument("--assets-base", type=https_url, help="文件下载目录，默认使用本仓库的 v<版本号> Release")
     parser.add_argument("--public-key", required=True, type=Path, help="Tauri 更新公钥 .pub 文件")
     parser.add_argument("--first-dmg", action="store_true", help="首次发行仅制作 DMG 与同版本更新清单，仍内置更新公钥")
+    notes_group = parser.add_mutually_exclusive_group()
+    notes_group.add_argument("--notes", help="写入 latest.json 的版本更新说明文本")
+    notes_group.add_argument("--notes-file", type=Path, help="从 UTF-8 文本文件读取写入 latest.json 的更新说明")
     options = parser.parse_args()
+    release_notes = options.notes
+    if options.notes_file is not None:
+        release_notes = options.notes_file.expanduser().read_text(encoding="utf-8")
+    pub_date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     if sys.platform != "darwin" or platform.machine() not in TARGETS:
         raise ValueError("请在目标架构对应的 macOS 环境运行发布构建。")
@@ -185,12 +198,17 @@ def main():
         notarize(app_zip, app, credentials)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
         if options.first_dmg:
-            metadata = {"version": version, "platforms": {}}
+            metadata = {"version": version, "pub_date": pub_date, "platforms": {}}
+            if release_notes and release_notes.strip():
+                metadata["notes"] = release_notes.strip()
             artifacts = [dmg]
         else:
             staged_archive = directory / archive.name
             sign_update(app, staged_archive, version, private_key)
-            metadata = manifest(version, arch, assets_base, staged_archive, public_data)
+            metadata = manifest(
+                version, arch, assets_base, staged_archive, public_data,
+                notes=release_notes, pub_date=pub_date,
+            )
             artifacts = [dmg, archive, signature]
         build_dmg(app, dmg, product, identity, credentials, directory)
         if not options.first_dmg:

@@ -16,12 +16,57 @@ function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
 
 export const setNativeLanguage = (language: Locale) => invoke<void>("set_ui_language", { language })
 
-export type AppUpdateCheck =
-  | { status: "unconfigured" }
-  | { status: "current"; currentVersion: string }
-  | { status: "available"; currentVersion: string; version: string }
+export type MenuUpdateStatusPayload = {
+  phase: "idle" | "checking" | "available" | "downloading" | "ready" | "installing"
+  version?: string | null
+  percent?: number | null
+}
 
+export type MenuContextPatch = {
+  inReader?: boolean
+  modalOpen?: boolean
+  activeTasks?: number
+  update?: MenuUpdateStatusPayload
+}
+
+export const syncMenuContext = (patch: MenuContextPatch) =>
+  invokeNative<void>("sync_menu_context", { patch })
+
+export type UpdateReleaseInfo = {
+  currentVersion: string
+  version: string
+  notes?: string | null
+  pubDate?: string | null
+  sizeBytes?: number | null
+}
+
+export type UpdateStartupInfo = {
+  currentVersion: string
+  configured: boolean
+  readyUpdate: UpdateReleaseInfo | null
+}
+
+export type UpdateDownloadProgress = {
+  downloadedBytes: number
+  totalBytes: number | null
+  percent: number | null
+}
+
+export type AppUpdateCheck =
+  | { status: "unconfigured"; currentVersion: string }
+  | { status: "current"; currentVersion: string }
+  | { status: "available"; currentVersion: string; version: string; notes?: string | null; pubDate?: string | null }
+  | { status: "ready"; currentVersion: string; version: string; notes?: string | null; pubDate?: string | null; sizeBytes?: number | null }
+
+export const getAppUpdateInfo = () => invokeNative<UpdateStartupInfo>("get_app_update_info")
 export const checkAppUpdate = () => invokeNative<AppUpdateCheck>("check_app_update")
+export const downloadAppUpdate = (
+  version: string,
+  onProgress: (progress: UpdateDownloadProgress) => void,
+) => {
+  const progress = new Channel<UpdateDownloadProgress>(onProgress)
+  return invokeNative<UpdateReleaseInfo>("download_app_update", { version, progress })
+}
 export const installAppUpdate = (version: string) => invokeNative<void>("install_app_update", { version })
 
 export type Provider = "codex" | "claude" | "api"

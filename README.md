@@ -28,7 +28,7 @@
 
 **Can I read offline?** Yes. Your library stays on your Mac, and you can read and export saved articles offline. If you use a cloud AI provider to generate an article, it receives the subtitle text and may charge for processing it.
 
-**How do I update?** LinkRead checks for a new version at launch. You can also choose **LinkRead → Check for Updates…** from the Mac menu bar.
+**How do I update?** Official releases check for updates automatically and download verified updates in the background, showing an **Upgrade** button when ready. You can also check manually from the Mac menu bar (**LinkRead → Check for Updates…**), the status bar icon, or **Settings → General**.
 
 ---
 
