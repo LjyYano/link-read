@@ -196,6 +196,64 @@ export const listSystemFonts = () => invoke<string[]>("list_system_fonts")
 export const pickExecutable = (title: string) => invoke<string | null>("pick_executable", { title, uiLanguage: locale() })
 export const loadReadingPosition = (key: string) => invoke<unknown>("load_reading_position", { key })
 export const saveReadingPosition = (key: string, position: unknown) => invoke<void>("save_reading_position", { key, position })
+export type SyncedReadingPosition = {
+  readingKey: string
+  activeTab: "summary" | "mindmap" | "transcript" | "keywords" | "highlights" | "shownotes"
+  updatedAt: number
+}
+export const listReadingPositions = () => invoke<SyncedReadingPosition[]>("list_reading_positions")
+
+export type StorageMode = "default" | "icloud" | "custom"
+export type StorageLocationStatus = {
+  mode: StorageMode
+  activePath: string
+  defaultPath: string
+  icloudPath: string | null
+  icloudAvailable: boolean
+  customPath: string | null
+  isInIcloudDrive: boolean
+  envOverride: boolean
+  articleCount: number
+}
+export type LibraryTargetInspection = {
+  mode: StorageMode
+  currentPath: string
+  targetPath: string
+  sameLocation: boolean
+  currentArticleCount: number
+  currentPositionCount: number
+  targetExists: boolean
+  targetArticleCount: number
+  targetOtherEntries: number
+  isIcloudTarget: boolean
+}
+export type LibrarySwitchResult = {
+  status: StorageLocationStatus
+  migratedArticles: number
+  skippedArticles: number
+  migratedPositions: number
+  previousPath: string
+}
+export type IcloudSyncResult = {
+  triggered: boolean
+  pendingPlaceholders: number
+}
+
+export const getStorageLocation = () => invoke<StorageLocationStatus>("get_storage_location")
+export const pickLibraryFolder = () => invoke<string | null>("pick_library_folder", { uiLanguage: locale() })
+export const inspectLibraryTarget = (mode: StorageMode, customPath?: string | null) =>
+  invoke<LibraryTargetInspection>("inspect_library_target", {
+    mode,
+    ...(customPath ? { customPath } : {}),
+  })
+export const switchLibraryLocation = (mode: StorageMode, migrate: boolean, customPath?: string | null) =>
+  invoke<LibrarySwitchResult>("switch_library_location", {
+    mode,
+    migrate,
+    ...(customPath ? { customPath } : {}),
+  })
+export const openLibraryFolder = () => invoke<void>("open_library_folder")
+export const syncIcloudLibrary = () => invoke<IcloudSyncResult>("sync_icloud_library")
 
 // Token lives in a private app-data file (mode 0600), not Keychain or localStorage.
 // It is only loaded into the Settings form on explicit navigation to that screen.

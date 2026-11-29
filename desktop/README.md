@@ -14,7 +14,9 @@
 - 默认使用本机已登录的 Codex CLI。可在「设置」填写可执行文件的绝对路径，留空时会检查 `PATH`、Homebrew 和常见的用户目录。
 - Claude Code 沿用核心的 bare API 模式，从启动环境读取 `ANTHROPIC_API_KEY`。从 Finder 打开的 App 通常读不到 shell 配置文件里设置的环境变量。
 - 视频需要有可获取的字幕。字幕和 AI 请求失败时会显示错误。可以取消正在生成的任务，也可以在尚未启动前取消排队任务；失败和取消后均可重试，已完整保存的阶段产物会复用。已完成的文章只显示「已完成」与日期，不再保留 100% 进度条。未完成任务会保存到本地；重启后等待点击「继续」，不会自动启动模型或语音识别。
-- 应用资料库默认位于 `~/Library/Application Support/com.yano.linkread/library`。新归档以纯数据 JSON（`manifest.json`、`transcript.json`、`note.json` 等）保存，不再在生成时落盘 `article.html`；同时向后兼容旧归档里的 `article.html`，迁移不修改已有资料。阅读页 HTML 在打开阅读、浏览器查看或导出 HTML 时按当前阅读设置动态渲染并缓存为可丢弃的 `.reader.html`。也可以在启动 App 时通过 `LINKREAD_DESKTOP_LIBRARY` 指定已有资料库的绝对路径。
+- 应用资料库默认位于 `~/Library/Application Support/com.yano.linkread/library`。在「设置 → 通用 → 存储与同步」可在**默认位置**、**iCloud Drive（`iCloud Drive/LinkRead`）**和**自定义文件夹**之间切换；启动时设置了 `LINKREAD_DESKTOP_LIBRARY` 环境变量则优先使用环境变量路径。
+- 切换保存位置前会先核对两边已有文章数并确认：可选择「迁移已有文章和阅读进度并切换」（合并复制文章且不覆盖目标已有同源文章，原目录保留作为备份）或「仅切换位置，不迁移」（适合另一台 Mac 直接接入已有的 iCloud Drive 资料库）。生成任务运行或更新安装期间不允许切换。
+- 随保存位置保存并同步的内容包括每篇文章的纯数据 JSON 归档（`manifest.json`、`transcript.json`、`note.json`、封面、`.reading-state.json`、`.article-details.json`、`.source-metadata.json` 等）以及阅读位置（`.reading-positions/`，按 `updatedAt` 保留最新进度并跨设备支持首页「继续阅读」）。API 密钥、YouTube 认证、未完成任务队列、音频转写缓存（`.asr`）、生成暂存与批次检查点、书架索引和阅读渲染 HTML 缓存始终隔离在本机应用数据目录的私有运行缓存中，不会写入或同步到 iCloud Drive。切换回应用窗口或点击「立即同步」时会自动刷新最新书架内容。新归档不再在生成时落盘 `article.html`，同时向后兼容旧归档里的 `article.html`，迁移不修改已有资料。
 
 ## 开发
 

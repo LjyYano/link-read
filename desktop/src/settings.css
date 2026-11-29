@@ -56,6 +56,7 @@
 }
 .settings-form { flex: 1; display: flex; flex-direction: column; min-width: 0; gap: 16px; }
 .settings-form [role="tabpanel"][hidden] { display: none; }
+.settings-panel-stack { display: grid; gap: 16px; }
 .settings-card {
   flex: 0 0 auto;
   min-width: 0;
@@ -552,6 +553,59 @@
   font-size: 12px;
   line-height: 1.5;
 }
+
+.storage-mode-segmented { max-width: 440px; }
+.storage-status-badge { display: inline-flex; align-items: center; gap: 6px; }
+.storage-path-control { display: grid; gap: 10px; align-items: stretch; }
+.storage-path-value {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+.storage-path-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.storage-article-count {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  margin-inline-start: auto;
+}
+.storage-path-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.storage-path-actions .secondary {
+  min-height: 32px;
+  padding-inline: 11px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.storage-path-loading { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.storage-notice { color: var(--settings-success); font-size: 12px; line-height: 1.6; margin: 0; }
+.storage-switch-dialog { width: min(500px, calc(100vw - 28px)); }
+.storage-switch-summary {
+  display: grid;
+  gap: 8px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 12px;
+}
+.storage-switch-row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: baseline; }
+.storage-switch-key { color: var(--muted); font-weight: 500; }
+.storage-switch-val { color: var(--ink); overflow-wrap: anywhere; line-height: 1.5; }
+.storage-switch-val small { color: var(--muted); font-size: 12px; }
+.storage-switch-note { font-size: 12px; line-height: 1.6; color: var(--muted); margin: 0; }
 
 .settings-card-save {
   margin-top: 18px;

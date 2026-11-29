@@ -112,11 +112,24 @@ def save_cache(path: Path, value: dict) -> None:
         pass
 
 
-def cached_reader(article: Path, signature: str, *, reading_signature: str = "") -> dict | None:
-    cached = article.with_name(".reader.html")
+def reader_cache_paths(article: Path, cache_dir: Path | None = None) -> tuple[Path, Path]:
+    """Return (html_path, manifest_path) for an article's disposable reader cache."""
+    if cache_dir is None:
+        return article.with_name(".reader.html"), article.with_name(READER_MANIFEST)
+    readers_root = cache_dir / "readers"
+    article_hash = sha256(article.parent.name.encode("utf-8")).hexdigest()
+    folder = readers_root / article_hash
+    if cache_dir.is_symlink() or readers_root.is_symlink() or folder.is_symlink():
+        raise LinkReadError("阅读缓存路径不可用")
+    return folder / "reader.html", folder / READER_MANIFEST
+
+
+def cached_reader(article: Path, signature: str, *, reading_signature: str = "",
+                  cache_dir: Path | None = None) -> dict | None:
+    cached, manifest_path = reader_cache_paths(article, cache_dir)
     if cached.is_symlink():
         raise LinkReadError("阅读缓存路径不可用")
-    manifest = read_cache(article.with_name(READER_MANIFEST), limit=16384)
+    manifest = read_cache(manifest_path, limit=16384)
     if (not manifest or manifest.get("version") != CACHE_VERSION
             or manifest.get("inputs") != signature
             or manifest.get("implementation") != implementation_signature()
@@ -140,9 +153,11 @@ def cached_reader(article: Path, signature: str, *, reading_signature: str = "")
     return {"revision": digest.hexdigest()[:20], "readingKey": manifest["readingKey"]}
 
 
-def remember_reader(article: Path, signature: str, html: str, reading_key: str, *, reading_signature: str = "") -> dict:
+def remember_reader(article: Path, signature: str, html: str, reading_key: str, *,
+                    reading_signature: str = "", cache_dir: Path | None = None) -> dict:
+    _, manifest_path = reader_cache_paths(article, cache_dir)
     digest = sha256(html.encode("utf-8")).hexdigest()
-    save_cache(article.with_name(READER_MANIFEST), {
+    save_cache(manifest_path, {
         "version": CACHE_VERSION, "inputs": signature,
         "implementation": implementation_signature(), "reading": reading_signature,
         "sha256": digest,

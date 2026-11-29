@@ -45,9 +45,14 @@ def file_lock(lock: Path):
 
 
 @contextmanager
-def archive_mutation(library: Path):
+def archive_mutation(library: Path, *, lock_dir: Path | None = None):
     """Serialize state patches and the final archive replacement across sidecars."""
-    with file_lock(library / ".article-state.lock"):
+    root = lock_dir if lock_dir is not None else library
+    if lock_dir is not None:
+        if root.is_symlink():
+            raise LinkReadError("本地缓存目录不可用")
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with file_lock(root / ".article-state.lock"):
         yield
 
 
@@ -62,10 +67,11 @@ def save_reading_state(folder: Path, state: dict[str, bool]) -> None:
 
 
 def patch_reading_state(folder: Path, *, is_read: bool | None = None,
-                        is_starred: bool | None = None) -> dict[str, bool]:
+                        is_starred: bool | None = None,
+                        lock_dir: Path | None = None) -> dict[str, bool]:
     if is_read is None and is_starred is None:
         raise LinkReadError("请选择要更新的阅读状态")
-    with archive_mutation(folder.parent):
+    with archive_mutation(folder.parent, lock_dir=lock_dir):
         state = reading_state(folder)
         for key, value in (("isRead", is_read), ("isStarred", is_starred)):
             if value is not None:

@@ -68,7 +68,7 @@ pub fn valid_source_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-fn folder_source_key(name: &str) -> Option<String> {
+pub fn folder_source_key(name: &str) -> Option<String> {
     let inner = name.strip_suffix(']')?.rsplit_once(" [")?.1;
     valid_source_key(inner).then(|| inner.to_owned())
 }
@@ -91,13 +91,21 @@ fn read_bounded_json(path: &Path, limit: u64) -> Option<serde_json::Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn transcript_source_key(path: &Path) -> Option<String> {
+pub fn transcript_source_key(path: &Path) -> Option<String> {
     let value = read_bounded_json(path, 32 * 1024 * 1024)?;
     let url = value.get("source")?.get("url")?.as_str()?;
     video_links::source_key(url)
 }
 
-fn cached_reading_key(folder: &Path) -> Option<String> {
+fn cached_reading_key(folder: &Path, cache_dir: Option<&Path>, id: &str) -> Option<String> {
+    if let Some(cache) = cache_dir {
+        let reader_dir = crate::protocol::reader_cache_dir(cache, id);
+        if let Some(key) = read_bounded_json(&reader_dir.join(".reader-cache.json"), 64 * 1024)
+            .and_then(|v| v.get("readingKey")?.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+        {
+            return Some(key);
+        }
+    }
     let value = read_bounded_json(&folder.join(".reader-cache.json"), 64 * 1024)?;
     value
         .get("readingKey")?
@@ -257,20 +265,34 @@ pub async fn delete_article(
     id: String,
     reading_key: Option<String>,
 ) -> AppResult<()> {
-    // Do not delete a workspace while a sidecar might still be using it.
-    if lock_unpoisoned(&state.0).active.is_some() {
-        return Err("正在生成文章，请在当前任务结束后再删除".into());
+    // Do not delete a workspace while a sidecar or storage switch might still be using it.
+    {
+        let guard = lock_unpoisoned(&state.0);
+        if guard.active.is_some() {
+            return Err("正在生成文章，请在当前任务结束后再删除".into());
+        }
+        if guard.storage_changing {
+            return Err("正在切换保存位置，请稍后再删除文章".into());
+        }
     }
-    let library = locations.library.clone();
+    let library = locations.library();
+    let cache_dir = locations.cache_dir();
+    let is_default = locations.is_default_library(&library);
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || {
         let fallback_key = article_file(&library, &id)
             .ok()
-            .and_then(|path| path.parent().and_then(cached_reading_key));
-        let result = remove_article_files(&library, &id);
+            .and_then(|path| path.parent().and_then(|folder| cached_reading_key(folder, Some(&cache_dir), &id)));
+        let result = remove_article_files_with_cache(&library, Some(&cache_dir), &id);
         if let Some(key) = reading_key.filter(|k| !k.is_empty()).or(fallback_key) {
             if article_file(&library, &id).is_err() {
-                let _ = durable_state::delete_position(&data, &key);
+                let _ = durable_state::delete_synced_position(
+                    &library,
+                    &data,
+                    &cache_dir,
+                    is_default,
+                    &key,
+                );
             }
         }
         result
@@ -279,8 +301,27 @@ pub async fn delete_article(
     .map_err(|error| details("删除文章失败", error))?
 }
 
+#[cfg(test)]
 pub fn remove_article_files(library: &Path, id: &str) -> AppResult<()> {
-    let _lock = lock_archive(library)?;
+    remove_article_files_with_cache(library, None, id)
+}
+
+pub fn remove_article_files_with_cache(
+    library: &Path,
+    cache_dir: Option<&Path>,
+    id: &str,
+) -> AppResult<()> {
+    let lock_root = match cache_dir {
+        Some(dir) => {
+            if dir.is_symlink() {
+                return Err("本地缓存目录不可用".into());
+            }
+            fs::create_dir_all(dir).map_err(|error| details("无法创建本地缓存目录", error))?;
+            dir
+        }
+        None => library,
+    };
+    let _lock = lock_archive(lock_root)?;
     let path = article_file(library, id)?;
     let folder = path.parent().ok_or("文章目录无效")?;
     let source_key =
@@ -289,6 +330,11 @@ pub fn remove_article_files(library: &Path, id: &str) -> AppResult<()> {
     let backups = library.join(".linkread-backups");
     if fs::symlink_metadata(&backups).is_ok_and(|meta| meta.file_type().is_dir()) {
         let _ = remove_dir_if_real(&backups.join(id));
+    }
+    if let Some(cache) = cache_dir {
+        let reader_dir = crate::protocol::reader_cache_dir(cache, id);
+        let _ = remove_dir_if_real(&reader_dir);
+        cleanup_source_caches_locked(cache, source_key.as_deref(), None)?;
     }
     cleanup_source_caches_locked(library, source_key.as_deref(), None)?;
     Ok(())
@@ -343,7 +389,7 @@ pub async fn delete_task_data(
             }
         }
     }
-    let library = locations.library.clone();
+    let library = locations.library();
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || {
         remove_task_files(
