@@ -3,10 +3,10 @@ import { LoaderCircle } from "lucide-react"
 import appIconUrl from "./assets/app-icon.png"
 import { useArticleDialog } from "./articleDialog"
 import {
-  downloadProgressLabel, installBlockerMessage,
+  downloadProgressLabel, installBlockerMessage, localizedReleaseNotes,
   type AppUpdateStatus, type UpdateInstallBlocker,
 } from "./appUpdateState"
-import { tr } from "./language.ts"
+import { locale, tr } from "./language.ts"
 import "./article-dialog.css"
 
 export function AppUpdateDialog({
@@ -34,7 +34,8 @@ export function AppUpdateDialog({
     || status.kind === "ready" || status.kind === "installing"
     ? status.release
     : undefined
-  const hasNotes = Boolean(release?.notes)
+  const releaseNotes = localizedReleaseNotes(release?.notes, locale())
+  const hasNotes = Boolean(releaseNotes)
   const compact = status.kind === "current" || status.kind === "checking"
     || status.kind === "unconfigured" || status.kind === "checkFailed"
   const blockerText = status.kind === "ready" ? installBlockerMessage(blocker) : undefined
@@ -143,13 +144,13 @@ export function AppUpdateDialog({
           </div>
         )}
 
-        {release?.notes && (
+        {releaseNotes && (
           <div className="update-dialog-notes">
             <div className="update-dialog-notes-head">
               <span>{tr("更新内容")}</span>
-              {release.pubDate && <time>{release.pubDate}</time>}
+              {release?.pubDate && <time>{release.pubDate}</time>}
             </div>
-            <div className="update-dialog-notes-body">{release.notes}</div>
+            <div className="update-dialog-notes-body">{releaseNotes}</div>
           </div>
         )}
 

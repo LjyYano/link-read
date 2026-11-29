@@ -1,5 +1,5 @@
 import type { MenuUpdateStatusPayload, UpdateDownloadProgress, UpdateReleaseInfo } from "./api"
-import { tr } from "./language.ts"
+import { tr, type Locale } from "./language.ts"
 
 export type UpdateCheckFailureReason = "timeout" | "network"
 export type UpdateInstallBlocker = "tasks" | "unsavedSettings" | "journal"
@@ -81,6 +81,27 @@ export function installBlockerMessage(blocker?: UpdateInstallBlocker): string | 
   if (blocker === "unsavedSettings") return tr("设置中有未保存的修改，请先保存或放弃后再升级。")
   if (blocker === "journal") return tr("正在读取任务记录，请稍候再安装更新。")
   return undefined
+}
+
+export function localizedReleaseNotes(notes: string | null | undefined, activeLocale: Locale): string | undefined {
+  const raw = notes?.trim()
+  if (!raw) return undefined
+  const headingPattern = /^#{1,6}\s+(Changelog|What's New|更新日志|更新内容)\s*$/gim
+  const matches = [...raw.matchAll(headingPattern)]
+  if (matches.length < 2) return raw
+  const sections: Partial<Record<Locale, string>> = {}
+  for (let index = 0; index < matches.length; index++) {
+    const match = matches[index]
+    const heading = (match[1] ?? "").toLowerCase()
+    const targetLocale: Locale = heading === "更新日志" || heading === "更新内容" ? "zh-CN" : "en"
+    const start = (match.index ?? 0) + match[0].length
+    const end = index + 1 < matches.length ? (matches[index + 1].index ?? raw.length) : raw.length
+    const body = raw.slice(start, end).trim()
+    if (body && !sections[targetLocale]) {
+      sections[targetLocale] = body
+    }
+  }
+  return sections[activeLocale] ?? sections[activeLocale === "zh-CN" ? "en" : "zh-CN"] ?? raw
 }
 
 export function menuStatusForUpdate(status: AppUpdateStatus): MenuUpdateStatusPayload {

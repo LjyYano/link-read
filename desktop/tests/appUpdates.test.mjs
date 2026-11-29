@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   classifyCheckFailure, downloadProgressLabel, formatUpdateBytes, installBlockerMessage,
-  menuStatusForUpdate, PERIODIC_CHECK_INTERVAL_MS, shouldRunBackgroundCheck, updateErrorMessage,
+  localizedReleaseNotes, menuStatusForUpdate, PERIODIC_CHECK_INTERVAL_MS,
+  shouldRunBackgroundCheck, updateErrorMessage,
 } from "../src/appUpdateState.ts"
 import { setLocale } from "../src/language.ts"
 import {
@@ -93,4 +94,29 @@ test("menu update status, errors, and install blockers map accurately across loc
   assert.match(installBlockerMessage("unsavedSettings") ?? "", /unsaved settings/i)
   assert.equal(installBlockerMessage(undefined), undefined)
   setLocale("zh-CN")
+})
+
+test("localizedReleaseNotes selects matching bilingual changelog section and preserves plain notes", () => {
+  const bilingual = [
+    "### Changelog",
+    "",
+    "1. Added macOS menu bar icon.",
+    "2. Added background update downloads.",
+    "",
+    "### 更新日志",
+    "",
+    "1. 新增 macOS 状态栏常驻图标。",
+    "2. 新增后台自动下载与立即升级按钮。",
+  ].join("\n")
+
+  assert.equal(
+    localizedReleaseNotes(bilingual, "en"),
+    "1. Added macOS menu bar icon.\n2. Added background update downloads.",
+  )
+  assert.equal(
+    localizedReleaseNotes(bilingual, "zh-CN"),
+    "1. 新增 macOS 状态栏常驻图标。\n2. 新增后台自动下载与立即升级按钮。",
+  )
+  assert.equal(localizedReleaseNotes("Single language note", "zh-CN"), "Single language note")
+  assert.equal(localizedReleaseNotes("   ", "en"), undefined)
 })
