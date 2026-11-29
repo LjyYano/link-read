@@ -21,6 +21,15 @@ TARGETS = {"arm64": ("aarch64", "arm64"), "x86_64": ("x86_64", "amd64")}
 NOTARY_API = ("APPLE_API_KEY", "APPLE_API_ISSUER", "APPLE_API_KEY_PATH")
 NOTARY_ACCOUNT = ("APPLE_ID", "APPLE_TEAM_ID", "APPLE_PASSWORD")
 SECRET_ENV_KEYS = ("APPLE_PASSWORD", "APPLE_API_KEY", "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD")
+MACHO_MAGICS = {
+    b"\xfe\xed\xfa\xce",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+}
+NESTED_BUNDLE_SUFFIXES = {".framework", ".bundle", ".app"}
 
 
 def sanitize_error_text(text):
@@ -94,6 +103,65 @@ def manifest(version, arch, assets_base, archive, public_data, notes=None, pub_d
     if pub_date:
         payload["pub_date"] = pub_date
     return payload
+
+
+def is_macho_file(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as handle:
+            return handle.read(4) in MACHO_MAGICS
+    except OSError:
+        return False
+
+
+def find_nested_bundles_and_machos(app):
+    bundles = sorted(
+        (
+            path for path in app.rglob("*")
+            if not path.is_symlink() and path.is_dir() and path.suffix.lower() in NESTED_BUNDLE_SUFFIXES
+        ),
+        key=lambda path: (-len(path.parts), path.as_posix()),
+    )
+    machos = sorted(
+        (path for path in app.rglob("*") if is_macho_file(path)),
+        key=lambda path: path.as_posix(),
+    )
+    return bundles, machos
+
+
+def sync_sidecar_bundle(app, sidecar_src):
+    """Replace Tauri's dereferenced resource copy with a symlink-preserving copy."""
+    if not sidecar_src.is_dir() or not (sidecar_src / "linkread-sidecar").is_file():
+        raise ValueError(f"找不到已签名的 sidecar 目录：{sidecar_src}")
+    resources_dir = app / "Contents" / "Resources"
+    app_sidecar = resources_dir / "sidecar"
+    staged = resources_dir / ".sidecar-staging"
+    if staged.exists() or staged.is_symlink():
+        shutil.rmtree(staged) if staged.is_dir() and not staged.is_symlink() else staged.unlink()
+    try:
+        shutil.copytree(sidecar_src, staged, symlinks=True)
+        if app_sidecar.exists() or app_sidecar.is_symlink():
+            shutil.rmtree(app_sidecar) if app_sidecar.is_dir() and not app_sidecar.is_symlink() else app_sidecar.unlink()
+        staged.replace(app_sidecar)
+    except Exception:
+        if staged.exists() or staged.is_symlink():
+            shutil.rmtree(staged) if staged.is_dir() and not staged.is_symlink() else staged.unlink()
+        raise
+
+
+def verify_app_signatures(app):
+    """Verify the outer app, nested bundles (e.g. Python.framework), and every Mach-O binary."""
+    bundles, machos = find_nested_bundles_and_machos(app)
+    checks = [(app, ["--verify", "--deep", "--strict"])]
+    checks.extend((bundle, ["--verify", "--deep", "--strict"]) for bundle in bundles)
+    checks.extend((binary, ["--verify", "--strict"]) for binary in machos)
+    for target_path, flags in checks:
+        result = subprocess.run(["codesign", *flags, str(target_path)], capture_output=True, text=True)
+        if result.returncode != 0:
+            rel = target_path.relative_to(app.parent).as_posix()
+            detail = sanitize_error_text((result.stderr or result.stdout or "").strip())
+            raise ValueError(f"代码签名校验失败（{rel}）：{detail}")
 
 
 def notarize(submission, staple_target, credentials):
@@ -193,10 +261,15 @@ def main():
             build_env.pop(name, None)
         subprocess.run(["npm", "run", "tauri", "--", "build", "--config", str(override),
                         "--target", target, "--bundles", "app"], cwd=DESKTOP, env=build_env, check=True)
+        sync_sidecar_bundle(app, DESKTOP / "build" / "sidecar" / "dist" / "linkread-sidecar")
+        subprocess.run([
+            "codesign", "--force", "--timestamp", "--options", "runtime", "--sign", identity, str(app),
+        ], check=True)
+        verify_app_signatures(app)
         app_zip = directory / f"{product}.zip"
         subprocess.run(["ditto", "-c", "-k", "--keepParent", app, app_zip], check=True)
         notarize(app_zip, app, credentials)
-        subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+        verify_app_signatures(app)
         if options.first_dmg:
             metadata = {"version": version, "pub_date": pub_date, "platforms": {}}
             if release_notes and release_notes.strip():
