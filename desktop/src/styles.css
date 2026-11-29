@@ -240,6 +240,42 @@ svg { flex-shrink: 0; }
 }
 
 .titlebar .titlebar-tasks { width: auto; min-width: 30px; padding-inline: 6px; gap: 5px; }
+.titlebar-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  margin-inline-end: 4px;
+  padding: 0 10px 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease, transform 120ms ease;
+}
+.titlebar-update-pill:hover {
+  filter: brightness(1.06);
+}
+.titlebar-update-pill:active {
+  transform: scale(0.98);
+}
+.titlebar-update-pill.is-downloading,
+.titlebar-update-pill.is-available {
+  border-color: var(--line);
+  background: var(--tint);
+  color: var(--accent-dark);
+  font-variant-numeric: tabular-nums;
+}
+.titlebar-update-pill.is-downloading:hover,
+.titlebar-update-pill.is-available:hover {
+  filter: none;
+  background: var(--hover);
+}
 .titlebar-task-count {
   min-width: 17px;
   height: 17px;

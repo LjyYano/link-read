@@ -1,7 +1,8 @@
 import type { Ref } from "react"
 import { isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import { ChevronLeft, ListTodo, Monitor, Moon, Search, Settings as SettingsIcon, Sun } from "lucide-react"
+import { ArrowUpCircle, ChevronLeft, ListTodo, LoaderCircle, Monitor, Moon, Search, Settings as SettingsIcon, Sun } from "lucide-react"
+import type { AppUpdateStatus } from "./appUpdateState"
 import { tr } from "./language.ts"
 import { nextThemeMode, type ResolvedTheme, type ThemeMode } from "./themeState"
 import { titlebarMouseDown } from "./titlebarActions"
@@ -14,6 +15,8 @@ export function TitleBar({
   unreadTasks,
   themeMode,
   resolvedTheme,
+  updateStatus,
+  onUpdateAction,
   onToggleTheme,
   onNavigate,
   onBackFromSettings,
@@ -29,6 +32,8 @@ export function TitleBar({
   unreadTasks: number
   themeMode: ThemeMode
   resolvedTheme: ResolvedTheme
+  updateStatus?: AppUpdateStatus
+  onUpdateAction?: () => void
   onToggleTheme: (next: ThemeMode) => void
   onNavigate: (next: "create" | "library") => void
   onBackFromSettings: () => void
@@ -99,6 +104,44 @@ export function TitleBar({
             <div className="titlebar-slot titlebar-slot-actions" ref={readerActionsRef} />
             <span className="titlebar-divider" aria-hidden="true" />
           </>
+        )}
+        {onUpdateAction && updateStatus?.kind === "ready" && (
+          <button
+            className="titlebar-update-pill"
+            type="button"
+            aria-label={tr("立即升级到 LinkRead {0}", updateStatus.release.version)}
+            data-tooltip={tr("LinkRead {0} 已下载就绪，点击立即升级并重启", updateStatus.release.version)}
+            onClick={onUpdateAction}
+          >
+            <ArrowUpCircle size={14} aria-hidden="true" />
+            <span>{tr("立即升级")}</span>
+          </button>
+        )}
+        {onUpdateAction && updateStatus?.kind === "downloading" && (
+          <button
+            className="titlebar-update-pill is-downloading"
+            type="button"
+            aria-label={tr("正在后台下载 LinkRead {0}", updateStatus.release.version)}
+            data-tooltip={updateStatus.progress.percent !== null
+              ? tr("正在后台下载 LinkRead {0} ({1}%)", updateStatus.release.version, updateStatus.progress.percent)
+              : tr("正在后台下载 LinkRead {0}", updateStatus.release.version)}
+            onClick={onUpdateAction}
+          >
+            <LoaderCircle size={13} className="spin" aria-hidden="true" />
+            <span>{updateStatus.progress.percent !== null ? `${updateStatus.progress.percent}%` : tr("下载中")}</span>
+          </button>
+        )}
+        {onUpdateAction && updateStatus?.kind === "available" && (
+          <button
+            className="titlebar-update-pill is-available"
+            type="button"
+            aria-label={tr("发现新版本 LinkRead {0}", updateStatus.release.version)}
+            data-tooltip={tr("发现新版本 LinkRead {0}，点击查看更新", updateStatus.release.version)}
+            onClick={onUpdateAction}
+          >
+            <ArrowUpCircle size={14} aria-hidden="true" />
+            <span>{tr("新版本")}</span>
+          </button>
         )}
         <button
           className="icon-button titlebar-tasks"

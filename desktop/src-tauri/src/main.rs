@@ -56,6 +56,18 @@ fn set_ui_language(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn sync_menu_context(app: AppHandle, patch: desktop_menu::MenuContextPatch) -> AppResult<()> {
+    desktop_menu::sync_context(&app, patch).map_err(|error| details("无法更新菜单状态", error))
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn sync_menu_context(_patch: serde_json::Value) -> AppResult<()> {
+    Ok(())
+}
+
 #[tauri::command]
 async fn check_tool(
     provider: Provider,
@@ -1472,6 +1484,7 @@ fn main() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder
+        .manage(desktop_menu::DesktopMenuState::default())
         .menu(desktop_menu::build)
         .on_menu_event(desktop_menu::dispatch);
     builder
@@ -1505,12 +1518,22 @@ fn main() {
                 env_override.as_deref(),
                 icloud_root.as_deref(),
             );
-            app.manage(Locations::new(data, library, default_library, env_override));
+            #[cfg(target_os = "macos")]
+            let initial_english = desktop_menu::initial_english(&data);
+            let locations = Locations::new(data, library, default_library, env_override);
+            #[cfg(target_os = "macos")]
+            locations.english.store(initial_english, Ordering::Relaxed);
+            app.manage(locations);
+            #[cfg(target_os = "macos")]
+            desktop_menu::setup(app.handle(), initial_english)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             set_ui_language,
+            sync_menu_context,
+            app_updates::get_app_update_info,
             app_updates::check_app_update,
+            app_updates::download_app_update,
             app_updates::install_app_update,
             get_storage_location,
             pick_library_folder,
@@ -1572,6 +1595,13 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to initialize LinkRead")
         .run(|app, event| match event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                desktop_menu::reveal_main_window(app);
+            }
             tauri::RunEvent::ExitRequested { code, api, .. }
                 if code != Some(tauri::RESTART_EXIT_CODE) && app.state::<Generation>().updating() =>
             {

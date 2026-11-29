@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 import stat
 from threading import Lock, Thread
+import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -61,7 +62,8 @@ from .reading_preferences import (
     normalize_reading_preferences, parse_reading_preferences_json, reading_preferences_signature,
 )
 from .reader_cache import (CACHE_VERSION, LIBRARY_INDEX, archive_signature, implementation_signature,
-                           cached_reader, reader_cache_paths, remember_reader, read_cache, save_cache)
+                           cached_reader, materialize_dataless_archive, reader_cache_paths,
+                           remember_reader, read_cache, save_cache)
 
 _STAGING_ONLY_NAMES = frozenset({
     ".ai-checkpoints",
@@ -222,9 +224,9 @@ def _update_article_details(library: Path, article_id: str, values: object, *,
             source_url = canonical_link(source_url)
             with _library_lock(library, cache_dir):
                 article = _article_path(library, article_id)
-                signature = archive_signature(article.parent)
                 if _article_source(article)[2].source.platform != "local":
                     raise LinkReadError("只有本地字幕文章可以关联来源链接")
+                signature = archive_signature(article.parent)
             linked = _linked_appearance(source_url)
             fetched_cover = fetch_cover_bytes(linked.get("thumbnailUrl")) if linked else None
 
@@ -359,15 +361,19 @@ def _library_records(library: Path, *, cache_dir: Path | None = None) -> dict:
                         and previous.get("digest") == _record_digest(record)):
                     entry = previous
                 else:
-                    record = _article_record(article)
-                    # Other tools may edit an archive outside our mutation lock.
-                    # Never attach a cache entry to a signature captured earlier.
-                    after = archive_signature(article.parent)
-                    if after != signature:
+                    for attempt in range(3):
                         record = _article_record(article)
+                        # Other tools or iCloud Drive dataless materialization may
+                        # update file metadata while reading. Never attach a cache
+                        # entry to a signature captured earlier.
+                        after = archive_signature(article.parent)
+                        if after == signature:
+                            break
                         signature = after
-                        if archive_signature(article.parent) != signature:
-                            raise LinkReadError("文章正在更新，请稍后刷新")
+                        if attempt == 1:
+                            time.sleep(0.15)
+                    else:
+                        raise LinkReadError("文章正在更新，请稍后刷新")
                     entry = {"inputs": signature, "record": record, "digest": _record_digest(record)}
                 updated[article_id] = entry
                 articles.append(record)
@@ -408,27 +414,40 @@ def _prepared_reader(article: Path, *, reading: dict | None = None,
     previous = cached_reader(article, signature, reading_signature=reading_sig, cache_dir=cache_dir)
     if previous is not None:
         return previous
-    source, document, raw = _reader_source(article)
-    extras = load_extras(source)
-    metadata = article_metadata(document, source, overview=extras.reading)
-    # Only saved covers and saved cover URLs are read here; opening stays offline.
-    linked = _linked_source(article.parent, raw.source)
-    cover = cover_source(article.parent, linked["thumbnailUrl"] if linked else _source_metadata(raw)["thumbnailUrl"])
-    html = render_html(document, title=metadata["title"], category=metadata["category"],
-                       description=metadata["description"], extras=extras,
-                       reading_state=reading_state(article.parent), edition=load_edition(article.parent, raw),
-                       cover_url=cover, cover_platform=linked.get("platform") if linked else None,
-                       reading_preferences=normalized_reading)
+    if materialize_dataless_archive(article.parent):
+        signature = archive_signature(article.parent)
+        previous = cached_reader(article, signature, reading_signature=reading_sig, cache_dir=cache_dir)
+        if previous is not None:
+            return previous
     cached, _ = reader_cache_paths(article, cache_dir)
     if cached.is_symlink():
         raise LinkReadError("阅读缓存路径不可用")
     if cache_dir is not None:
         cached.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if archive_signature(article.parent) != signature:
-        raise LinkReadError("文章正在更新，请稍后重新打开")
-    write_text(cached, html)
-    return remember_reader(article, signature, html, reading_state_key(document),
-                           reading_signature=reading_sig, cache_dir=cache_dir)
+    for attempt in range(3):
+        source, document, raw = _reader_source(article)
+        extras = load_extras(source)
+        metadata = article_metadata(document, source, overview=extras.reading)
+        # Only saved covers and saved cover URLs are read here; opening stays offline.
+        linked = _linked_source(article.parent, raw.source)
+        cover = cover_source(article.parent, linked["thumbnailUrl"] if linked else _source_metadata(raw)["thumbnailUrl"])
+        html = render_html(document, title=metadata["title"], category=metadata["category"],
+                           description=metadata["description"], extras=extras,
+                           reading_state=reading_state(article.parent), edition=load_edition(article.parent, raw),
+                           cover_url=cover, cover_platform=linked.get("platform") if linked else None,
+                           reading_preferences=normalized_reading)
+        after = archive_signature(article.parent)
+        if after == signature:
+            write_text(cached, html)
+            return remember_reader(article, signature, html, reading_state_key(document),
+                                   reading_signature=reading_sig, cache_dir=cache_dir)
+        signature = after
+        previous = cached_reader(article, signature, reading_signature=reading_sig, cache_dir=cache_dir)
+        if previous is not None:
+            return previous
+        if attempt == 1:
+            time.sleep(0.15)
+    raise LinkReadError("文章正在更新，请稍后重新打开")
 
 
 def _refresh_shownotes(

@@ -240,3 +240,65 @@ def test_continue_reading_rebuilds_old_index_missing_source_identity(tmp_path, m
     calls = track_records(monkeypatch)
     assert desktop._library_records(tmp_path) == expected
     assert calls == ["one"]
+
+
+def test_prepared_reader_succeeds_when_first_read_materializes_icloud_metadata(tmp_path, monkeypatch):
+    """Simulate iCloud Drive dataless materialization changing file ctime on first read."""
+    article = archive(tmp_path)
+    transcript = article.with_name("transcript.json")
+    original_reader_source = desktop._reader_source
+    materialized = {"done": False}
+
+    def materializing_reader_source(path: Path):
+        result = original_reader_source(path)
+        if not materialized["done"]:
+            materialized["done"] = True
+            # First read of an iCloud Drive dataless file updates metadata (ctime/mtime/inode).
+            transcript.write_text(transcript.read_text(encoding="utf-8"), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(desktop, "_reader_source", materializing_reader_source)
+    prepared = desktop._prepared_reader(article)
+    assert prepared["readingKey"] and len(prepared["revision"]) == 20
+    # Subsequent open hits the verified cache immediately with the stabilized signature.
+    monkeypatch.setattr(desktop, "_reader_source", lambda _: pytest.fail("cache should be reused"))
+    assert desktop._prepared_reader(article) == prepared
+
+
+def test_prepared_reader_still_rejects_continuously_mutating_archive(tmp_path, monkeypatch):
+    article = archive(tmp_path)
+    transcript = article.with_name("transcript.json")
+    original_reader_source = desktop._reader_source
+    counter = {"n": 0}
+
+    def mutating_reader_source(path: Path):
+        result = original_reader_source(path)
+        counter["n"] += 1
+        os.utime(transcript, ns=(1_700_000_000_000_000_000 + counter["n"] * 1_000_000,) * 2)
+        return result
+
+    monkeypatch.setattr(desktop, "_reader_source", mutating_reader_source)
+    monkeypatch.setattr(desktop.time, "sleep", lambda _: None)
+    with pytest.raises(LinkReadError, match="文章正在更新"):
+        desktop._prepared_reader(article)
+    assert counter["n"] == 3
+
+
+def test_prepared_reader_pre_materializes_macos_dataless_files_before_rendering(tmp_path, monkeypatch):
+    article = archive(tmp_path)
+    render_calls = []
+    original_render = desktop.render_html
+    materialize_calls = []
+
+    def fake_materialize(folder: Path) -> bool:
+        materialize_calls.append(folder)
+        transcript = folder / "transcript.json"
+        os.utime(transcript, ns=(1_700_000_123_000_000_000, 1_700_000_123_000_000_000))
+        return True
+
+    monkeypatch.setattr(desktop, "materialize_dataless_archive", fake_materialize)
+    monkeypatch.setattr(desktop, "render_html", lambda *a, **kw: (render_calls.append(True), original_render(*a, **kw))[1])
+    prepared = desktop._prepared_reader(article)
+    assert prepared["readingKey"]
+    assert materialize_calls == [article.parent]
+    assert render_calls == [True], "pre-materialization should avoid rendering twice"

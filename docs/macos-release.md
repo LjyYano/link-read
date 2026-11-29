@@ -1,6 +1,6 @@
 # 发布 LinkRead for macOS
 
-由 `npm run release:mac` 构建的正式版在启动后检查一次更新。macOS 菜单中的「LinkRead → 检查更新…」可手动检查。发现新版本后，用户可选「稍后」或「下载并安装」。应用验证签名，安装完成后重新打开。`sh desktop/dev.sh` 和 `npm run app` 供本地开发与测试，使用这些命令构建的版本会显示未启用自动更新。
+由 `npm run release:mac` 构建的正式版会在启动及后台运行时定期检查更新，默认在后台自动下载并校验签名包；完成后标题栏右侧会出现「立即升级」按钮，macOS 顶部应用菜单和右上角状态栏图标菜单也会切换为升级入口。可通过顶部菜单「LinkRead → 检查更新…」、状态栏图标菜单或「设置 → 通用 → 软件更新」手动检查更新，也可在设置中关闭自动检查或自动后台下载。`sh desktop/dev.sh` 和 `npm run app` 供本地开发与测试，使用这些命令构建的版本会显示未启用自动更新。
 
 ## 首次发布前
 
@@ -35,8 +35,10 @@ npm run release:mac -- --public-key "$HOME/.tauri/linkread.key.pub" --first-dmg
 
 ```bash
 export TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/linkread.key"
-npm run release:mac -- --public-key "$HOME/.tauri/linkread.key.pub"
+npm run release:mac -- --public-key "$HOME/.tauri/linkread.key.pub" --notes-file release-notes.txt
 ```
+
+其中 `--notes-file`（或 `--notes`）为可选参数，用于将版本更新说明写入 `latest.json` 并在更新弹窗中展示。
 
 发布标签为 `v<版本号>`，例如配置版本为 `0.1.0` 时使用 `v0.1.0`。附件名使用 `LinkRead-macos-<架构>`，其中 Apple Silicon 为 `arm64`，Intel 为 `amd64`。发布页先写英文 Changelog，再写中文更新日志。安装包放在 Assets，仓库首页的下载链接指向最新版本的 DMG。
 

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 
 from . import __version__
 from .covers import COVER_FILENAMES
@@ -19,6 +20,8 @@ CACHE_VERSION = 18
 READER_MANIFEST = ".reader-cache.json"
 LIBRARY_INDEX = ".library-index.json"
 _DERIVED = {".reader.html", READER_MANIFEST}
+# macOS <sys/stat.h> SF_DATALESS: iCloud Drive File Provider placeholder file.
+_MACOS_SF_DATALESS = 0x40000000
 _RENDER_RELEVANT_MODULES = frozenset({
     "__init__.py",
     "ai/models.py",
@@ -38,6 +41,50 @@ _RENDER_RELEVANT_MODULES = frozenset({
 })
 
 
+def _is_archive_input_name(name: str) -> bool:
+    if name in _DERIVED or name.startswith(".linkread-"):
+        return False
+    return Path(name).suffix in {".json", ".md", ".html"} or name in COVER_FILENAMES
+
+
+def materialize_dataless_archive(folder: Path) -> bool:
+    """Trigger on-demand download of macOS iCloud Drive dataless archive files.
+
+    On modern macOS (File Provider iCloud Drive), synced files appear under their
+    real names with SF_DATALESS set until first read; reading them materializes
+    the data and updates st_ctime_ns/st_ino. Materializing before capturing the
+    pre-render archive signature avoids false concurrent-update errors on first open.
+    """
+    if sys.platform != "darwin" or folder.is_symlink() or not folder.is_dir():
+        return False
+    materialized = False
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not _is_archive_input_name(entry.name):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if not (getattr(info, "st_flags", 0) & _MACOS_SF_DATALESS):
+                    continue
+                try:
+                    fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW)
+                    try:
+                        os.read(fd, 1)
+                        materialized = True
+                    finally:
+                        os.close(fd)
+                except OSError:
+                    continue
+    except OSError:
+        return materialized
+    return materialized
+
+
 def archive_signature(folder: Path) -> str:
     """Detect changed content, atomic replacement and new/deleted sidecars cheaply.
 
@@ -51,9 +98,7 @@ def archive_signature(folder: Path) -> str:
     rows.append(["/", info.st_dev, info.st_ino])
     with os.scandir(folder) as entries:
         for entry in entries:
-            if entry.name in _DERIVED or entry.name.startswith(".linkread-"):
-                continue
-            if Path(entry.name).suffix not in {".json", ".md", ".html"} and entry.name not in COVER_FILENAMES:
+            if not _is_archive_input_name(entry.name):
                 continue
             info = entry.stat(follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode):
