@@ -25,6 +25,8 @@ export APPLE_SIGNING_IDENTITY='Developer ID Application: 你的证书名称'
 export LINKREAD_NOTARY_PROFILE='LinkRead'
 ```
 
+使用钥匙串配置公证时，从开始构建到公证结束都要保持屏幕解锁。锁屏状态下 `notarytool` 读不到钥匙串里的公证配置，会报 `No Keychain password item found for profile` 并使构建失败；配置本身没有丢失，解锁后重新构建即可。代码签名不受锁屏影响，所以这个错误只会在公证步骤出现。
+
 若首版仅供用户通过 DMG 安装，可运行以下命令。首包内置更新公钥和更新清单地址。将 DMG 和 `latest.json` 一起发布后，同版本可正常检查；后续发布较高版本时应使用完整的签名发行流程。
 
 ```bash
