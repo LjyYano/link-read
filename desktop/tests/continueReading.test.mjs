@@ -38,3 +38,44 @@ test('a late lookup after a library or navigation change cannot continue scannin
   assert.equal(await promise, undefined)
   assert.deepEqual(calls, ['source:one'])
 })
+
+test('synced reading positions from another Mac surface unread articles in Continue Reading', async () => {
+  const articles = [
+    article('local-old'),
+    article('synced-new'),
+    article('synced-done', { isRead: true }),
+  ]
+  const timestamps = {
+    'source:local-old': 1_000,
+    'source:synced-new': 2_000,
+    'source:synced-done': 3_000,
+  }
+  const synced = [
+    { readingKey: 'source:synced-done', activeTab: 'summary', updatedAt: 3_000 },
+    { readingKey: 'source:synced-new', activeTab: 'highlights', updatedAt: 2_000 },
+    { readingKey: 'source:local-old', activeTab: 'transcript', updatedAt: 1_000 },
+  ]
+  const result = await findContinueReading(
+    articles,
+    ['local-old'],
+    async key => ({
+      ...position(key === 'source:synced-new' ? 'highlights' : 'transcript'),
+      updatedAt: timestamps[key],
+    }),
+    () => true,
+    synced,
+  )
+  assert.equal(result?.article.id, 'synced-new')
+  assert.equal(result?.tab, 'highlights')
+  assert.equal(result?.updatedAt, 2_000)
+
+  // Works even when local recent history is completely empty on a fresh Mac.
+  const freshMac = await findContinueReading(
+    articles,
+    [],
+    async key => ({ ...position('summary'), updatedAt: timestamps[key] }),
+    () => true,
+    synced,
+  )
+  assert.equal(freshMac?.article.id, 'synced-new')
+})

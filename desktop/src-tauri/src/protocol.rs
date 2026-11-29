@@ -6,6 +6,7 @@ use std::{
 };
 
 use percent_encoding::percent_decode_str;
+use sha2::{Digest, Sha256};
 use tauri::http;
 
 use crate::{
@@ -47,8 +48,33 @@ pub fn article_file(library: &Path, id: &str) -> AppResult<PathBuf> {
     Err("找不到这篇已生成的文章".into())
 }
 
+pub fn reader_cache_dir(cache_dir: &Path, id: &str) -> PathBuf {
+    let hash = format!("{:x}", Sha256::digest(id.as_bytes()));
+    cache_dir.join("readers").join(hash)
+}
+
+#[cfg(test)]
 pub fn rendered_article_file(library: &Path, id: &str) -> AppResult<PathBuf> {
+    rendered_article_file_with_cache(library, None, id)
+}
+
+pub fn rendered_article_file_with_cache(
+    library: &Path,
+    cache_dir: Option<&Path>,
+    id: &str,
+) -> AppResult<PathBuf> {
     let marker = article_file(library, id)?;
+    if let Some(cache) = cache_dir {
+        let readers_root = cache.join("readers");
+        let folder = reader_cache_dir(cache, id);
+        let cached = folder.join("reader.html");
+        if cache.is_symlink() || readers_root.is_symlink() || folder.is_symlink() || cached.is_symlink() {
+            return Err("阅读缓存路径不可用".into());
+        }
+        if cached.is_file() {
+            return Ok(cached);
+        }
+    }
     let rendered = marker.with_file_name(".reader.html");
     if rendered.is_symlink() {
         return Err("阅读缓存路径不可用".into());
@@ -66,8 +92,25 @@ pub fn rendered_article_file(library: &Path, id: &str) -> AppResult<PathBuf> {
     Err("找不到这篇已生成的文章".into())
 }
 
-pub fn transcript_preview_file(library: &Path, id: &str) -> AppResult<PathBuf> {
+pub fn transcript_preview_file_with_cache(
+    library: &Path,
+    cache_dir: Option<&Path>,
+    id: &str,
+) -> AppResult<PathBuf> {
     preview_id(id)?;
+    if let Some(cache) = cache_dir {
+        let root = cache.join(".transcript-previews");
+        let folder = root.join(id);
+        let file = folder.join("preview.html");
+        if !cache.is_symlink()
+            && !root.is_symlink()
+            && !folder.is_symlink()
+            && !file.is_symlink()
+            && file.is_file()
+        {
+            return Ok(file);
+        }
+    }
     let root = library.join(".transcript-previews");
     let folder = root.join(id);
     let file = folder.join("preview.html");
@@ -158,21 +201,31 @@ fn cover_response(library: &Path, id: &str) -> http::Response<Vec<u8>> {
 }
 
 pub fn preview_response(locations: &Locations, uri: &http::Uri) -> http::Response<Vec<u8>> {
+    let library = locations.library();
+    let cache_dir = locations.cache_dir();
     let decoded = percent_decode_str(uri.path().trim_start_matches('/'))
         .decode_utf8()
         .ok()
         .filter(|_| uri.host() == Some("localhost"));
     if let Some(id) = decoded.as_deref().and_then(|path| path.strip_prefix("cover/")) {
-        return cover_response(&locations.library, id);
+        return cover_response(&library, id);
     }
     let html = decoded
         .and_then(|id| match id.strip_prefix("preview/") {
-            Some(preview) => transcript_preview_file(&locations.library, preview).ok(),
-            None => rendered_article_file(&locations.library, &id).ok(),
+            Some(preview) => transcript_preview_file_with_cache(&library, Some(&cache_dir), preview)
+                .ok()
+                .map(|path| (path, None)),
+            None => {
+                let marker = article_file(&library, &id).ok()?;
+                let html_path = rendered_article_file_with_cache(&library, Some(&cache_dir), &id).ok()?;
+                Some((html_path, Some(marker)))
+            }
         })
-        .and_then(|path| {
-            read_bounded_utf8(&path, MAX_READER_HTML_BYTES)
-                .map(|html| reader::with_takeaways(html, &path))
+        .and_then(|(path, marker)| {
+            read_bounded_utf8(&path, MAX_READER_HTML_BYTES).map(|html| match marker {
+                Some(archive_marker) => reader::with_takeaways(html, &archive_marker),
+                None => html,
+            })
         });
     let (status, html) = match html {
         Some(html) => (http::StatusCode::OK, preview_document(html)),

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefO
 import { AudioLines, BookOpenText, ChevronLeft, FolderOpen, KeyRound, LoaderCircle, SlidersHorizontal, Sparkles } from "lucide-react"
 import {
   checkTool, deleteApiToken, deleteAsrToken, listCliModels, loadApiToken, loadAsrToken, pickExecutable, providerNames,
-  saveApiToken, saveAsrToken, testApiConnection, type Provider, type ToolStatus,
+  saveApiToken, saveAsrToken, testApiConnection, type LibrarySwitchResult, type Provider, type ToolStatus,
 } from "./api"
 import { AsrSettingsPanel } from "./AsrSettingsPanel"
 import { CliModelPicker } from "./CliModelPicker"
@@ -15,6 +15,7 @@ import { ReadingSettingsCard } from "./ReadingSettingsCard"
 import type { ReadingPreferences } from "./readingPreferences"
 import { SettingsHelp } from "./SettingsHelp"
 import { SettingsSecretField } from "./SettingsSecretField"
+import { StorageSettingsCard } from "./StorageSettingsCard"
 import type { GenerationSettingsGate } from "./generationSettings"
 import {
   dirtySettingsTabs, formSaveBarState, instantSaveStatus, isLoopbackBaseUrl, saveSettingsDraft,
@@ -42,7 +43,8 @@ function tabForField(field: string): SettingsTarget {
 
 export function Settings({ preferences, onSave, onBack, onTokenChanged, settingsGate, settingsRecovery,
   leaveGuard, target, language, onLanguageChange, languageError, theme, onThemeChange, resolvedAppTheme,
-  reading, onReadingChange, unifiedHeader = false }: {
+  reading, onReadingChange, unifiedHeader = false, busy = false, storageVersion = 0,
+  onStorageChanged, onSyncRefresh }: {
   preferences: Preferences
   onSave: (preferences: Preferences) => Promise<void> | void
   onBack: () => void
@@ -60,6 +62,10 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   reading: ReadingPreferences
   onReadingChange: (reading: ReadingPreferences) => void | Promise<void>
   unifiedHeader?: boolean
+  busy?: boolean
+  storageVersion?: number
+  onStorageChanged?: (result: LibrarySwitchResult) => void
+  onSyncRefresh?: () => Promise<void> | void
 }) {
   const [draft, setDraft] = useState<SettingsDraft>(() => ({ preferences, apiToken: "", asrToken: "" }))
   const [baseline, setBaseline] = useState(draft)
@@ -527,7 +533,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       {settingsRecovery && !saving && <p className="settings-error" role="alert">
         {tr("上次未能完成设置保存。请核对服务地址和密钥，然后重新保存设置。")}
       </p>}
-      <div id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" hidden={activeTab !== "general"}>
+      <div id="settings-panel-general" className="settings-panel-stack" role="tabpanel" aria-labelledby="settings-tab-general" hidden={activeTab !== "general"}>
         <LanguageSettingsCard
           value={language}
           onChange={next => { void applyLanguage(next) }}
@@ -537,6 +543,15 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
           error={preferenceError || languageError}
           saveStatus={generalSaveStatus}
         />
+        {onStorageChanged && (
+          <StorageSettingsCard
+            disabled={saving}
+            busy={busy}
+            storageVersion={storageVersion}
+            onStorageChanged={onStorageChanged}
+            onSyncRefresh={onSyncRefresh}
+          />
+        )}
       </div>
       <div id="settings-panel-reading" role="tabpanel" aria-labelledby="settings-tab-reading" hidden={activeTab !== "reading"}>
         <ReadingSettingsCard

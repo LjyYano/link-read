@@ -570,22 +570,38 @@ fn read(path: &Path, limit: usize) -> Result<Option<Value>> {
 }
 
 fn write(path: &Path, value: &Value) -> Result<()> {
+    write_with_options(path, value, false)
+}
+
+fn write_with_options(path: &Path, value: &Value, allow_external_fs: bool) -> Result<()> {
     if path.is_symlink() {
         return Err("状态文件不可使用符号链接".into());
     }
     let folder = path.parent().ok_or("状态目录无效")?;
     let mut file = tempfile::NamedTempFile::new_in(folder).map_err(|_| "无法保存本地状态".to_owned())?;
-    file.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|_| "无法保护状态文件".to_owned())?;
+    let perm_result = file
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600));
+    if let Err(err) = perm_result {
+        if !(allow_external_fs && matches!(err.kind(), io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied)) {
+            return Err("无法保护状态文件".into());
+        }
+    }
     serde_json::to_writer(&mut file, value).map_err(|_| "无法写入本地状态".to_owned())?;
     file.flush()
         .and_then(|_| file.as_file().sync_all())
         .map_err(|_| "无法同步状态文件".to_owned())?;
     file.persist(path).map_err(|_| "无法原子保存本地状态".to_owned())?;
-    fs::File::open(folder)
-        .and_then(|file| file.sync_all())
-        .map_err(|_| "无法同步状态目录".to_owned())
+    let dir_sync = fs::File::open(folder).and_then(|file| file.sync_all());
+    if let Err(err) = dir_sync {
+        if !(allow_external_fs
+            && (err.kind() == io::ErrorKind::Unsupported
+                || err.raw_os_error() == Some(libc::EINVAL)))
+        {
+            return Err("无法同步状态目录".into());
+        }
+    }
+    Ok(())
 }
 
 pub fn load_journal(data: &Path) -> Result<Value> {
@@ -637,6 +653,7 @@ fn reading_key(key: &str) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(key.as_bytes())))
 }
 
+#[cfg(test)]
 pub fn load_position(data: &Path, key: &str) -> Result<Value> {
     let id = reading_key(key)?;
     let folder = data.join("reading-positions");
@@ -651,6 +668,7 @@ pub fn load_position(data: &Path, key: &str) -> Result<Value> {
     Ok(value["position"].clone())
 }
 
+#[cfg(test)]
 pub fn save_position(data: &Path, key: &str, position: &Value) -> Result<()> {
     validate_position(position)?;
     let id = reading_key(key)?;
@@ -694,6 +712,266 @@ pub fn delete_position(data: &Path, key: &str) -> Result<()> {
         Err(_) => return Err("无法检查阅读位置记录".into()),
     }
     Ok(())
+}
+
+fn lock_named(folder: &Path, filename: &str) -> Result<fs::File> {
+    ensure_folder(folder)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(folder.join(filename))
+        .map_err(|_| "无法锁定本地状态".to_owned())?;
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(file);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err("无法锁定本地状态".into());
+        }
+    }
+}
+
+fn ensure_synced_positions_dir(library: &Path) -> Result<std::path::PathBuf> {
+    if library.is_symlink() {
+        return Err("资料库路径不可使用符号链接".into());
+    }
+    let folder = library.join(".reading-positions");
+    if folder.is_symlink() {
+        return Err("阅读位置目录不可使用符号链接".into());
+    }
+    match fs::symlink_metadata(&folder) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(folder),
+        Ok(_) => Err("阅读位置目录路径无效".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(&folder).map_err(|_| "无法创建阅读位置目录".to_owned())?;
+            Ok(folder)
+        }
+        Err(_) => Err("无法访问阅读位置目录".into()),
+    }
+}
+
+fn read_validated_position_record(path: &Path, expected_key: Option<&str>) -> std::result::Result<Option<(String, Value)>, ReadError> {
+    let Some(value) = read_inner(path, POSITION_LIMIT + 8192)? else {
+        return Ok(None);
+    };
+    let Some(key) = value["key"].as_str() else {
+        return Err(ReadError::Corrupt("阅读位置来源无效".into()));
+    };
+    if let Some(expected) = expected_key {
+        if key != expected {
+            return Err(ReadError::Other("阅读位置来源不匹配".into()));
+        }
+    } else if reading_key(key).is_err() {
+        return Err(ReadError::Corrupt("阅读位置来源无效".into()));
+    }
+    validate_position(&value["position"]).map_err(ReadError::Corrupt)?;
+    Ok(Some((key.to_owned(), value["position"].clone())))
+}
+
+pub fn load_synced_position(
+    library: &Path,
+    data: &Path,
+    cache_dir: &Path,
+    is_default: bool,
+    key: &str,
+) -> Result<Value> {
+    let id = reading_key(key)?;
+    let _lock = lock_named(cache_dir, ".reading-positions.lock")?;
+    let synced_dir = library.join(".reading-positions");
+    let synced = if synced_dir.is_symlink() {
+        return Err("阅读位置目录不可使用符号链接".into());
+    } else if synced_dir.is_dir() {
+        read_validated_position_record(&synced_dir.join(format!("{id}.json")), Some(key))
+            .map_err(ReadError::into_message)?
+            .map(|(_, pos)| pos)
+    } else {
+        None
+    };
+    let legacy = if is_default {
+        let legacy_dir = data.join("reading-positions");
+        if legacy_dir.is_dir() && !legacy_dir.is_symlink() {
+            read_validated_position_record(&legacy_dir.join(format!("{id}.json")), Some(key))
+                .ok()
+                .flatten()
+                .map(|(_, pos)| pos)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    match (synced, legacy) {
+        (Some(a), Some(b)) => {
+            if b["updatedAt"].as_u64() > a["updatedAt"].as_u64() {
+                Ok(b)
+            } else {
+                Ok(a)
+            }
+        }
+        (Some(a), None) => Ok(a),
+        (None, Some(b)) => Ok(b),
+        (None, None) => Ok(Value::Null),
+    }
+}
+
+pub fn save_synced_position(
+    library: &Path,
+    cache_dir: &Path,
+    key: &str,
+    position: &Value,
+) -> Result<()> {
+    validate_position(position)?;
+    let id = reading_key(key)?;
+    let _lock = lock_named(cache_dir, ".reading-positions.lock")?;
+    let folder = ensure_synced_positions_dir(library)?;
+    let path = folder.join(format!("{id}.json"));
+    match read_inner(&path, POSITION_LIMIT + 8192) {
+        Ok(Some(old)) => {
+            if let Some(old_key) = old["key"].as_str() {
+                if old_key != key {
+                    return Err("阅读位置来源不匹配".into());
+                }
+                if old["position"]["updatedAt"].as_u64() > position["updatedAt"].as_u64() {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(ReadError::Corrupt(_)) => {}
+        Err(err) => return Err(err.into_message()),
+    }
+    write_with_options(&path, &json!({"key": key, "position": position}), true)
+}
+
+pub fn delete_synced_position(
+    library: &Path,
+    data: &Path,
+    cache_dir: &Path,
+    is_default: bool,
+    key: &str,
+) -> Result<()> {
+    let id = reading_key(key)?;
+    let _lock = lock_named(cache_dir, ".reading-positions.lock")?;
+    let synced_dir = library.join(".reading-positions");
+    if synced_dir.is_dir() && !synced_dir.is_symlink() {
+        let path = synced_dir.join(format!("{id}.json"));
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() => {
+                fs::remove_file(&path).map_err(|_| "无法删除阅读位置记录".to_owned())?;
+            }
+            Ok(_) => return Err("阅读位置文件类型无效".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err("无法检查阅读位置记录".into()),
+        }
+    }
+    if is_default {
+        let _ = delete_position(data, key);
+    }
+    Ok(())
+}
+
+fn collect_positions_from_dir(dir: &Path, out: &mut std::collections::HashMap<String, Value>) {
+    if dir.is_symlink() || !dir.is_dir() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with('.') || !name_str.ends_with(".json") {
+            continue;
+        }
+        let Ok(Some((key, pos))) = read_validated_position_record(&entry.path(), None) else {
+            continue;
+        };
+        let replace = out
+            .get(&key)
+            .and_then(|old| old["updatedAt"].as_u64())
+            .is_none_or(|old_ts| pos["updatedAt"].as_u64().unwrap_or(0) > old_ts);
+        if replace {
+            out.insert(key, pos);
+        }
+    }
+}
+
+pub fn list_synced_positions(
+    library: &Path,
+    data: &Path,
+    cache_dir: &Path,
+    is_default: bool,
+    limit: usize,
+) -> Result<Vec<Value>> {
+    let _lock = lock_named(cache_dir, ".reading-positions.lock")?;
+    let mut records = std::collections::HashMap::new();
+    collect_positions_from_dir(&library.join(".reading-positions"), &mut records);
+    if is_default {
+        collect_positions_from_dir(&data.join("reading-positions"), &mut records);
+    }
+    let mut rows: Vec<(u64, String, String)> = records
+        .into_iter()
+        .filter_map(|(key, pos)| {
+            let tab = pos["activeTab"].as_str()?.to_owned();
+            let updated_at = pos["updatedAt"].as_u64()?;
+            if updated_at == 0 {
+                return None;
+            }
+            // Ensure the active tab has a valid saved anchor entry.
+            let tab_entry = pos.get("tabs")?.as_object()?.get(&tab)?;
+            if !tab_entry.is_object() {
+                return None;
+            }
+            Some((updated_at, key, tab))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    rows.truncate(limit);
+    Ok(rows
+        .into_iter()
+        .map(|(updated_at, key, tab)| {
+            json!({
+                "readingKey": key,
+                "activeTab": tab,
+                "updatedAt": updated_at,
+            })
+        })
+        .collect())
+}
+
+pub fn count_positions(library: &Path, data: &Path, is_default: bool) -> usize {
+    let mut records = std::collections::HashMap::new();
+    collect_positions_from_dir(&library.join(".reading-positions"), &mut records);
+    if is_default {
+        collect_positions_from_dir(&data.join("reading-positions"), &mut records);
+    }
+    records.len()
+}
+
+pub fn migrate_positions(
+    source_library: &Path,
+    target_library: &Path,
+    data: &Path,
+    target_cache_dir: &Path,
+    source_is_default: bool,
+) -> Result<usize> {
+    let mut records = std::collections::HashMap::new();
+    collect_positions_from_dir(&source_library.join(".reading-positions"), &mut records);
+    if source_is_default {
+        collect_positions_from_dir(&data.join("reading-positions"), &mut records);
+    }
+    let mut migrated = 0usize;
+    for (key, pos) in records {
+        save_synced_position(target_library, target_cache_dir, &key, &pos)?;
+        migrated += 1;
+    }
+    Ok(migrated)
 }
 
 #[cfg(test)]
@@ -873,5 +1151,60 @@ mod tests {
         let mut bad = value.clone();
         bad["tasks"][0]["settings"]["reasoningEffort"] = json!("invalid");
         assert!(save_journal(dir.path(), &bad).is_err());
+    }
+    #[test]
+    fn synced_positions_store_in_library_lock_in_cache_and_merge_newest_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let default_lib = data.join("library");
+        let cache = data.join("runtime/default");
+        let key = "https://www.youtube.com/watch?v=AbCdEfGhI12";
+
+        // Legacy position in data/reading-positions is still readable on default library.
+        let mut legacy = position();
+        legacy["updatedAt"] = json!(100);
+        legacy["activeTab"] = json!("summary");
+        save_position(&data, key, &legacy).unwrap();
+
+        let loaded = load_synced_position(&default_lib, &data, &cache, true, key).unwrap();
+        assert_eq!(loaded["updatedAt"], 100);
+        assert_eq!(loaded["activeTab"], "summary");
+        // Read-only lookup does not create .reading-positions inside the library.
+        assert!(!default_lib.join(".reading-positions").exists());
+
+        // Newer synced save writes to library/.reading-positions with lock only in cache_dir.
+        let mut newer = position();
+        newer["updatedAt"] = json!(200);
+        newer["activeTab"] = json!("transcript");
+        save_synced_position(&default_lib, &cache, key, &newer).unwrap();
+        assert!(default_lib.join(".reading-positions").is_dir());
+        assert!(!default_lib.join(".reading-positions/.state.lock").exists());
+        assert!(cache.join(".reading-positions.lock").is_file());
+
+        // Older write from another device does not clobber newer timestamp.
+        let mut stale = position();
+        stale["updatedAt"] = json!(150);
+        stale["activeTab"] = json!("mindmap");
+        save_synced_position(&default_lib, &cache, key, &stale).unwrap();
+        let current = load_synced_position(&default_lib, &data, &cache, true, key).unwrap();
+        assert_eq!(current["updatedAt"], 200);
+        assert_eq!(current["activeTab"], "transcript");
+
+        // List returns newest-first summaries.
+        let key2 = "https://www.youtube.com/watch?v=XyZ01234567";
+        let mut newest = position();
+        newest["updatedAt"] = json!(300);
+        save_synced_position(&default_lib, &cache, key2, &newest).unwrap();
+        let list = list_synced_positions(&default_lib, &data, &cache, true, 10).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["readingKey"], key2);
+        assert_eq!(list[1]["readingKey"], key);
+
+        // Delete removes both synced and legacy copies on default library.
+        delete_synced_position(&default_lib, &data, &cache, true, key).unwrap();
+        assert_eq!(
+            load_synced_position(&default_lib, &data, &cache, true, key).unwrap(),
+            Value::Null
+        );
     }
 }

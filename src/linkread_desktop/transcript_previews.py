@@ -26,10 +26,12 @@ PREVIEW_ID = re.compile(r"[0-9a-f]{64}\Z")
 MAX_PREVIEW_AGE_SECONDS = 14 * 24 * 3600
 
 
-def cleanup_stale_previews(library: Path, *, max_age_seconds: int = MAX_PREVIEW_AGE_SECONDS) -> None:
+def cleanup_stale_previews(library: Path, *, max_age_seconds: int = MAX_PREVIEW_AGE_SECONDS,
+                           cache_dir: Path | None = None) -> None:
     """Best-effort cleanup of old temporary preview snapshots (>14 days)."""
-    root = library / PREVIEW_DIRECTORY
-    if library.is_symlink() or root.is_symlink() or not root.is_dir():
+    base = cache_dir if cache_dir is not None else library
+    root = base / PREVIEW_DIRECTORY
+    if base.is_symlink() or root.is_symlink() or not root.is_dir():
         return
     cutoff = time.time() - max_age_seconds
     try:
@@ -69,17 +71,22 @@ def _render_preview(library: Path, document: TranscriptDocument, *, reading: dic
     return render_html(visible, language=page_locale(document, "original"), reading_preferences=reading)
 
 
-def preview_folder(library: Path, preview_id: str, *, create: bool = False) -> Path:
+def preview_folder(library: Path, preview_id: str, *, create: bool = False,
+                   cache_dir: Path | None = None) -> Path:
     if not isinstance(preview_id, str) or not PREVIEW_ID.fullmatch(preview_id):
         raise _unavailable()
-    root = library / PREVIEW_DIRECTORY
+    base = cache_dir if cache_dir is not None else library
+    root = base / PREVIEW_DIRECTORY
     folder = root / preview_id
-    if library.is_symlink() or root.is_symlink() or folder.is_symlink():
+    if base.is_symlink() or root.is_symlink() or folder.is_symlink():
         raise _unavailable()
     if create:
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
     if not folder.is_dir():
+        if not create and cache_dir is not None and cache_dir != library:
+            return preview_folder(library, preview_id, create=False, cache_dir=None)
         raise _unavailable()
     for name in ("transcript.json", "request.json", "preview.html"):
         if (folder / name).is_symlink():
@@ -114,8 +121,8 @@ def _read_manifest(folder: Path, document: TranscriptDocument) -> dict:
         raise _unavailable() from exc
 
 
-def load_preview(library: Path, preview_id: str) -> tuple[Path, TranscriptDocument]:
-    folder = preview_folder(library, preview_id)
+def load_preview(library: Path, preview_id: str, *, cache_dir: Path | None = None) -> tuple[Path, TranscriptDocument]:
+    folder = preview_folder(library, preview_id, cache_dir=cache_dir)
     path = folder / "transcript.json"
     if not path.is_file():
         raise _unavailable()
@@ -127,15 +134,17 @@ def load_preview(library: Path, preview_id: str) -> tuple[Path, TranscriptDocume
 
 
 def save_preview(library: Path, document: TranscriptDocument, *, source: str,
-                 local_file: bool, render_preview: bool = True) -> str:
+                 local_file: bool, render_preview: bool = True,
+                 cache_dir: Path | None = None) -> str:
     """Publish a complete immutable transcript snapshot for resume or preview."""
     preview_id = snapshot_id(document)
     binding = _binding(source, local_file)
-    if library.is_symlink():
+    base = cache_dir if cache_dir is not None else library
+    if base.is_symlink():
         raise _unavailable()
-    library.mkdir(parents=True, exist_ok=True)
-    with archive_mutation(library):
-        folder = preview_folder(library, preview_id, create=True)
+    base.mkdir(parents=True, exist_ok=True)
+    with archive_mutation(library, lock_dir=cache_dir):
+        folder = preview_folder(library, preview_id, create=True, cache_dir=cache_dir)
         raw = folder / "transcript.json"
         if raw.exists():
             existing = load_transcript(raw)
@@ -156,10 +165,11 @@ def save_preview(library: Path, document: TranscriptDocument, *, source: str,
     return preview_id
 
 
-def prepare_preview(library: Path, preview_id: str, *, reading: dict | None = None) -> tuple[TranscriptDocument, str]:
-    preview_folder(library, preview_id)  # Validate before even opening the lock.
-    with archive_mutation(library):
-        folder, document = load_preview(library, preview_id)
+def prepare_preview(library: Path, preview_id: str, *, reading: dict | None = None,
+                    cache_dir: Path | None = None) -> tuple[TranscriptDocument, str]:
+    preview_folder(library, preview_id, cache_dir=cache_dir)  # Validate before even opening the lock.
+    with archive_mutation(library, lock_dir=cache_dir):
+        folder, document = load_preview(library, preview_id, cache_dir=cache_dir)
         # Re-render through the current deterministic renderer. Never trust
         # arbitrary HTML placed next to an otherwise valid snapshot.
         html = _render_preview(library, document, reading=reading)
@@ -168,8 +178,8 @@ def prepare_preview(library: Path, preview_id: str, *, reading: dict | None = No
 
 
 def resume_preview(library: Path, preview_id: str, *, source: str,
-                   local_file: bool) -> Path:
-    folder, document = load_preview(library, preview_id)
+                   local_file: bool, cache_dir: Path | None = None) -> Path:
+    folder, document = load_preview(library, preview_id, cache_dir=cache_dir)
     manifest = _read_manifest(folder, document)
     binding = _binding(source, local_file)
     if local_file:

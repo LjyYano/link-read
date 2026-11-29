@@ -12,6 +12,7 @@ mod keychain;
 mod protocol;
 mod reader;
 mod sidecar;
+mod storage_location;
 mod subtitle_clipboard;
 mod system_fonts;
 mod types;
@@ -23,7 +24,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::Ordering,
     time::Duration,
 };
 
@@ -379,11 +380,7 @@ async fn test_asr_connection(
     let locations_data = locations.data.clone();
     let options_clone = options.clone();
     let token = tokio::task::spawn_blocking(move || {
-        let temp_locations = Locations {
-            data: locations_data,
-            library: PathBuf::new(),
-            english: AtomicBool::new(false),
-        };
+        let temp_locations = Locations::for_test(locations_data, PathBuf::new());
         options_clone.test_token(&temp_locations, token)
     })
     .await
@@ -717,7 +714,7 @@ async fn get_article_details(
     queries: State<'_, ActiveQueries>,
     id: String,
 ) -> AppResult<ArticleDetails> {
-    article_file(&locations.library, &id)?;
+    article_file(&locations.library(), &id)?;
     query_tracked(
         &locations,
         &["article-details", "--", &id],
@@ -737,7 +734,7 @@ async fn update_article_details(
     category: Option<String>,
     source_url: Option<String>,
 ) -> AppResult<Article> {
-    article_file(&locations.library, &id)?;
+    article_file(&locations.library(), &id)?;
     let mut values = serde_json::json!({"title": title, "category": category});
     if let Some(source) = source_url {
         let source = source.trim();
@@ -769,7 +766,7 @@ async fn update_article_state(
     is_read: Option<bool>,
     is_starred: Option<bool>,
 ) -> AppResult<ReadingState> {
-    article_file(&locations.library, &id)?;
+    article_file(&locations.library(), &id)?;
     if is_read.is_none() && is_starred.is_none() {
         return Err("请选择要更新的阅读状态".into());
     }
@@ -816,7 +813,7 @@ async fn prepare_article(
     queries: State<'_, ActiveQueries>,
     id: String,
 ) -> AppResult<PreparedReader> {
-    article_file(&locations.library, &id)?;
+    article_file(&locations.library(), &id)?;
     let mut owned = vec!["reader".to_owned()];
     owned.extend(reading_preferences_args(&locations).await);
     owned.push("--".into());
@@ -897,10 +894,15 @@ async fn load_reading_position(
     locations: State<'_, Locations>,
     key: String,
 ) -> AppResult<serde_json::Value> {
+    let library = locations.library();
+    let cache_dir = locations.cache_dir();
+    let is_default = locations.is_default_library(&library);
     let data = locations.data.clone();
-    tokio::task::spawn_blocking(move || durable_state::load_position(&data, &key))
-        .await
-        .map_err(|error| details("无法读取阅读位置", error))?
+    tokio::task::spawn_blocking(move || {
+        durable_state::load_synced_position(&library, &data, &cache_dir, is_default, &key)
+    })
+    .await
+    .map_err(|error| details("无法读取阅读位置", error))?
 }
 
 #[tauri::command]
@@ -909,10 +911,224 @@ async fn save_reading_position(
     key: String,
     position: serde_json::Value,
 ) -> AppResult<()> {
+    let library = locations.library();
+    let cache_dir = locations.cache_dir();
+    tokio::task::spawn_blocking(move || {
+        durable_state::save_synced_position(&library, &cache_dir, &key, &position)
+    })
+    .await
+    .map_err(|error| details("无法保存阅读位置", error))?
+}
+
+#[tauri::command]
+async fn list_reading_positions(
+    locations: State<'_, Locations>,
+) -> AppResult<Vec<serde_json::Value>> {
+    let library = locations.library();
+    let cache_dir = locations.cache_dir();
+    let is_default = locations.is_default_library(&library);
     let data = locations.data.clone();
-    tokio::task::spawn_blocking(move || durable_state::save_position(&data, &key, &position))
+    tokio::task::spawn_blocking(move || {
+        durable_state::list_synced_positions(&library, &data, &cache_dir, is_default, 30)
+    })
+    .await
+    .map_err(|error| details("无法读取阅读进度列表", error))?
+}
+
+#[tauri::command]
+async fn get_storage_location(
+    locations: State<'_, Locations>,
+) -> AppResult<storage_location::StorageLocationStatus> {
+    let data = locations.data.clone();
+    let library = locations.library();
+    let env_override = locations.env_override.is_some();
+    tokio::task::spawn_blocking(move || {
+        let icloud_root = storage_location::icloud_drive_root();
+        storage_location::build_status(&data, &library, env_override, icloud_root.as_deref())
+    })
+    .await
+    .map_err(|error| details("无法读取存储位置状态", error))
+}
+
+#[tauri::command]
+async fn pick_library_folder(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    locations: State<'_, Locations>,
+    ui_language: Option<String>,
+) -> AppResult<Option<PathBuf>> {
+    let (send, receive) = oneshot::channel();
+    app.dialog()
+        .file()
+        .set_parent(&window)
+        .set_title(translated(
+            ui_language.as_deref(),
+            "选择资料库保存文件夹",
+            "Choose library folder",
+        ))
+        .pick_folder(move |folder| {
+            let _ = send.send(folder);
+        });
+    let Some(folder) = receive
         .await
-        .map_err(|error| details("无法保存阅读位置", error))?
+        .map_err(|error| details("无法打开文件夹选择窗口", error))?
+    else {
+        return Ok(None);
+    };
+    let path = folder
+        .into_path()
+        .map_err(|error| details("无法访问所选文件夹", error))?;
+    let data = locations.data.clone();
+    let validated = tokio::task::spawn_blocking(move || {
+        let icloud_root = storage_location::icloud_drive_root();
+        storage_location::validate_target_path(&path, &data, icloud_root.as_deref())
+    })
+    .await
+    .map_err(|error| details("无法检查所选文件夹", error))??;
+    Ok(Some(validated))
+}
+
+#[tauri::command]
+async fn inspect_library_target(
+    state: State<'_, Generation>,
+    locations: State<'_, Locations>,
+    mode: storage_location::StorageMode,
+    custom_path: Option<String>,
+) -> AppResult<storage_location::LibraryTargetInspection> {
+    if locations.env_override.is_some() {
+        return Err("当前通过 LINKREAD_DESKTOP_LIBRARY 环境变量指定资料库，无法在界面中更改".into());
+    }
+    {
+        let guard = lock_unpoisoned(&state.0);
+        if guard.active.is_some() {
+            return Err("正在生成文章，请等待当前任务结束或取消后再更改保存位置".into());
+        }
+        if guard.updating {
+            return Err("LinkRead 正在安装更新，请稍后再更改保存位置".into());
+        }
+        if guard.storage_changing {
+            return Err("正在切换保存位置，请稍候".into());
+        }
+    }
+    let data = locations.data.clone();
+    let current = locations.library();
+    tokio::task::spawn_blocking(move || {
+        let icloud_root = storage_location::icloud_drive_root();
+        storage_location::inspect_target(
+            &data,
+            &current,
+            mode,
+            custom_path.as_deref(),
+            icloud_root.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| details("无法检查目标位置", error))?
+}
+
+#[tauri::command]
+async fn switch_library_location(
+    state: State<'_, Generation>,
+    locations: State<'_, Locations>,
+    mode: storage_location::StorageMode,
+    custom_path: Option<String>,
+    migrate: bool,
+) -> AppResult<storage_location::LibrarySwitchResult> {
+    if locations.env_override.is_some() {
+        return Err("当前通过 LINKREAD_DESKTOP_LIBRARY 环境变量指定资料库，无法在界面中更改".into());
+    }
+    let _guard = state.begin_storage_change()?;
+    let data = locations.data.clone();
+    let current = locations.library();
+    let (next_path, result) = tokio::task::spawn_blocking(move || {
+        let icloud_root = storage_location::icloud_drive_root();
+        storage_location::switch_library(
+            &data,
+            &current,
+            mode,
+            custom_path.as_deref(),
+            migrate,
+            icloud_root.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| details("切换保存位置失败", error))??;
+    locations.set_library(next_path);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn open_library_folder(locations: State<'_, Locations>) -> AppResult<()> {
+    let library = locations.library();
+    tokio::task::spawn_blocking({
+        let library = library.clone();
+        move || {
+            if library.is_symlink() {
+                return Err("资料库路径不可用".to_owned());
+            }
+            if !library.exists() {
+                fs::create_dir_all(&library)
+                    .map_err(|error| details("无法创建资料库目录", error))?;
+            }
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|error| details("无法打开资料库文件夹", error))??;
+    let status = Command::new("/usr/bin/open")
+        .arg(&library)
+        .status()
+        .await
+        .map_err(|error| details("无法在访达打开资料库", error))?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| "无法在访达打开资料库".to_owned())
+}
+
+#[tauri::command]
+async fn sync_icloud_library(
+    locations: State<'_, Locations>,
+) -> AppResult<storage_location::IcloudSyncResult> {
+    let library = locations.library();
+    let icloud_root = tokio::task::spawn_blocking(storage_location::icloud_drive_root)
+        .await
+        .map_err(|error| details("无法检查 iCloud Drive 状态", error))?;
+    if !storage_location::is_path_in_icloud_drive(&library, icloud_root.as_deref()) {
+        return Ok(storage_location::IcloudSyncResult {
+            triggered: false,
+            pending_placeholders: 0,
+        });
+    }
+    let mut triggered = false;
+    #[cfg(target_os = "macos")]
+    {
+        if library.is_dir() && !library.is_symlink() && Path::new("/usr/bin/brctl").is_file() {
+            if let Ok(Ok(status)) = tokio::time::timeout(
+                Duration::from_secs(15),
+                Command::new("/usr/bin/brctl")
+                    .arg("download")
+                    .arg(&library)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status(),
+            )
+            .await
+            {
+                triggered = status.success();
+            }
+        }
+    }
+    let pending_placeholders = tokio::task::spawn_blocking(move || {
+        storage_location::count_icloud_placeholders(&library)
+    })
+    .await
+    .unwrap_or(0);
+    Ok(storage_location::IcloudSyncResult {
+        triggered,
+        pending_placeholders,
+    })
 }
 
 #[tauri::command]
@@ -922,7 +1138,7 @@ async fn refresh_shownotes(
     id: String,
     youtube_cookies: Option<YoutubeCookieOptions>,
 ) -> AppResult<ShownotesRefresh> {
-    let library = locations.library.clone();
+    let library = locations.library();
     let article_id = id.clone();
     let source_url = tokio::task::spawn_blocking(move || {
         article_file(&library, &article_id)?;
@@ -991,7 +1207,9 @@ async fn export_article(
         text: String,
     }
 
-    article_file(&locations.library, &id)?;
+    let library = locations.library();
+    let cache_dir = locations.cache_dir();
+    article_file(&library, &id)?;
     let (kind, extension) = match format {
         ExportFormat::Html => ("HTML", "html"),
         ExportFormat::Markdown => ("Markdown", "md"),
@@ -1042,7 +1260,14 @@ async fn export_article(
                 Some(&queries),
             )
             .await?;
-            (Some(rendered_article_file(&locations.library, &id)?), None)
+            (
+                Some(rendered_article_file_with_cache(
+                    &library,
+                    Some(&cache_dir),
+                    &id,
+                )?),
+                None,
+            )
         }
         ExportFormat::Markdown => {
             let content = match options.as_ref().map(|value| &value.content) {
@@ -1101,7 +1326,7 @@ async fn export_subtitles(
     if is_preview {
         preview_id(&id)?;
     } else {
-        article_file(&locations.library, &id)?;
+        article_file(&locations.library(), &id)?;
     }
     let (kind, extension) = match format {
         SubtitleExportFormat::Srt => ("SRT", "srt"),
@@ -1184,7 +1409,9 @@ async fn open_article(
     queries: State<'_, ActiveQueries>,
     id: String,
 ) -> AppResult<()> {
-    article_file(&locations.library, &id)?;
+    let library = locations.library();
+    let cache_dir = locations.cache_dir();
+    article_file(&library, &id)?;
     let mut owned = vec!["reader".to_owned()];
     owned.extend(reading_preferences_args(&locations).await);
     owned.push("--".into());
@@ -1198,7 +1425,7 @@ async fn open_article(
         Some(&queries),
     )
     .await?;
-    let path = rendered_article_file(&locations.library, &id)?;
+    let path = rendered_article_file_with_cache(&library, Some(&cache_dir), &id)?;
     let status = Command::new("/usr/bin/open")
         .arg(path)
         .status()
@@ -1212,7 +1439,7 @@ async fn open_article(
 
 #[tauri::command]
 async fn article_transcript_path(locations: State<'_, Locations>, id: String) -> AppResult<PathBuf> {
-    let library = locations.library.clone();
+    let library = locations.library();
     tokio::task::spawn_blocking(move || saved_transcript_file(&library, &id))
         .await
         .map_err(|error| details("无法读取字幕路径", error))?
@@ -1220,7 +1447,7 @@ async fn article_transcript_path(locations: State<'_, Locations>, id: String) ->
 
 #[tauri::command]
 async fn reveal_article(locations: State<'_, Locations>, id: String) -> AppResult<()> {
-    let path = article_file(&locations.library, &id)?;
+    let path = article_file(&locations.library(), &id)?;
     let status = Command::new("/usr/bin/open")
         .arg("-R")
         .arg(path)
@@ -1268,21 +1495,30 @@ fn main() {
             }
             let data = app.path().app_data_dir()?;
             ensure_private_data_dir(&data)?;
-            let library = env::var_os("LINKREAD_DESKTOP_LIBRARY")
+            let default_library = data.join("library");
+            let env_override = env::var_os("LINKREAD_DESKTOP_LIBRARY")
                 .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .unwrap_or_else(|| data.join("library"));
-            app.manage(Locations {
-                data,
-                library,
-                english: AtomicBool::new(false),
-            });
+                .filter(|path| path.is_absolute());
+            let icloud_root = storage_location::icloud_drive_root();
+            let library = storage_location::resolve_startup_library(
+                &data,
+                env_override.as_deref(),
+                icloud_root.as_deref(),
+            );
+            app.manage(Locations::new(data, library, default_library, env_override));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             set_ui_language,
             app_updates::check_app_update,
             app_updates::install_app_update,
+            get_storage_location,
+            pick_library_folder,
+            inspect_library_target,
+            switch_library_location,
+            open_library_folder,
+            sync_icloud_library,
+            list_reading_positions,
             get_article_details,
             update_article_details,
             update_article_state,
@@ -1362,7 +1598,6 @@ mod tests {
         os::unix::fs::PermissionsExt,
         path::Path,
         process::Stdio,
-        sync::atomic::AtomicBool,
         time::{Duration, Instant},
     };
     use tokio::process::Command;
@@ -1429,11 +1664,7 @@ mod tests {
     #[test]
     fn asr_test_uses_the_explicit_draft_and_never_falls_back_from_an_empty_draft() {
         let dir = tempfile::tempdir().unwrap();
-        let locations = Locations {
-            data: dir.path().join("data"),
-            library: dir.path().join("library"),
-            english: AtomicBool::new(false),
-        };
+        let locations = Locations::for_test(dir.path().join("data"), dir.path().join("library"));
         super::credentials::store(&locations.data, "saved-chat-key").unwrap();
         super::credentials::store_asr(&locations.data, "saved-asr-key").unwrap();
         let mut options = super::AsrOptions {
@@ -1476,11 +1707,7 @@ mod tests {
     #[test]
     fn an_explicit_asr_test_key_does_not_read_the_saved_credential() {
         let dir = tempfile::tempdir().unwrap();
-        let locations = Locations {
-            data: dir.path().join("data"),
-            library: dir.path().join("library"),
-            english: AtomicBool::new(false),
-        };
+        let locations = Locations::for_test(dir.path().join("data"), dir.path().join("library"));
         fs::create_dir_all(locations.data.join("api-token")).unwrap();
         let options = super::AsrOptions {
             enabled: true,
@@ -1721,11 +1948,7 @@ mod tests {
     #[test]
     fn local_generation_passes_api_configuration_without_token_in_arguments() {
         let root = tempfile::tempdir().unwrap();
-        let locations = Locations {
-            data: root.path().to_path_buf(),
-            library: root.path().join("library"),
-            english: AtomicBool::new(false),
-        };
+        let locations = Locations::for_test(root.path().to_path_buf(), root.path().join("library"));
         let source = root.path().join("captions.srt");
         fs::write(&source, "1\n00:00:00,000 --> 00:00:01,000\nhello\n").unwrap();
         super::credentials::store(&locations.data, "private-test-token").unwrap();
@@ -1762,11 +1985,7 @@ mod tests {
     #[test]
     fn loopback_api_allows_omitted_token_while_remote_api_requires_token() {
         let root = tempfile::tempdir().unwrap();
-        let locations = Locations {
-            data: root.path().to_path_buf(),
-            library: root.path().join("library"),
-            english: AtomicBool::new(false),
-        };
+        let locations = Locations::for_test(root.path().to_path_buf(), root.path().join("library"));
         let source = root.path().join("captions.srt");
         fs::write(&source, "1\n00:00:00,000 --> 00:00:01,000\nhello\n").unwrap();
         let local_cmd = configure_generation(
@@ -1804,11 +2023,7 @@ mod tests {
     #[test]
     fn generation_passes_the_selected_ffmpeg_path_as_one_argument() {
         let root = tempfile::tempdir().unwrap();
-        let locations = Locations {
-            data: root.path().to_path_buf(),
-            library: root.path().join("library"),
-            english: AtomicBool::new(false),
-        };
+        let locations = Locations::for_test(root.path().to_path_buf(), root.path().join("library"));
         super::credentials::store(&locations.data, "private-test-token").unwrap();
         let options: super::AsrOptions = serde_json::from_value(serde_json::json!({
             "enabled":true,"reuseToken":false,"baseUrl":"https://dashscope.aliyuncs.com/api/v1",
@@ -2294,11 +2509,7 @@ mod tests {
         let png = b"\x89PNG\r\n\x1a\n12345678";
         fs::write(article_dir.join("cover.png"), png).unwrap();
 
-        let locations = Locations {
-            data: dir.path().join("data"),
-            library: library.clone(),
-            english: std::sync::atomic::AtomicBool::new(false),
-        };
+        let locations = Locations::for_test(dir.path().join("data"), library.clone());
         let uri: tauri::http::Uri =
             "linkread-reader://localhost/cover/%E7%A4%BA%E4%BE%8B%20%5Byoutube-1-Fo8McCD9w%5D?v=1"
                 .parse()
@@ -2513,11 +2724,7 @@ mod tests {
     #[test]
     fn cli_generation_forwards_validated_model_and_reasoning_effort() {
         let root = tempfile::tempdir().unwrap();
-        let locations = Locations {
-            data: root.path().to_path_buf(),
-            library: root.path().join("library"),
-            english: AtomicBool::new(false),
-        };
+        let locations = Locations::for_test(root.path().to_path_buf(), root.path().join("library"));
         let codex_cmd = super::configure_generation_with_resume(
             Command::new("python3"),
             &locations,
@@ -2670,5 +2877,69 @@ mod tests {
             assert_eq!(ok_result.code, None);
             assert_eq!(ok_result.message, "cookies ready");
         });
+    }
+
+    #[test]
+    fn storage_change_guard_is_mutually_exclusive_with_generation_and_updates() {
+        let generation = Generation::default();
+        generation.begin("running").unwrap();
+        assert!(generation.begin_storage_change().is_err());
+        generation.finish("running");
+
+        let storage_guard = generation.begin_storage_change().unwrap();
+        assert!(generation.begin("queued").is_err());
+        assert!(generation.begin_update().is_err());
+        assert!(generation.begin_storage_change().is_err());
+        drop(storage_guard);
+        assert!(generation.begin("queued").is_ok());
+    }
+
+    #[test]
+    fn preview_protocol_serves_cached_reader_html_and_injects_takeaways_from_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let library = dir.path().join("icloud-library");
+        let id = "Sample [youtube-1-Fo8McCD9w]";
+        let folder = library.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"version":1,"document_type":"linkread_manifest"}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("note.json"),
+            serde_json::json!({
+                "document_type": "linkread_note",
+                "analysis": {"takeaways": ["Synced takeaway from archive"]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let locations = Locations::for_test(data, library.clone());
+        let cache_dir = locations.cache_dir();
+        let reader_dir = super::protocol::reader_cache_dir(&cache_dir, id);
+        fs::create_dir_all(&reader_dir).unwrap();
+        fs::write(
+            reader_dir.join("reader.html"),
+            "<!doctype html><body><main>Cached HTML</main></body>",
+        )
+        .unwrap();
+
+        let uri: tauri::http::Uri =
+            "linkread-reader://localhost/Sample%20%5Byoutube-1-Fo8McCD9w%5D"
+                .parse()
+                .unwrap();
+        let response = super::preview_response(&locations, &uri);
+        assert_eq!(response.status(), tauri::http::StatusCode::OK);
+        let body = String::from_utf8(response.body().clone()).unwrap();
+        assert!(body.contains("Cached HTML"));
+        assert!(body.contains("Synced takeaway from archive"));
+        // Removing article cleans the local cache dir without putting a lock in library.
+        super::remove_article_files_with_cache(&library, Some(&cache_dir), id).unwrap();
+        assert!(!folder.exists());
+        assert!(!reader_dir.exists());
+        assert!(!library.join(".article-state.lock").exists());
     }
 }

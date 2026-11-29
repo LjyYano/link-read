@@ -9,8 +9,8 @@ import {
   normalizeGenerationFailure, openVideo, pickSubtitle, providerNames, readSubtitleClipboard,
   resolveSubtitlePath, savePastedSubtitle, savePreferencesNative, saveTaskJournal, setNativeLanguage,
   updateArticleState,
-  type Article, type ArticleStatePatch, type DownloadedSubtitles, type Library, type Progress,
-  type SubtitleExportFormat, type ToolStatus,
+  type Article, type ArticleStatePatch, type DownloadedSubtitles, type Library, type LibrarySwitchResult,
+  type Progress, type SubtitleExportFormat, type ToolStatus,
 } from "./api"
 import { AppUpdateDialog } from "./AppUpdateDialog"
 import { ArticleDetailsDialog } from "./ArticleDetailsDialog"
@@ -38,6 +38,7 @@ import {
 import { Settings, type SettingsLeaveGuard, type SettingsTarget } from "./Settings"
 import { isLoopbackBaseUrl, type Preferences } from "./settingsState"
 import { SourceReadinessPanel } from "./SourceReadinessPanel"
+import { storageSwitchNotice } from "./storageLocation"
 import { maxSubtitleBytes, pastedSubtitleFormat, pastedSubtitlePath, subtitleExtension, type ComposerPaste } from "./subtitlePaste"
 import { TaskCenter } from "./TaskCenter"
 import {
@@ -383,7 +384,9 @@ function App() {
   const reviewedTasksRef = useRef(reviewedTasks)
   reviewedTasksRef.current = reviewedTasks
   const [recentArticles, setRecentArticles] = useState(loadRecentArticles)
-  const resume = useContinueReading(library?.articles, recentArticles, screen === "create")
+  const [storageVersion, setStorageVersion] = useState(0)
+  const lastFocusRefresh = useRef(0)
+  const resume = useContinueReading(library?.articles, recentArticles, screen === "create", storageVersion)
   const [shelfFilters, setShelfFilters] = useState<ShelfFilters>(defaultShelfFilters)
   const [article, setArticle] = useState<Article>()
   const [openedCompletion, setOpenedCompletion] = useState<string>()
@@ -772,6 +775,24 @@ function App() {
 
   useEffect(() => { void refreshLibrary() }, [])
   useEffect(() => {
+    const refreshOnResume = () => {
+      if (document.visibilityState === "hidden") return
+      if (screen !== "create" && screen !== "library") return
+      if (jobsRef.current.some(task => task.job.status === "running" || task.job.status === "cancelling")) return
+      const now = Date.now()
+      if (now - lastFocusRefresh.current < 3000) return
+      lastFocusRefresh.current = now
+      void refreshLibrary()
+      if (screen === "create") setStorageVersion(current => current + 1)
+    }
+    window.addEventListener("focus", refreshOnResume)
+    document.addEventListener("visibilitychange", refreshOnResume)
+    return () => {
+      window.removeEventListener("focus", refreshOnResume)
+      document.removeEventListener("visibilitychange", refreshOnResume)
+    }
+  }, [screen])
+  useEffect(() => {
     void restoreJournal()
     return () => { journalLoadVersion.current++ }
   }, [])
@@ -857,6 +878,18 @@ function App() {
     setSettingsTarget(target)
     setDragging(false)
     setScreen("settings")
+  }
+
+  function handleStorageChanged(result: LibrarySwitchResult) {
+    setArticle(undefined)
+    setDetailsArticle(undefined)
+    setExportArticle(undefined)
+    setCompletionNotice([])
+    setDetailsRevisions({})
+    setPreviousScreen(current => current === "reader" ? "library" : current)
+    setStorageVersion(current => current + 1)
+    setAppNotice(storageSwitchNotice(result))
+    void refreshLibrary()
   }
 
   function configure(next: Preferences): Promise<void> {
@@ -1582,6 +1615,8 @@ function App() {
             language={language} onLanguageChange={changeLanguage} languageError={languageError}
             theme={themeMode} onThemeChange={changeTheme} resolvedAppTheme={resolvedAppTheme}
             reading={reading} onReadingChange={changeReading} unifiedHeader
+            busy={busy} storageVersion={storageVersion}
+            onStorageChanged={handleStorageChanged} onSyncRefresh={refreshLibrary}
             onTokenChanged={() => setApiTokenVersion(current => current + 1)}
             settingsGate={settingsGate.current} settingsRecovery={settingsRecovery}
             onBack={() => navigateTo(previousScreen)} />

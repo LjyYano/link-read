@@ -9,8 +9,10 @@ import os
 import shutil
 import sys
 from pathlib import Path
+import stat
 from threading import Lock, Thread
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from .ai.provider import make_provider
 from .ai.checkpoints import provider_identity
@@ -48,7 +50,7 @@ from .renderers.html import render_html
 from .renderers.reading_state import reading_state_key
 from .renderers.shownotes import description_html
 from .renderers.site import article_metadata, load_transcript, load_document
-from .storage import write_text
+from .storage import write_bytes, write_text
 from .source_notes import MAX_SOURCE_NOTES_BYTES, with_source_notes
 from .workspace import find_workspace, _source_key
 from .transcript_previews import (
@@ -59,7 +61,15 @@ from .reading_preferences import (
     normalize_reading_preferences, parse_reading_preferences_json, reading_preferences_signature,
 )
 from .reader_cache import (CACHE_VERSION, LIBRARY_INDEX, archive_signature, implementation_signature,
-                           cached_reader, remember_reader, read_cache, save_cache)
+                           cached_reader, reader_cache_paths, remember_reader, read_cache, save_cache)
+
+_STAGING_ONLY_NAMES = frozenset({
+    ".ai-checkpoints",
+    ".generation-identity.json",
+    ".reader.html",
+    ".reader-cache.json",
+    ".DS_Store",
+})
 
 
 def _emit(kind: str, **fields: object) -> None:
@@ -157,9 +167,13 @@ def _article_details_record(article: Path) -> dict:
     }
 
 
-def _get_article_details(library: Path, article_id: str) -> dict:
+def _library_lock(library: Path, cache_dir: Path | None):
+    return archive_mutation(library) if cache_dir is None else archive_mutation(library, lock_dir=cache_dir)
+
+
+def _get_article_details(library: Path, article_id: str, *, cache_dir: Path | None = None) -> dict:
     _article_path(library, article_id)
-    with archive_mutation(library):
+    with _library_lock(library, cache_dir):
         article = _article_path(library, article_id)
         archive_signature(article.parent)
         return _article_details_record(article)
@@ -187,7 +201,8 @@ def _linked_appearance(url: str) -> dict[str, str]:
         raise LinkReadError("无法读取该链接的标题或封面，文章详情未保存。", code="linked_source_unavailable") from exc
 
 
-def _update_article_details(library: Path, article_id: str, values: object) -> dict:
+def _update_article_details(library: Path, article_id: str, values: object, *,
+                            cache_dir: Path | None = None) -> dict:
     if (not isinstance(values, dict) or not {"title", "category"} <= values.keys()
             or values.keys() - {"title", "category", "sourceUrl"}):
         raise LinkReadError("请同时提供标题和分类，恢复原始值时使用 null")
@@ -205,7 +220,7 @@ def _update_article_details(library: Path, article_id: str, values: object) -> d
         source_url = source_url.strip()
         if source_url:
             source_url = canonical_link(source_url)
-            with archive_mutation(library):
+            with _library_lock(library, cache_dir):
                 article = _article_path(library, article_id)
                 signature = archive_signature(article.parent)
                 if _article_source(article)[2].source.platform != "local":
@@ -213,7 +228,7 @@ def _update_article_details(library: Path, article_id: str, values: object) -> d
             linked = _linked_appearance(source_url)
             fetched_cover = fetch_cover_bytes(linked.get("thumbnailUrl")) if linked else None
 
-    with archive_mutation(library):
+    with _library_lock(library, cache_dir):
         article = _article_path(library, article_id)
         current_signature = archive_signature(article.parent)
         if signature is not None and signature != current_signature:
@@ -248,9 +263,9 @@ def _update_article_details(library: Path, article_id: str, values: object) -> d
 
 
 def _article_markdown(library: Path, article_id: str, *, content: str = "full",
-                      include_timestamped: bool = True) -> str:
+                      include_timestamped: bool = True, cache_dir: Path | None = None) -> str:
     _article_path(library, article_id)
-    with archive_mutation(library):
+    with _library_lock(library, cache_dir):
         article = _article_path(library, article_id)
         archive_signature(article.parent)
         source, document, raw = _reader_source(article)
@@ -295,7 +310,7 @@ def _record_digest(record: dict) -> str:
                              separators=(",", ":")).encode()).hexdigest()
 
 
-def _library_records(library: Path) -> dict:
+def _library_records(library: Path, *, cache_dir: Path | None = None) -> dict:
     """Reparse changed archives only; every list still checks actual membership."""
     if not library.exists():
         return {"articles": [], "unavailable": 0}
@@ -304,12 +319,13 @@ def _library_records(library: Path) -> dict:
     with ExitStack() as stack:
         writable = True
         try:
-            stack.enter_context(archive_mutation(library))
+            stack.enter_context(_library_lock(library, cache_dir))
         except OSError:
             # Read-only archives remain browsable; skip writing acceleration
             # metadata when the shared mutation lock cannot be acquired.
             writable = False
-        path = library / LIBRARY_INDEX
+        index_root = cache_dir if cache_dir is not None else library
+        path = index_root / LIBRARY_INDEX
         implementation = implementation_signature()
         cached = read_cache(path, limit=32 * 1024 * 1024)
         entries = (cached.get("entries") if cached and cached.get("version") == CACHE_VERSION
@@ -361,7 +377,7 @@ def _library_records(library: Path) -> dict:
         if writable and index != cached:
             save_cache(path, index)
         if writable:
-            cleanup_stale_previews(library)
+            cleanup_stale_previews(library, cache_dir=cache_dir)
         articles.sort(key=lambda item: (item["updatedAt"], item["title"]), reverse=True)
         return {"articles": articles, "unavailable": unavailable}
 
@@ -374,20 +390,22 @@ def _reader_source(article: Path):
     return source, document, raw
 
 
-def _preview_record(library: Path, preview_id: str, raw: TranscriptDocument) -> dict:
-    folder = preview_folder(library, preview_id)
+def _preview_record(library: Path, preview_id: str, raw: TranscriptDocument, *,
+                    cache_dir: Path | None = None) -> dict:
+    folder = preview_folder(library, preview_id, cache_dir=cache_dir)
     return {**_source_metadata(raw), "id": "preview-" + preview_id, "previewId": preview_id,
             "category": "", "hasAnalysis": False,
             "updatedAt": int((folder / "transcript.json").stat().st_mtime * 1000),
             "isRead": False, "isStarred": False}
 
 
-def _prepared_reader(article: Path, *, reading: dict | None = None) -> dict:
+def _prepared_reader(article: Path, *, reading: dict | None = None,
+                     cache_dir: Path | None = None) -> dict:
     """Reuse a verified current reader; archived JSON remains untouched."""
     normalized_reading = normalize_reading_preferences(reading)
     reading_sig = reading_preferences_signature(normalized_reading)
     signature = archive_signature(article.parent)
-    previous = cached_reader(article, signature, reading_signature=reading_sig)
+    previous = cached_reader(article, signature, reading_signature=reading_sig, cache_dir=cache_dir)
     if previous is not None:
         return previous
     source, document, raw = _reader_source(article)
@@ -401,18 +419,21 @@ def _prepared_reader(article: Path, *, reading: dict | None = None) -> dict:
                        reading_state=reading_state(article.parent), edition=load_edition(article.parent, raw),
                        cover_url=cover, cover_platform=linked.get("platform") if linked else None,
                        reading_preferences=normalized_reading)
-    cached = article.with_name(".reader.html")
+    cached, _ = reader_cache_paths(article, cache_dir)
     if cached.is_symlink():
         raise LinkReadError("阅读缓存路径不可用")
+    if cache_dir is not None:
+        cached.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if archive_signature(article.parent) != signature:
         raise LinkReadError("文章正在更新，请稍后重新打开")
     write_text(cached, html)
-    return remember_reader(article, signature, html, reading_state_key(document), reading_signature=reading_sig)
+    return remember_reader(article, signature, html, reading_state_key(document),
+                           reading_signature=reading_sig, cache_dir=cache_dir)
 
 
 def _refresh_shownotes(
     article: Path, *, cookies_from_browser: str | None = None, cookies_file: Path | None = None,
-    reading: dict | None = None,
+    reading: dict | None = None, cache_dir: Path | None = None,
 ) -> dict:
     _, _, raw = _article_source(article)
     url = source_info_link(raw.source)
@@ -437,13 +458,13 @@ def _refresh_shownotes(
         raise LinkReadError("来源 Shownotes 过大，已保留现有简介", code="shownotes_too_large")
     if source.description_format == "html" and not description_html(source):
         return {"status": "empty"}
-    with archive_mutation(article.parent.parent):
+    with _library_lock(article.parent.parent, cache_dir):
         _article_path(article.parent.parent, article.parent.name)
         archive_signature(article.parent)
         if _source_key(load_transcript(article.with_name("transcript.json"))) != key:
             raise LinkReadError("来源简介与当前文章不匹配，未保存", code="shownotes_source_mismatch")
         write_text(overlay, content)
-        return {"status": "updated", **_prepared_reader(article, reading=reading)}
+        return {"status": "updated", **_prepared_reader(article, reading=reading, cache_dir=cache_dir)}
 
 
 
@@ -475,31 +496,56 @@ def _duplicate(source: str, library: Path, *, local_file: bool, session=None) ->
     return {"key": key, "article": article}
 
 
-def _recover_backups(library: Path) -> None:
+def _copy_publishable_archive(source_dir: Path, target_dir: Path) -> None:
+    """Copy durable archive files into a same-filesystem staging folder before atomic rename."""
+    target_dir.mkdir(parents=False, exist_ok=False)
+    for entry in source_dir.iterdir():
+        name = entry.name
+        if name in _STAGING_ONLY_NAMES or name.startswith(".linkread-"):
+            continue
+        info = entry.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            continue
+        if stat.S_ISREG(info.st_mode):
+            write_bytes(target_dir / name, entry.read_bytes(), replace=True)
+
+
+def _recover_backups(library: Path, *, cache_dir: Path | None = None) -> None:
     """Repair an interrupted two-rename publication on the next sidecar start."""
-    backups = library / ".linkread-backups"
-    if not backups.is_dir() or backups.is_symlink():
+    if not library.is_dir() or library.is_symlink():
         return
-    with archive_mutation(library):
-        for backup in backups.iterdir():
-            if backup.is_symlink() or not backup.is_dir():
-                continue
-            target = library / backup.name
-            if not target.exists() and not target.is_symlink():
-                backup.rename(target)
-            # Keep already published articles. A remaining backup is not removed
-            # here: the user may inspect it if a power loss happened after swap.
+    backups = library / ".linkread-backups"
+    has_backups = backups.is_dir() and not backups.is_symlink()
+    orphans = [
+        entry for entry in library.iterdir()
+        if entry.name.startswith(".linkread-publish-") and not entry.is_symlink() and entry.is_dir()
+    ]
+    if not has_backups and not orphans:
+        return
+    with _library_lock(library, cache_dir):
+        if backups.is_dir() and not backups.is_symlink():
+            for backup in backups.iterdir():
+                if backup.is_symlink() or not backup.is_dir():
+                    continue
+                target = library / backup.name
+                if not target.exists() and not target.is_symlink():
+                    backup.rename(target)
+                # Keep already published articles. A remaining backup is not removed
+                # here: the user may inspect it if a power loss happened after swap.
+        for entry in library.iterdir():
+            if entry.name.startswith(".linkread-publish-") and not entry.is_symlink() and entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
 
 
-def _publish_replacement(generated: Path, library: Path) -> Path:
+def _publish_replacement(generated: Path, library: Path, *, cache_dir: Path | None = None) -> Path:
     """Install only a fully generated article; restore the old one on error."""
     if library.is_symlink() or not library.is_dir():
         raise LinkReadError("资料库目录不可用")
-    with archive_mutation(library):
-        return _publish_replacement_locked(generated, library)
+    with _library_lock(library, cache_dir):
+        return _publish_replacement_locked(generated, library, separate_cache=cache_dir is not None)
 
 
-def _publish_replacement_locked(generated: Path, library: Path) -> Path:
+def _publish_replacement_locked(generated: Path, library: Path, *, separate_cache: bool = False) -> Path:
     if generated.name not in PUBLISHED_MARKER_NAMES:
         raise LinkReadError("生成的文章文件不可用")
     _article_path(generated.parent.parent, generated.parent.name)
@@ -510,91 +556,110 @@ def _publish_replacement_locked(generated: Path, library: Path) -> Path:
     destination = previous or library / generated.parent.name
     if generated.parent.resolve() == destination.resolve():
         raise LinkReadError("重新生成必须使用独立的暂存目录，已保留旧文章")
-    backups = library / ".linkread-backups"
-    backups.mkdir(exist_ok=True)
-    if backups.is_symlink():
-        raise LinkReadError("资料库备份目录不可用")
-    backup = backups / destination.name
-    if backup.is_symlink():
-        raise LinkReadError("发现未处理的旧版文章备份，请先检查资料库")
-    if backup.exists():
-        # A completed previous swap may only have left a backup if cleanup after
-        # rename failed. Remove stale backup only after verifying destination is intact.
-        if (destination.is_symlink() or not destination.is_dir()
-                or published_article_marker(destination) is None
-                or not (destination / "transcript.json").is_file()):
-            raise LinkReadError("发现未处理的旧版文章备份，请先检查资料库")
-        shutil.rmtree(backup)
-    if destination.exists():
-        archive_signature(destination)
-        old_transcript_path = destination / "transcript.json"
-        if old_transcript_path.is_symlink():
-            raise LinkReadError("原始字幕路径不可用")
-        old_raw = load_transcript(old_transcript_path)
-        if _source_key(old_raw) != key:
-            raise LinkReadError("文章归档与原始字幕不匹配，已保留旧文章")
+    publish_source = generated.parent
+    temp_publish: Path | None = None
+    if separate_cache:
+        temp_publish = library / f".linkread-publish-{uuid4().hex}"
         try:
-            old_marker = published_article_marker(destination)
-            old_source, _, _ = _article_source(old_marker) if old_marker is not None else (old_transcript_path, old_raw, old_raw)
-        except LinkReadError:
-            old_source = old_transcript_path
-        new_source, _, _ = _article_source(generated)
-        # Preserve every user metadata object, including fields the app does not
-        # edit. The GUI overlay remains last in precedence after regeneration.
-        inherited = {}
-        for path in destination.iterdir():
-            if path.name == "article.json" or path.name.endswith(".article.json") or path.name == DETAILS_FILENAME:
-                if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
-                    raise LinkReadError("文章信息文件不可用，已保留旧文章")
-                try:
-                    text = path.read_text(encoding="utf-8-sig")
-                    if not isinstance(json.loads(text), dict):
-                        raise ValueError("metadata must be an object")
-                except (OSError, ValueError, RecursionError) as exc:
-                    raise LinkReadError("文章信息文件无效，已保留旧文章") from exc
-                inherited[path.name] = text
-        read_article_details(destination)  # Do not publish past a corrupt GUI overlay.
-        old_named = old_source.with_suffix(".article.json").name
-        new_named = new_source.with_suffix(".article.json").name
-        if old_named != new_named and old_named in inherited:
-            if new_named in inherited:
-                # The new source may already have an inactive legacy sidecar.
-                # Retain its extra fields while carrying the effective values.
-                try:
-                    merged = {**json.loads(inherited[new_named]), **json.loads(inherited[old_named])}
-                    inherited[new_named] = json.dumps(merged, ensure_ascii=False, indent=2) + "\n"
-                except (ValueError, RecursionError) as exc:
-                    raise LinkReadError("文章信息无法继承，已保留旧文章") from exc
-            else:
-                inherited[new_named] = inherited[old_named]
-        for name, text in inherited.items():
-            target = generated.parent / name
-            if target.is_symlink() or target.exists() and not target.is_file():
-                raise LinkReadError("文章信息目标不可用，已保留旧文章")
-            write_text(target, text)
-        save_reading_state(generated.parent, reading_state(destination))
-        # A regeneration may use older cached subtitles. Keep explicitly fetched
-        # source notes, even when that older transcript has a stale description.
-        previous_metadata = destination / ".source-metadata.json"
-        if previous_metadata.is_file() and not previous_metadata.is_symlink():
-            write_text(generated.parent / ".source-metadata.json", previous_metadata.read_text(encoding="utf-8"))
-        if find_local_cover(generated.parent) is None:
-            copy_local_cover(destination, generated.parent)
-        destination.rename(backup)
+            _copy_publishable_archive(generated.parent, temp_publish)
+        except BaseException:
+            shutil.rmtree(temp_publish, ignore_errors=True)
+            raise
+        publish_source = temp_publish
     try:
-        generated.parent.rename(destination)
-    except OSError:
-        if backup.exists() and not destination.exists():
-            backup.rename(destination)
-        raise
-    # The new page is already visible; an old backup cleanup error should not
-    # be reported as an unsuccessful generation.
-    if backup.exists():
+        backup: Path | None = None
+        if destination.exists():
+            backups = library / ".linkread-backups"
+            backups.mkdir(exist_ok=True)
+            if backups.is_symlink():
+                raise LinkReadError("资料库备份目录不可用")
+            backup = backups / destination.name
+            if backup.is_symlink():
+                raise LinkReadError("发现未处理的旧版文章备份，请先检查资料库")
+            if backup.exists():
+                # A completed previous swap may only have left a backup if cleanup after
+                # rename failed. Remove stale backup only after verifying destination is intact.
+                if (destination.is_symlink() or not destination.is_dir()
+                        or published_article_marker(destination) is None
+                        or not (destination / "transcript.json").is_file()):
+                    raise LinkReadError("发现未处理的旧版文章备份，请先检查资料库")
+                shutil.rmtree(backup)
+            archive_signature(destination)
+            old_transcript_path = destination / "transcript.json"
+            if old_transcript_path.is_symlink():
+                raise LinkReadError("原始字幕路径不可用")
+            old_raw = load_transcript(old_transcript_path)
+            if _source_key(old_raw) != key:
+                raise LinkReadError("文章归档与原始字幕不匹配，已保留旧文章")
+            try:
+                old_marker = published_article_marker(destination)
+                old_source, _, _ = _article_source(old_marker) if old_marker is not None else (old_transcript_path, old_raw, old_raw)
+            except LinkReadError:
+                old_source = old_transcript_path
+            new_source, _, _ = _article_source(generated)
+            # Preserve every user metadata object, including fields the app does not
+            # edit. The GUI overlay remains last in precedence after regeneration.
+            inherited = {}
+            for path in destination.iterdir():
+                if path.name == "article.json" or path.name.endswith(".article.json") or path.name == DETAILS_FILENAME:
+                    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+                        raise LinkReadError("文章信息文件不可用，已保留旧文章")
+                    try:
+                        text = path.read_text(encoding="utf-8-sig")
+                        if not isinstance(json.loads(text), dict):
+                            raise ValueError("metadata must be an object")
+                    except (OSError, ValueError, RecursionError) as exc:
+                        raise LinkReadError("文章信息文件无效，已保留旧文章") from exc
+                    inherited[path.name] = text
+            read_article_details(destination)  # Do not publish past a corrupt GUI overlay.
+            old_named = old_source.with_suffix(".article.json").name
+            new_named = new_source.with_suffix(".article.json").name
+            if old_named != new_named and old_named in inherited:
+                if new_named in inherited:
+                    # The new source may already have an inactive legacy sidecar.
+                    # Retain its extra fields while carrying the effective values.
+                    try:
+                        merged = {**json.loads(inherited[new_named]), **json.loads(inherited[old_named])}
+                        inherited[new_named] = json.dumps(merged, ensure_ascii=False, indent=2) + "\n"
+                    except (ValueError, RecursionError) as exc:
+                        raise LinkReadError("文章信息无法继承，已保留旧文章") from exc
+                else:
+                    inherited[new_named] = inherited[old_named]
+            for name, text in inherited.items():
+                target = publish_source / name
+                if target.is_symlink() or target.exists() and not target.is_file():
+                    raise LinkReadError("文章信息目标不可用，已保留旧文章")
+                write_text(target, text)
+            save_reading_state(publish_source, reading_state(destination))
+            # A regeneration may use older cached subtitles. Keep explicitly fetched
+            # source notes, even when that older transcript has a stale description.
+            previous_metadata = destination / ".source-metadata.json"
+            if previous_metadata.is_file() and not previous_metadata.is_symlink():
+                write_text(publish_source / ".source-metadata.json", previous_metadata.read_text(encoding="utf-8"))
+            if find_local_cover(publish_source) is None:
+                copy_local_cover(destination, publish_source)
+            destination.rename(backup)
         try:
-            shutil.rmtree(backup)
+            publish_source.rename(destination)
+            temp_publish = None
         except OSError:
-            pass
-    return destination / generated.name
+            if backup is not None and backup.exists() and not destination.exists():
+                backup.rename(destination)
+            raise
+        # The new page is already visible; an old backup cleanup error should not
+        # be reported as an unsuccessful generation.
+        if backup is not None and backup.exists():
+            try:
+                shutil.rmtree(backup)
+                backups = library / ".linkread-backups"
+                if backups.is_dir() and not any(backups.iterdir()):
+                    backups.rmdir()
+            except OSError:
+                pass
+        return destination / generated.name
+    finally:
+        if temp_publish is not None:
+            shutil.rmtree(temp_publish, ignore_errors=True)
 
 
 def _youtube_auth_options(
@@ -612,13 +677,14 @@ def _youtube_auth_options(
 
 def _download_subtitles(
     source: str, library: Path, *, cookies_from_browser: str | None = None, cookies_file: Path | None = None,
+    cache_dir: Path | None = None,
 ) -> dict:
     url = _video_url(source.strip())
     auth = _youtube_auth_options(url, local_file=False, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
     with error_context("extract"):
         # Explicitly disable ASR: downloading subtitles must never download audio or incur transcription charges.
         raw = extract_source(url, asr=None, **auth)
-    preview_id = save_preview(library, raw, source=url, local_file=False)
+    preview_id = save_preview(library, raw, source=url, local_file=False, cache_dir=cache_dir)
     return {
         "previewId": preview_id,
         "source": url,
@@ -630,12 +696,13 @@ def _download_subtitles(
     }
 
 
-def _export_subtitles(library: Path, target_id: str, *, fmt: SubtitleFormat, preview: bool) -> dict:
+def _export_subtitles(library: Path, target_id: str, *, fmt: SubtitleFormat, preview: bool,
+                      cache_dir: Path | None = None) -> dict:
     if preview:
-        _, raw = load_preview(library, target_id)
+        _, raw = load_preview(library, target_id, cache_dir=cache_dir)
     else:
         _article_path(library, target_id)
-        with archive_mutation(library):
+        with _library_lock(library, cache_dir):
             article = _article_path(library, target_id)
             _, _, raw = _article_source(article)
     return {
@@ -649,10 +716,12 @@ def _generate_with_replacement(
     source: str, library: Path, progress: ProgressCallback, *,
     local_file: bool, replace: bool, provider, asr: AsrConfig | None = None, page_language: PageLanguage = "original",
     cookies_from_browser: str | None = None, cookies_file: Path | None = None,
+    cache_dir: Path | None = None,
 ) -> Path:
     # Files and videos share the same enrichment, polish and publication pipeline.
     # ASR is irrelevant to subtitle files and must never be invoked for them.
-    options: dict = {"asr": asr, "asr_cache_dir": library / ".asr"} if asr and not local_file else {}
+    stage_base = cache_dir if cache_dir is not None else library
+    options: dict = {"asr": asr, "asr_cache_dir": stage_base / ".asr"} if asr and not local_file else {}
     options.update(_youtube_auth_options(
         source, local_file=local_file, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file,
     ))
@@ -672,7 +741,7 @@ def _generate_with_replacement(
     if page_language != "original":
         identity = {**identity, "pageLanguage": page_language}
         options["page_language"] = page_language
-    if not replace and provider is not None and duplicate["key"]:
+    if not replace and cache_dir is None and provider is not None and duplicate["key"]:
         old_workspace = find_workspace(library, duplicate["key"])
         if old_workspace is not None:
             saved_identity = old_workspace / ".generation-identity.json"
@@ -709,11 +778,15 @@ def _generate_with_replacement(
             write_text(target, json.dumps(identity, ensure_ascii=False, sort_keys=True))
         progress(event)
 
-    if not replace:
+    if not replace and cache_dir is None:
         return generate_article(effective_source, provider, library=library, progress=persisted_progress, **options)
 
     library.mkdir(parents=True, exist_ok=True)
-    stages = library / ".generation-staging"
+    if cache_dir is not None:
+        if cache_dir.is_symlink():
+            raise LinkReadError("本地缓存目录不可用", code="cache_invalid")
+        cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stages = stage_base / ".generation-staging"
     if library.is_symlink() or stages.is_symlink():
         raise LinkReadError("独立生成目录不可用", code="cache_invalid")
     stages.mkdir(mode=0o700, exist_ok=True)
@@ -724,7 +797,8 @@ def _generate_with_replacement(
     stage_key, value = _resolve_generation_stage(stages, duplicate["key"], identity, expected)
     with file_lock(stages / f".{stage_key}.lock"):
         stage_root = _prepare_generation_stage(stages, stage_key, value)
-        report(progress, "replace", "正在独立生成新版本，复用同一来源及模型的已验证阶段；旧文章保留到完成")
+        if replace:
+            report(progress, "replace", "正在独立生成新版本，复用同一来源及模型的已验证阶段；旧文章保留到完成")
         generate_kwargs = {**options}
         if generate_article is _DEFAULT_GENERATE_ARTICLE:
             generate_kwargs["allow_corrupt_replace"] = True
@@ -732,11 +806,14 @@ def _generate_with_replacement(
             effective_source, provider, library=stage_root, progress=persisted_progress,
             **generate_kwargs,
         )
-        report(progress, "replace_publish", "新版本已完成，正在替换旧文章")
-        result = _publish_replacement(generated, library)
+        if replace:
+            report(progress, "replace_publish", "新版本已完成，正在替换旧文章")
+        result = _publish_replacement(generated, library, cache_dir=cache_dir)
         # Interrupted/failed stages deliberately remain resumable. Only a
         # successful atomic publication retires this stage's metadata.
         try:
+            if generated.parent.exists():
+                shutil.rmtree(generated.parent, ignore_errors=True)
             (stage_root / "identity.json").unlink(missing_ok=True)
             stage_root.rmdir()
         except OSError:
@@ -829,6 +906,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=("LinkRead desktop generation and offline reader" if english_mode()
                                                    else "LinkRead 桌面端生成和离线阅读工具"))
     parser.add_argument("--library", type=Path, required=True)
+    parser.add_argument("--cache-dir", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     generate = commands.add_parser("generate")
     generate.add_argument("--provider", choices=("codex", "claude", "api"), default="codex")
@@ -903,13 +981,16 @@ def main() -> int:
     state.add_argument("article_id")
     args = parser.parse_args()
     library = args.library.expanduser()
+    cache_dir = args.cache_dir.expanduser() if args.cache_dir is not None else None
     # Pop secret tokens from process env immediately so child processes (codex, claude, ffmpeg, yt-dlp) never inherit them.
     api_token = os.environ.pop("LINKREAD_API_TOKEN", None)
     asr_token = os.environ.pop("LINKREAD_ASR_TOKEN", None)
 
     try:
+        if cache_dir is not None and cache_dir.is_symlink():
+            raise LinkReadError("本地缓存目录不可用")
         if args.command in {"generate", "library"}:
-            _recover_backups(library)
+            _recover_backups(library, cache_dir=cache_dir)
         if args.command == "generate":
             lock = Lock()
 
@@ -923,14 +1004,15 @@ def main() -> int:
                         raw = load_transcript(Path(event.work_dir) / "transcript.json")
                         fields["metadata"] = _source_metadata(raw)
                         fields["previewId"] = save_preview(library, raw, source=requested_source,
-                                                           local_file=args.local_file, render_preview=False)
+                                                           local_file=args.local_file, render_preview=False,
+                                                           cache_dir=cache_dir)
                     _emit("progress", **fields)
 
             requested_source = args.source if args.local_file else _video_url(args.source.strip())
             source = requested_source
             if args.resume_preview:
                 source = str(resume_preview(library, args.resume_preview, source=requested_source,
-                                            local_file=args.local_file))
+                                            local_file=args.local_file, cache_dir=cache_dir))
             local_input = args.local_file or bool(args.resume_preview)
             if local_input and (not Path(source).is_absolute() or not Path(source).is_file()):
                 raise LinkReadError("找不到字幕文件，请重新选择", code="source_missing", stage="extract", action="source")
@@ -945,6 +1027,7 @@ def main() -> int:
                 source, library, send_progress, local_file=local_input,
                 replace=args.replace, provider=provider, page_language=args.page_language,
                 cookies_from_browser=args.cookies_from_browser, cookies_file=args.cookies,
+                cache_dir=cache_dir,
                 asr=(AsrConfig(base_url=args.asr_base_url, model=args.asr_model,
                                max_minutes=args.asr_max_minutes, chunk_minutes=args.asr_chunk_minutes,
                                token=asr_token, ffmpeg_path=args.ffmpeg_path) if args.asr else None))
@@ -959,10 +1042,11 @@ def main() -> int:
         elif args.command == "download-subtitles":
             _emit("subtitles_downloaded", **_download_subtitles(
                 args.source, library, cookies_from_browser=args.cookies_from_browser, cookies_file=args.cookies,
+                cache_dir=cache_dir,
             ))
         elif args.command == "export-subtitles":
             _emit("subtitles", **_export_subtitles(
-                library, args.target_id, fmt=args.format, preview=args.preview,
+                library, args.target_id, fmt=args.format, preview=args.preview, cache_dir=cache_dir,
             ))
         elif args.command == "test-asr":
             client = BailianAsr(AsrConfig(base_url=args.base_url, model=args.model, token=asr_token))
@@ -980,7 +1064,8 @@ def main() -> int:
         elif args.command == "duplicate":
             source = args.source
             if args.resume_preview:
-                source = str(resume_preview(library, args.resume_preview, source=source, local_file=args.local_file))
+                source = str(resume_preview(library, args.resume_preview, source=source, local_file=args.local_file,
+                                            cache_dir=cache_dir))
             _emit("duplicate", **_duplicate(source, library, local_file=args.local_file or bool(args.resume_preview)))
         elif args.command == "validate-subtitle":
             try:
@@ -989,38 +1074,40 @@ def main() -> int:
                 raise LinkReadError("无法识别粘贴的字幕，请检查格式和时间戳。", code="invalid_pasted_subtitle") from exc
             _emit("subtitle_validated")
         elif args.command == "library":
-            _emit("library", **_library_records(library))
+            _emit("library", **_library_records(library, cache_dir=cache_dir))
         elif args.command == "article-details":
-            _emit("article_details", **_get_article_details(library, args.article_id))
+            _emit("article_details", **_get_article_details(library, args.article_id, cache_dir=cache_dir))
         elif args.command == "update-article-details":
-            _emit("article", **_update_article_details(library, args.article_id, json.loads(args.values)))
+            _emit("article", **_update_article_details(library, args.article_id, json.loads(args.values),
+                                                       cache_dir=cache_dir))
         elif args.command == "reading-state":
             article = _article_path(library, args.article_id)
             state = patch_reading_state(article.parent,
                 is_read=None if args.read is None else args.read == "true",
-                is_starred=None if args.starred is None else args.starred == "true")
+                is_starred=None if args.starred is None else args.starred == "true",
+                lock_dir=cache_dir)
             _emit("reading_state", **state)
         elif args.command == "reader":
             article = _article_path(library, args.article_id)
             reading = parse_reading_preferences_json(args.reading_preferences)
-            with archive_mutation(library):
-                prepared = _prepared_reader(article, reading=reading)
+            with _library_lock(library, cache_dir):
+                prepared = _prepared_reader(article, reading=reading, cache_dir=cache_dir)
             _emit("reader", **prepared)
         elif args.command == "preview-reader":
             reading = parse_reading_preferences_json(args.reading_preferences)
-            raw, revision = prepare_preview(library, args.preview_id, reading=reading)
+            raw, revision = prepare_preview(library, args.preview_id, reading=reading, cache_dir=cache_dir)
             _emit("reader", previewId=args.preview_id, revision=revision, readingKey=reading_state_key(raw),
-                  sourceKey=_source_key(raw), article=_preview_record(library, args.preview_id, raw))
+                  sourceKey=_source_key(raw), article=_preview_record(library, args.preview_id, raw, cache_dir=cache_dir))
         elif args.command == "refresh-shownotes":
             article = _article_path(library, args.article_id)
             reading = parse_reading_preferences_json(args.reading_preferences)
             _emit("shownotes", **_refresh_shownotes(
                 article, cookies_from_browser=args.cookies_from_browser, cookies_file=args.cookies,
-                reading=reading,
+                reading=reading, cache_dir=cache_dir,
             ))
         else:
             _emit("markdown", text=_article_markdown(library, args.article_id, content=args.content,
-                include_timestamped=args.include_timestamped == "true"))
+                include_timestamped=args.include_timestamped == "true", cache_dir=cache_dir))
     except (LinkReadError, OSError, ValueError) as exc:
         _emit("error", **error_details(exc))
         return 1

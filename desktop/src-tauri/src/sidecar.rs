@@ -11,7 +11,7 @@ use std::{
     process::{ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex, MutexGuard,
+        Mutex, MutexGuard, RwLock,
     },
     task::Poll,
     time::{Duration, Instant},
@@ -43,11 +43,56 @@ pub fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub struct Locations {
     pub data: PathBuf,
-    pub library: PathBuf,
+    library: RwLock<PathBuf>,
+    pub default_library: PathBuf,
+    pub env_override: Option<PathBuf>,
     pub english: AtomicBool,
 }
 
 impl Locations {
+    pub fn new(
+        data: PathBuf,
+        library: PathBuf,
+        default_library: PathBuf,
+        env_override: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            data,
+            library: RwLock::new(library),
+            default_library,
+            env_override,
+            english: AtomicBool::new(false),
+        }
+    }
+
+    pub fn for_test(data: PathBuf, library: PathBuf) -> Self {
+        let default_library = data.join("library");
+        Self::new(data, library, default_library, None)
+    }
+
+    pub fn library(&self) -> PathBuf {
+        self.library
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub fn set_library(&self, next: PathBuf) {
+        *self
+            .library
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = next;
+    }
+
+    pub fn cache_dir(&self) -> PathBuf {
+        crate::storage_location::cache_dir_for(&self.data, &self.library())
+    }
+
+    pub fn is_default_library(&self, library: &Path) -> bool {
+        crate::storage_location::normalize_lexical(library)
+            == crate::storage_location::normalize_lexical(&self.default_library)
+    }
+
     pub fn language(&self) -> &'static str {
         if self.english.load(Ordering::Relaxed) {
             "en"
@@ -101,6 +146,7 @@ pub struct Generation(pub Mutex<GenerationState>);
 pub struct GenerationState {
     pub active: Option<ActiveProcess>,
     pub updating: bool,
+    pub storage_changing: bool,
     pub exiting: bool,
     pub cancelled_requests: VecDeque<String>,
     pub finished_requests: VecDeque<String>,
@@ -140,14 +186,42 @@ impl Drop for UpdateInstall<'_> {
     }
 }
 
+pub struct StorageChangeGuard<'a> {
+    pub generation: &'a Generation,
+}
+
+impl Drop for StorageChangeGuard<'_> {
+    fn drop(&mut self) {
+        lock_unpoisoned(&self.generation.0).storage_changing = false;
+    }
+}
+
 impl Generation {
     pub fn begin_update(&self) -> AppResult<UpdateInstall<'_>> {
         let mut state = lock_unpoisoned(&self.0);
-        if state.active.is_some() || state.updating || state.exiting {
+        if state.active.is_some() || state.updating || state.storage_changing || state.exiting {
             return Err("update_busy".into());
         }
         state.updating = true;
         Ok(UpdateInstall { generation: self })
+    }
+
+    pub fn begin_storage_change(&self) -> AppResult<StorageChangeGuard<'_>> {
+        let mut state = lock_unpoisoned(&self.0);
+        if state.active.is_some() {
+            return Err("正在生成文章，请等待当前任务结束或取消后再更改保存位置".into());
+        }
+        if state.updating {
+            return Err("LinkRead 正在安装更新，请稍后再更改保存位置".into());
+        }
+        if state.storage_changing {
+            return Err("正在切换保存位置，请稍候".into());
+        }
+        if state.exiting {
+            return Err("应用正在退出".into());
+        }
+        state.storage_changing = true;
+        Ok(StorageChangeGuard { generation: self })
     }
 
     pub fn updating(&self) -> bool {
@@ -186,6 +260,9 @@ impl Generation {
         }
         if state.updating {
             return Err("LinkRead 正在安装更新，请重启后再试".into());
+        }
+        if state.storage_changing {
+            return Err("正在切换保存位置，请稍后再开始生成".into());
         }
         state.active = Some(ActiveProcess {
             request_id: request_id.to_owned(),
@@ -503,10 +580,14 @@ pub fn sidecar(locations: &Locations) -> AppResult<Command> {
     if let Ok(path) = env::join_paths(command_paths()) {
         command.env("PATH", path);
     }
+    let library = locations.library();
+    let cache_dir = locations.cache_dir();
     command
         .args([
             OsString::from("--library"),
-            locations.library.as_os_str().to_owned(),
+            library.into_os_string(),
+            OsString::from("--cache-dir"),
+            cache_dir.into_os_string(),
         ])
         .current_dir(&locations.data)
         .env_remove("LINKREAD_API_TOKEN")
