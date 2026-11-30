@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { defaultAsr } from "../src/asrSettings.ts"
+import { loadCliPreferences } from "../src/cliModels.ts"
 import { setLocale } from "../src/language.ts"
 import {
-  SettingsSaveError, SettingsValidationError, dirtySettingsTabs, formSaveBarState, instantSaveStatus,
-  normalizeSettingsDraft, settingsDraftEqual, validateApiConfiguration, validateAsrConfiguration,
-  validateSettingsDraft, saveSettingsDraft,
+  SettingsSaveError, SettingsValidationError, apiConfigComplete, defaultPreferences, dirtySettingsTabs, formSaveBarState,
+  instantSaveStatus, loadExtraCliPaths, normalizePreferences, normalizeSettingsDraft, settingsDraftEqual,
+  validateApiConfiguration, validateAsrConfiguration, validateSettingsDraft, visibleToolCheck, saveSettingsDraft,
 } from "../src/settingsState.ts"
 
 function draft() {
@@ -393,4 +394,52 @@ test("dirtySettingsTabs, instantSaveStatus, and formSaveBarState track per-card 
   } finally {
     setLocale("zh-CN")
   }
+})
+
+test("preferences fall back to Codex and drop values that are not registry tools", () => {
+  const legacy = { provider: "claude", paths: { codex: "/usr/local/bin/codex", claude: "" }, api: { baseUrl: "https://x.example/v1", model: "m" } }
+  const normalized = normalizePreferences(legacy)
+  assert.equal(normalized.provider, "claude")
+  assert.deepEqual(normalized.paths, { codex: "/usr/local/bin/codex", claude: "" })
+  assert.deepEqual(normalizePreferences({ provider: "nope", paths: { codex: "", claude: "", toolx: "/x", api: "/y" } }).provider, "codex")
+  assert.deepEqual(loadExtraCliPaths({ codex: "", claude: "", toolx: "/x" }), {})
+  assert.deepEqual(loadExtraCliPaths({ codex: "", claude: "" }), {})
+  assert.deepEqual(defaultPreferences().paths, { codex: "", claude: "" })
+  assert.deepEqual(loadCliPreferences({ codex: { model: "opus" }, claude: {}, nope: { model: "x" } }), {
+    codex: { model: "opus", reasoningEffort: "" }, claude: { model: "", reasoningEffort: "" },
+  })
+})
+
+test("a late tool check never covers a newer path, and the API dot needs a complete configuration", () => {
+  const checks = { codex: { key: "/old/codex", status: { executable: "/old/codex", keyAvailable: true } } }
+  assert.deepEqual(visibleToolCheck(checks, "codex", "/old/codex"), { executable: "/old/codex", keyAvailable: true })
+  assert.equal(visibleToolCheck(checks, "codex", "/new/codex"), undefined)
+  assert.equal(visibleToolCheck(checks, "claude", ""), undefined)
+  assert.equal(visibleToolCheck({ codex: { key: "", failed: true } }, "codex", ""), undefined)
+
+  const api = { baseUrl: "https://api.example.com/v1", model: "m" }
+  assert.equal(apiConfigComplete(api, "secret"), true)
+  assert.equal(apiConfigComplete(api, ""), false)
+  assert.equal(apiConfigComplete({ baseUrl: "http://localhost:1234/v1", model: "m" }, ""), true)
+  assert.equal(apiConfigComplete({ baseUrl: "https://api.example.com/v1", model: "" }, "secret"), false)
+})
+
+test("extra CLI tools keep only valid settings and can be saved with CLI defaults", () => {
+  const value = draft()
+  value.preferences.provider = "antigravity"
+  value.preferences.paths.antigravity = "/opt/antigravity"
+  value.preferences.paths.copilot = ""
+  value.preferences.cli = {
+    codex: { model: "", reasoningEffort: "" },
+    claude: { model: "", reasoningEffort: "" },
+    copilot: { model: "test-model", reasoningEffort: "high" },
+    antigravity: { model: "", reasoningEffort: "" },
+  }
+  const saved = validateSettingsDraft(value).preferences
+  assert.equal(saved.provider, "antigravity")
+  assert.equal(saved.paths.antigravity, "/opt/antigravity")
+  assert.equal(saved.paths.copilot, undefined)
+  assert.deepEqual(saved.cli.copilot, { model: "test-model", reasoningEffort: "high" })
+  assert.equal(saved.cli.antigravity, undefined)
+  assert.deepEqual(loadExtraCliPaths({ copilot: 123, antigravity: "/opt/antigravity" }), { antigravity: "/opt/antigravity" })
 })

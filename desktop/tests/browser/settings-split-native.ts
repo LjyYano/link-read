@@ -1,7 +1,7 @@
 // Native transport test double. The App is real; only IPC is answered here.
 // No command reaches a model, ASR, a system dialog or the network.
 type FixtureState = {
-  missingTool: boolean
+  foundTools: string[]
   token: string | null
   theme: "system" | "light" | "dark"
   language: "zh-CN" | "en"
@@ -14,7 +14,7 @@ function state(): FixtureState {
   const w = window as unknown as { __settingsFixture?: Partial<FixtureState> }
   if (!current) {
     current = {
-      missingTool: false, token: "fixture-token", theme: "system", language: "zh-CN", asrEnabled: false,
+      foundTools: ["codex", "claude", "antigravity"], token: "fixture-token", theme: "system", language: "zh-CN", asrEnabled: false,
       ...(w.__settingsFixture ?? {}), calls: [], unknown: [],
     }
     w.__settingsFixture = current
@@ -66,7 +66,13 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
       break
     case "load_api_token": result = s.token; break
     case "load_asr_token": result = null; break
-    case "check_tool": result = { executable: s.missingTool ? null : "/fixture/codex", keyAvailable: !s.missingTool }; break
+    // Answered per tool, so the list can show a dot for some rows and not others.
+    case "check_tool": {
+      const provider = String(args.provider)
+      result = s.foundTools.includes(provider) ? { executable: `/fixture/${provider}`, keyAvailable: true }
+        : { executable: null, keyAvailable: false }
+      break
+    }
     case "get_storage_location": result = storage; break
     case "get_app_update_info": result = { currentVersion: "1.0.0", configured: true, readyUpdate: null }; break
     case "check_app_update": result = { status: "current", currentVersion: "1.0.0" }; break

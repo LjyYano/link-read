@@ -26,7 +26,9 @@ use tokio::{
 };
 
 use crate::{
+    cli_models::home_dir,
     credentials,
+    tools::{ToolKind, ToolSpec},
     types::{
         details, preview_id, subtitle_file, validated_api_base_url, video_url,
         youtube_cookie_args, AppResult, Article, AsrOptions, GenerationFailure, GenerationResult,
@@ -527,18 +529,36 @@ pub fn executable_file(path: &Path) -> bool {
             .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-pub fn tool_path(provider: Provider, custom: &str) -> Option<PathBuf> {
-    if matches!(provider, Provider::Api) {
+pub fn tool_path(provider: &Provider, custom: &str) -> Option<PathBuf> {
+    tool_path_in(provider.spec(), custom, command_paths(), home_dir())
+}
+
+pub(crate) fn tool_path_in(
+    spec: &ToolSpec,
+    custom: &str,
+    search: Vec<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if spec.kind == ToolKind::Api {
         return None;
     }
     if !custom.trim().is_empty() {
         let path = PathBuf::from(custom.trim());
         return executable_file(&path).then_some(path);
     }
-    command_paths()
-        .into_iter()
-        .map(|directory| directory.join(provider.command()))
-        .find(|path| executable_file(path))
+    let mut directories = search;
+    if let Some(home) = home {
+        directories.extend(spec.search_dirs.iter().map(|dir| home.join(dir)));
+    }
+    for name in &spec.executables {
+        for directory in &directories {
+            let path = directory.join(name);
+            if executable_file(&path) {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 fn release_sidecar_path(exe: &Path) -> Option<PathBuf> {
@@ -877,7 +897,7 @@ pub fn configure_generation(
         command,
         locations,
         source,
-        provider,
+        &provider,
         executable,
         base_url,
         model,
@@ -895,7 +915,7 @@ pub fn configure_generation_with_resume(
     mut command: Command,
     locations: &Locations,
     source: &str,
-    provider: Provider,
+    provider: &Provider,
     executable: &str,
     base_url: Option<&str>,
     model: Option<&str>,
@@ -916,11 +936,11 @@ pub fn configure_generation_with_resume(
         video_url(source)?.to_string()
     };
     let tool = tool_path(provider, executable);
-    if !matches!(provider, Provider::Api) && !executable.trim().is_empty() && tool.is_none() {
+    if !provider.is_api() && !executable.trim().is_empty() && tool.is_none() {
         return Err("指定的 AI 可执行文件无法运行，请在设置中检查路径".into());
     }
     let mut paths = command_paths();
-    command.args(["generate", "--provider", provider.command()]);
+    command.args(["generate", "--provider", provider.id()]);
     if let Some(language) = page_language {
         if !matches!(language, "original" | "en" | "zh-CN") {
             return Err("Unsupported generated page language".into());
@@ -962,7 +982,7 @@ pub fn configure_generation_with_resume(
         }
         command.env("LINKREAD_ASR_TOKEN", config.token(locations)?.unwrap_or_default());
     }
-    if matches!(provider, Provider::Api) {
+    if provider.is_api() {
         let base = base_url.unwrap_or("").trim();
         let (parsed_base, loopback) = validated_api_base_url(base)?;
         let model = model.unwrap_or("").trim();
@@ -1011,7 +1031,7 @@ pub fn configure_generation_with_resume(
 pub fn generation_command(
     locations: &Locations,
     source: &str,
-    provider: Provider,
+    provider: &Provider,
     executable: &str,
     base_url: Option<&str>,
     model: Option<&str>,
@@ -1160,5 +1180,59 @@ async fn generation_result(
                 return Err(GenerationFailure::core(details("无法读取 LinkRead 的输出", error)))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::Path};
+
+    fn executable_at(path: &Path) {
+        fs::write(path, "#!/bin/sh\n").unwrap();
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[test]
+    fn tool_path_uses_search_dirs_and_tries_executable_names_in_order() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".toolx/bin");
+        fs::create_dir_all(&bin).unwrap();
+        executable_at(&bin.join("toolx"));
+        executable_at(&bin.join("cursor-agent"));
+        executable_at(&bin.join("agent"));
+        let registry = crate::tools::Registry::parse(
+            r#"{"version":1,"tools":[
+                {"id":"codex","kind":"cli","name":"Codex","executables":["codex"]},
+                {"id":"claude","kind":"cli","name":"Claude Code","executables":["claude"]},
+                {"id":"api","kind":"api","name":"API"},
+                {"id":"tool-x","kind":"cli","name":"Tool X","executables":["toolx"],"searchDirs":[".toolx/bin"]},
+                {"id":"cursor","kind":"cli","name":"Cursor","executables":["cursor-agent","agent"],"searchDirs":[".toolx/bin"]}]}"#,
+        )
+        .unwrap();
+        let none = Vec::new();
+        assert_eq!(
+            tool_path_in(registry.get("tool-x").unwrap(), "", none.clone(), Some(home.path().to_path_buf())),
+            Some(bin.join("toolx"))
+        );
+        assert_eq!(
+            tool_path_in(registry.get("cursor").unwrap(), "", none.clone(), Some(home.path().to_path_buf())),
+            Some(bin.join("cursor-agent"))
+        );
+        assert_eq!(tool_path_in(registry.get("api").unwrap(), "", none.clone(), None), None);
+        assert_eq!(tool_path_in(registry.get("tool-x").unwrap(), "", none, None), None);
+
+        let custom = home.path().join("chosen");
+        executable_at(&custom);
+        assert_eq!(
+            tool_path_in(registry.get("tool-x").unwrap(), custom.to_str().unwrap(), Vec::new(), None),
+            Some(custom)
+        );
+        assert_eq!(
+            tool_path_in(registry.get("tool-x").unwrap(), "/nonexistent/toolx", Vec::new(), None),
+            None
+        );
     }
 }

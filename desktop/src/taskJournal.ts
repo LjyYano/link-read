@@ -1,6 +1,7 @@
 import { tr } from "./language.ts"
 import type { PageLanguage } from "./language.ts"
 import type { ArticleMetadata, GenerationFailure, Provider } from "./api"
+import { isProvider } from "./aiTools.ts"
 import type { AsrOptions } from "./asrSettings"
 import { isAnyReasoningEffort, type CliReasoningEffort } from "./cliModels.ts"
 import type { Lane, TaskActivity } from "./taskProgress"
@@ -99,7 +100,7 @@ function settings(value: unknown): TaskSettings {
   if (effort !== undefined && (typeof effort !== "string" || !isAnyReasoningEffort(effort))) {
     throw new Error(tr("任务记录中的思考深度无效"))
   }
-  if (!["codex", "claude", "api"].includes(String(source.provider))) throw new Error(tr("任务记录中的 AI 服务无效"))
+  if (!isProvider(source.provider)) throw new Error(tr("任务记录中的 AI 服务无效"))
   const chunkMinutes = number(asr.chunkMinutes, 0, 15, tr("ASR 分片长度"))
   if (![0, 5, 10, 15].includes(chunkMinutes)) throw new Error(tr("任务记录中的 ASR 分片长度无效"))
   const ffmpegPath = asr.ffmpegPath === undefined ? "" : text(asr.ffmpegPath, 4096, tr("FFmpeg 路径"))

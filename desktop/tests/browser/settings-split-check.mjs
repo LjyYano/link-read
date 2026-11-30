@@ -237,7 +237,7 @@ async function layoutChecks(label, options) {
 
     await check(`${label}: a save error in another section jumps to its field`, async () => {
       await page.click('#settings-tab-ai')
-      await page.locator('.settings-provider label', { hasText: '自定义 API' }).click()
+      await page.click('#ai-tool-api')
       await page.fill('#api-url', 'https://api.example.com/v1')
       await page.fill('#api-model', 'example-model')
       await page.click(`${scroller} button[type="submit"]`)
@@ -281,11 +281,15 @@ async function layoutChecks(label, options) {
       await snap('popover-help')
       await page.click('#settings-language-heading')
       await page.click('#settings-tab-ai')
+      await page.click('[aria-label="AI 工具说明"]')
+      await insideScroller(page, '.settings-help-popover')
+      await snap('popover-ai-help')
+      await page.click('#settings-ai-heading')
       await page.click('[aria-label="API 密钥更多操作"]')
       await insideScroller(page, '#api-token-menu')
       await snap('popover-secret-menu')
       await page.click('#settings-ai-heading')
-      await page.locator('.settings-provider label', { hasText: 'Codex' }).click()
+      await page.click('#ai-tool-codex')
       await page.click('.cli-model-trigger')
       await insideScroller(page, '.cli-model-popover')
       await snap('popover-model')
@@ -296,7 +300,7 @@ async function layoutChecks(label, options) {
   }
 
   await check(`${label}: "前往设置" on Home lands on the AI field`, async () => {
-    const home = await openApp({ ...options, init: { ...options.init, missingTool: true } })
+    const home = await openApp({ ...options, init: { ...options.init, foundTools: [] } })
     try {
       await home.page.locator('button', { hasText: '前往设置' }).first().click()
       await home.page.waitForSelector(scroller)
@@ -304,6 +308,176 @@ async function layoutChecks(label, options) {
       assert.equal(await home.page.evaluate(() => document.querySelector('.settings-tab.is-active')?.id), 'settings-tab-ai')
       await onScreen(home.page, '#codex-path')
     } finally { await closeApp(home) }
+  })
+}
+
+// The tool list of the AI panel: a dot per tool that answers, a list that stays put while the
+// content scrolls, wrapping labels in a narrow window, and a selection that reaches what is saved.
+async function toolListChecks() {
+  await check('AI 工具列表的状态点', async () => {
+    let dots
+    const app = await openApp()
+    try {
+      await openSettings(app.page)
+      await app.page.click('#settings-tab-ai')
+      await app.page.waitForSelector('#ai-tool-codex.is-found', { timeout: 5000 })
+      assert.ok(await app.page.$('#ai-tool-claude.is-found'), 'the default fixture finds Claude Code')
+      assert.ok(await app.page.$('#ai-tool-antigravity.is-found'), 'the default fixture finds Antigravity')
+      assert.equal(await app.page.$('#ai-tool-api.is-found'), null, 'an empty API configuration gets no dot')
+      await app.page.click('#ai-tool-api')
+      await app.page.fill('#api-url', 'https://api.example.com/v1')
+      await app.page.fill('#api-model', 'example-model')
+      await app.page.waitForSelector('#ai-tool-api.is-found', { timeout: 2000 })
+      dots = await app.page.$$eval('.ai-tool.is-found', els => els.map(el => el.id).join(', '))
+    } finally { await closeApp(app) }
+    const partial = await openApp({ init: { foundTools: ['codex'] } })
+    try {
+      await openSettings(partial.page)
+      await partial.page.click('#settings-tab-ai')
+      // Claude Code's answer is visible on its own status line; read it there, then select another
+      // row, because the selected row keeps its colour.
+      await partial.page.click('#ai-tool-claude')
+      await partial.page.waitForFunction(() => document.querySelector('.settings-tool-status')?.textContent.includes('未检测到'))
+      await partial.page.click('#ai-tool-codex')
+      await partial.page.waitForSelector('#ai-tool-codex.is-found')
+      const colours = await partial.page.evaluate(() => {
+        const row = document.querySelector('#ai-tool-claude'), label = row.querySelector('.ai-tool-label')
+        const probe = document.createElement('span')
+        probe.style.color = 'var(--muted)'
+        row.appendChild(probe)
+        const muted = getComputedStyle(probe).color
+        probe.remove()
+        return { found: row.classList.contains('is-found'), label: getComputedStyle(label).color, muted }
+      })
+      assert.equal(colours.found, false, 'a tool the fixture does not find gets no dot')
+      assert.equal(colours.label, colours.muted, 'the name of a missing tool is not in the muted colour')
+      if (process.argv.includes('--shots')) {
+        await fs.mkdir(shots, { recursive: true })
+        await partial.page.mouse.move(2, 2)
+        await partial.page.screenshot({ path: path.join(shots, '1060x640-light-ai-claude-missing.png') })
+      }
+      return `dots on ${dots}, and on ai-tool-api once address and model are filled; without Claude Code its name is ${colours.label}`
+    } finally { await closeApp(partial) }
+  })
+
+  await check('五个工具的图标在浅色和深色模式下正常显示', async () => {
+    for (const theme of ['light', 'dark']) {
+      const app = await openApp({ scheme: theme, init: { theme } })
+      try {
+        await openSettings(app.page)
+        await app.page.click('#settings-tab-ai')
+        const icons = app.page.locator('.ai-tool-icon')
+        const rendered = await icons.evaluateAll(elements => Promise.all(elements.map(async element => {
+          const img = element.querySelector('img')
+          if (img) await img.decode()
+          return { tool: element.dataset.tool, loaded: img ? img.naturalWidth > 0 : !!element.querySelector('svg') }
+        })))
+        assert.deepEqual(rendered, ['codex', 'claude', 'api', 'copilot', 'antigravity'].map(tool => ({ tool, loaded: true })))
+        const filter = await app.page.locator('#ai-tool-copilot img').evaluate(img => getComputedStyle(img).filter)
+        assert.equal(filter, theme === 'dark' ? 'invert(1)' : 'none')
+      } finally { await closeApp(app) }
+    }
+  })
+
+  await check('工具列表不随内容滚动', async () => {
+    // Give the detail pane enough height to scroll in a supported window. The list travels with
+    // the content until it reaches the top of the scroller, then stays while the details scroll.
+    const app = await openApp({ width: 1060, height: 580 })
+    try {
+      await openSettings(app.page)
+      await app.page.click('#settings-tab-ai')
+      await app.page.click('#ai-tool-api')
+      await app.page.locator('.ai-tool-detail').evaluate(detail => { detail.style.minHeight = '900px' })
+      const listTop = () => app.page.evaluate(() => document.querySelector('.ai-tool-list').getBoundingClientRect().top)
+      const formTop = await app.page.evaluate(selector => document.querySelector(selector).getBoundingClientRect().top, scroller)
+      const setScroll = value => app.page.evaluate(({ selector, top }) => { document.querySelector(selector).scrollTop = top }, { selector: scroller, top: value })
+      const rest = await listTop()
+      await scrollToEnd(app.page)
+      const end = await scrollTop(app.page)
+      assert.ok(end - 20 >= rest - formTop, `the AI section barely scrolls (${end}px); the list never reaches the top of the scroller`)
+      await setScroll(end - 20)
+      const stuck = await listTop()
+      await setScroll(end)
+      const bottom = await app.page.evaluate(selector => {
+        const box = document.querySelector(selector).getBoundingClientRect(), list = document.querySelector('.ai-tool-list').getBoundingClientRect()
+        return { top: list.top, inside: list.top >= box.top - 0.5 && list.bottom <= box.bottom + 0.5 }
+      }, scroller)
+      assert.ok(Math.abs(bottom.top - stuck) < 1, `the list moved from ${stuck} to ${bottom.top} over the last 20px of scrolling`)
+      assert.ok(bottom.inside, 'the list is cut off at the end of the content')
+      return `content scrolled ${Math.round(end)}px; the list stopped at ${bottom.top.toFixed(1)}px and stayed there over the last 20px`
+    } finally { await closeApp(app) }
+  })
+
+  await check('720×580 下没有横向滚动', async () => {
+    const widths = []
+    for (const language of ['zh-CN', 'en']) {
+      const app = await openApp({ width: 720, height: 580, init: { language } })
+      try {
+        await openSettings(app.page)
+        await app.page.click('#settings-tab-ai')
+        const tools = await app.page.locator('.ai-tool').evaluateAll(rows => rows.map(row => row.id.slice('ai-tool-'.length)))
+        assert.deepEqual(tools, ["codex", "claude", "api", "copilot", "antigravity"])
+        for (const tool of tools) {
+          await app.page.click(`#ai-tool-${tool}`)
+          const layout = await app.page.evaluate(selector => {
+            const form = document.querySelector(selector)
+            const name = document.querySelector('#ai-tool-copilot .ai-tool-label')
+            return { scroll: form.scrollWidth, client: form.clientWidth, position: getComputedStyle(document.querySelector('.ai-tool-list')).position,
+              copilotClipped: name.scrollWidth > name.clientWidth }
+          }, scroller)
+          assert.ok(layout.scroll <= layout.client, `${language} ${tool}: content ${layout.scroll}px wide, ${layout.client}px visible`)
+          assert.equal(layout.position, 'static', `${language} ${tool}: the list is not a row of labels`)
+          assert.equal(layout.copilotClipped, false, `${language} ${tool}: GitHub Copilot is clipped`)
+          if (tool === 'antigravity') {
+            assert.match(await app.page.textContent('#antigravity-note'), language === 'en' ? /keeps each conversation/ : /历史记录/)
+            if (process.argv.includes('--shots')) {
+              await fs.mkdir(shots, { recursive: true })
+              await app.page.screenshot({ path: path.join(shots, `720x580-light-${language}-antigravity.png`) })
+            }
+          }
+          widths.push(`${language} ${tool} ${layout.scroll}/${layout.client}px`)
+        }
+      } finally { await closeApp(app) }
+    }
+    return widths.join(' · ')
+  })
+
+  await check('换一个工具保存后生效', async () => {
+    const app = await openApp()
+    try {
+      await openSettings(app.page)
+      await app.page.click('#settings-tab-ai')
+      assert.ok(await app.page.$('#codex-path'), 'Codex is the saved tool')
+      await app.page.click('#ai-tool-antigravity')
+      assert.ok(await app.page.$('#antigravity-path'), 'the Antigravity fields are shown')
+      assert.equal(await app.page.$('#codex-path'), null, 'the Codex fields are gone')
+      await app.page.fill('#antigravity-path', '/fixture/agy')
+      await app.page.click(`${scroller} button[type="submit"]`)
+      await app.page.waitForFunction(() => window.__settingsFixture.calls.some(call => call.command === 'save_preferences'))
+      // The native side receives the whole envelope { version, preferences, language, … }.
+      const saved = await app.page.evaluate(() => window.__settingsFixture.calls.find(call => call.command === 'save_preferences').args.preferences.preferences)
+      assert.equal(saved.provider, 'antigravity')
+      assert.equal(saved.paths.antigravity, '/fixture/agy')
+      assert.equal(await app.page.getAttribute('#ai-tool-antigravity', 'aria-checked'), 'true')
+      return `save_preferences carried provider "${saved.provider}"`
+    } finally { await closeApp(app) }
+  })
+
+  await check('再点一次已选中的行不清空结果', async () => {
+    const app = await openApp()
+    try {
+      await openSettings(app.page)
+      await app.page.click('#settings-tab-ai')
+      await app.page.click('#ai-tool-api')
+      await app.page.fill('#api-url', 'https://api.example.com/v1')
+      await app.page.fill('#api-model', 'example-model')
+      await app.page.click(`${scroller} .settings-connect-row button`)
+      await app.page.waitForSelector('.settings-test-error')
+      const message = await app.page.textContent('.settings-test-error')
+      await app.page.click('#ai-tool-api')
+      assert.equal(await app.page.textContent('.settings-test-error'), message, 'reselecting the row cleared the test result')
+      return message
+    } finally { await closeApp(app) }
   })
 }
 
@@ -340,6 +514,7 @@ try {
   await layoutChecks('720×580', { width: 720, height: 580, init: { asrEnabled: true } })
   await layoutChecks('1060×640 dark', { width: 1060, height: 640, scheme: 'dark', init: { theme: 'dark', asrEnabled: true } })
   await layoutChecks('1440×900', { width: 1440, height: 900, init: { asrEnabled: true } })
+  await toolListChecks()
   if (process.argv.includes('--shots')) await screenshots()
 } finally { await browser.close() }
 

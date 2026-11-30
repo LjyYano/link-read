@@ -1,7 +1,8 @@
 import { tr } from "./language.ts"
+import { EFFORT_VOCABULARY, cliTools, toolOf, type CliProvider, type ReasoningEffort } from "./aiTools.ts"
 
-export type CliProvider = "codex" | "claude"
-export type CliReasoningEffort = "" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+export type { CliProvider, Provider } from "./aiTools"
+export type CliReasoningEffort = "" | ReasoningEffort
 export type NonEmptyReasoningEffort = Exclude<CliReasoningEffort, "">
 
 export type CliModelSettings = {
@@ -9,10 +10,12 @@ export type CliModelSettings = {
   reasoningEffort: CliReasoningEffort
 }
 
+export type ExtraCliProvider = Exclude<CliProvider, "codex" | "claude">
+
 export type CliPreferences = {
   codex: CliModelSettings
   claude: CliModelSettings
-}
+} & Partial<Record<ExtraCliProvider, CliModelSettings>>
 
 export type CliModelOption = {
   id: string
@@ -30,13 +33,10 @@ export type CliModelCatalog = {
   source: "cache" | "builtin"
 }
 
-export const allReasoningEfforts: readonly NonEmptyReasoningEffort[] = [
-  "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-]
+export const allReasoningEfforts: readonly NonEmptyReasoningEffort[] = EFFORT_VOCABULARY
 
-export const providerReasoningEfforts: Readonly<Record<CliProvider, readonly NonEmptyReasoningEffort[]>> = {
-  codex: ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
-  claude: ["low", "medium", "high", "xhigh", "max"],
+export function providerReasoningEfforts(provider: CliProvider): readonly NonEmptyReasoningEffort[] {
+  return toolOf(provider).efforts ?? []
 }
 
 export const defaultCliModelSettings: CliModelSettings = { model: "", reasoningEffort: "" }
@@ -59,7 +59,7 @@ export function isValidCliModel(value: string): boolean {
 }
 
 export function isValidReasoningEffort(provider: CliProvider, value: string): value is CliReasoningEffort {
-  return value === "" || (providerReasoningEfforts[provider] as readonly string[]).includes(value)
+  return value === "" || (providerReasoningEfforts(provider) as readonly string[]).includes(value)
 }
 
 export function isAnyReasoningEffort(value: string): value is CliReasoningEffort {
@@ -80,10 +80,19 @@ export function loadCliModelSettings(provider: CliProvider, raw: unknown): CliMo
 export function loadCliPreferences(raw: unknown): CliPreferences {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaultCliPreferences()
   const obj = raw as Record<string, unknown>
-  return {
-    codex: loadCliModelSettings("codex", obj.codex),
-    claude: loadCliModelSettings("claude", obj.claude),
+  const result: Record<string, CliModelSettings> = {}
+  for (const tool of cliTools) {
+    const id = tool.id as CliProvider
+    if (id === "codex" || id === "claude") {
+      result[id] = loadCliModelSettings(id, obj[id])
+      continue
+    }
+    // Extra registry tools survive only with a non-empty model or effort;
+    // unknown keys and empty entries are dropped.
+    const entry = loadCliModelSettings(id, obj[id])
+    if (entry.model || entry.reasoningEffort) result[id] = entry
   }
+  return result as CliPreferences
 }
 
 export function builtinCliCatalog(provider: CliProvider): CliModelCatalog {
@@ -104,19 +113,28 @@ export function builtinCliCatalog(provider: CliProvider): CliModelCatalog {
       ],
     }
   }
+  if (provider === "claude") {
+    return {
+      source: "builtin",
+      defaultModel: null,
+      defaultEffort: null,
+      supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      models: [
+        { id: "sonnet", label: "Claude Sonnet", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+        { id: "opus", label: "Claude Opus", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+        { id: "haiku", label: "Claude Haiku", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+        { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+        { id: "claude-opus-4-6", label: "Claude Opus 4.6", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+        { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+      ],
+    }
+  }
   return {
     source: "builtin",
     defaultModel: null,
     defaultEffort: null,
-    supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
-    models: [
-      { id: "sonnet", label: "Claude Sonnet", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
-      { id: "opus", label: "Claude Opus", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
-      { id: "haiku", label: "Claude Haiku", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-      { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
-      { id: "claude-opus-4-6", label: "Claude Opus 4.6", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
-      { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-    ],
+    supportedEfforts: [...(toolOf(provider).efforts ?? [])],
+    models: [],
   }
 }
 
@@ -150,14 +168,14 @@ export function effortsForSelection(
   provider: CliProvider,
   catalog: CliModelCatalog,
   selectedModelId: string,
-): NonEmptyReasoningEffort[] {
-  const allowed = providerReasoningEfforts[provider]
+): readonly NonEmptyReasoningEffort[] {
+  const allowed = providerReasoningEfforts(provider)
   const found = selectedModelId ? catalog.models.find(item => item.id === selectedModelId) : undefined
   const raw = found?.efforts?.length ? found.efforts : catalog.supportedEfforts
   const filtered = raw.filter((effort): effort is NonEmptyReasoningEffort =>
     (allowed as readonly string[]).includes(effort))
   if (filtered.length) return filtered
-  return provider === "codex" ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high", "xhigh", "max"]
+  return providerReasoningEfforts(provider)
 }
 
 export function reconcileEffortForModel(

@@ -1,12 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from "react"
-import { AudioLines, BookOpenText, ChevronLeft, FolderOpen, KeyRound, LoaderCircle, SlidersHorizontal, Sparkles } from "lucide-react"
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react"
+import { AudioLines, BookOpenText, ChevronLeft, FolderOpen, KeyRound, LoaderCircle, Plug, SlidersHorizontal, Sparkles } from "lucide-react"
 import {
   checkTool, deleteApiToken, deleteAsrToken, listCliModels, loadApiToken, loadAsrToken, pickExecutable, providerNames,
-  saveApiToken, saveAsrToken, testApiConnection, type LibrarySwitchResult, type Provider, type ToolStatus,
+  saveApiToken, saveAsrToken, testApiConnection, type LibrarySwitchResult, type Provider,
 } from "./api"
+import { aiTools, cliTools, providers, toolNotes, type CliProvider } from "./aiTools"
+import antigravityIcon from "./assets/ai-tools/antigravity.png"
+import claudeIcon from "./assets/ai-tools/claude.png"
+import codexIcon from "./assets/ai-tools/codex.png"
+import copilotIcon from "./assets/ai-tools/copilot.png"
 import { AsrSettingsPanel } from "./AsrSettingsPanel"
 import { CliModelPicker } from "./CliModelPicker"
-import { builtinCliCatalog, defaultCliPreferences, type CliModelCatalog } from "./cliModels"
+import { builtinCliCatalog, defaultCliModelSettings, defaultCliPreferences, type CliModelCatalog } from "./cliModels"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { ConnectionRevision } from "./connectionState"
 import { tr, type LanguageSettings } from "./language.ts"
@@ -20,9 +25,10 @@ import { UpdateSettingsCard } from "./UpdateSettingsCard"
 import type { UpdateInstallBlocker } from "./appUpdateState"
 import type { GenerationSettingsGate } from "./generationSettings"
 import {
-  dirtySettingsTabs, formSaveBarState, instantSaveStatus, isLoopbackBaseUrl, neighborSettingsTab, saveSettingsDraft,
-  settingsDraftEqual, SettingsSaveError, SettingsValidationError, validateApiConfiguration,
+  apiConfigComplete, dirtySettingsTabs, formSaveBarState, instantSaveStatus, isLoopbackBaseUrl, neighborSettingsTab,
+  saveSettingsDraft, settingsDraftEqual, SettingsSaveError, SettingsValidationError, validateApiConfiguration, visibleToolCheck,
   type FormSettingsTabId, type InstantSaveState, type Preferences, type SettingsDraft, type SettingsField, type SettingsTabId,
+  type ToolCheck, type ToolChecks,
 } from "./settingsState"
 import type { ResolvedTheme, ThemeMode } from "./themeState"
 import type { UpdatePreferences } from "./updatePreferences"
@@ -43,6 +49,13 @@ function tabForField(field: string): SettingsTarget {
   if (field.startsWith("reading-")) return "reading"
   if (field.startsWith("settings-theme") || field.startsWith("settings-language")) return "general"
   return "ai"
+}
+
+const cliToolIcons: Record<CliProvider, string> = {
+  codex: codexIcon,
+  claude: claudeIcon,
+  copilot: copilotIcon,
+  antigravity: antigravityIcon,
 }
 
 export function Settings({ preferences, onSave, onBack, onTokenChanged, settingsGate, settingsRecovery,
@@ -87,9 +100,8 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   const [testing, setTesting] = useState(false)
   const [asrTesting, setAsrTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string }>()
-  const [toolInfo, setToolInfo] = useState<ToolStatus>()
-  const [toolError, setToolError] = useState("")
-  const [cliCatalogs, setCliCatalogs] = useState<{ codex: CliModelCatalog; claude: CliModelCatalog }>(() => ({
+  const [toolChecks, setToolChecks] = useState<ToolChecks>({})
+  const [cliCatalogs, setCliCatalogs] = useState<Partial<Record<CliProvider, CliModelCatalog>>>(() => ({
     codex: builtinCliCatalog("codex"),
     claude: builtinCliCatalog("claude"),
   }))
@@ -115,6 +127,14 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   const cliSettings = draft.preferences.cli ?? defaultCliPreferences()
   const youtubeCookies = draft.preferences.youtubeCookies ?? defaultYoutubeCookies
   const disabled = loading || saving || Boolean(loadError)
+  // Checks are stored per CLI tool. The status line shows the selected tool's result only while it
+  // was made for the path still in the draft: an answer for an older path is never shown as current.
+  const toolPath = provider === "api" ? "" : paths[provider] ?? ""
+  const toolNote = provider === "api" ? undefined : toolNotes[provider]
+  const currentCheck = provider === "api" ? undefined : toolChecks[provider]
+  const toolInfo = provider === "api" ? undefined : visibleToolCheck(toolChecks, provider, toolPath)
+  const toolError = currentCheck?.key === toolPath && currentCheck.failed
+    ? tr("暂时无法检查工具路径，请确认程序可用后重试。") : ""
   const pendingTarget = useRef(target)
   const currentDraft = useRef(draft)
   currentDraft.current = draft
@@ -125,6 +145,21 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   function selectTab(nextTab: SettingsTarget) {
     setActiveTab(nextTab)
     setInstantSaveState(current => current === "saved" ? "idle" : current)
+  }
+
+  function selectProvider(id: Provider) {
+    // The old radio inputs never fired onChange for the already-selected item: reselecting
+    // must not clear the connection test result or a validation error.
+    if (id === provider) return
+    update(current => ({ ...current, preferences: { ...current.preferences, provider: id } }), true)
+  }
+
+  function onToolKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const next = neighborSettingsTab(providers, provider, event.key)
+    if (!next) return
+    event.preventDefault()
+    selectProvider(next)
+    document.getElementById(`ai-tool-${next}`)?.focus()
   }
 
   useEffect(() => {
@@ -247,19 +282,31 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     }
   }, [])
 
+  // Every CLI tool is checked in parallel, 200 ms after its path settles, so the list can show a
+  // dot for each. The key changes whenever one of the paths does; the closure then holds the same
+  // paths the key was made from.
+  const toolPathsKey = JSON.stringify(cliTools.map(tool => paths[tool.id as CliProvider] ?? ""))
   useEffect(() => {
-    let active = true
-    setToolInfo(undefined)
-    setToolError("")
-    if (provider === "api") return
-    const timer = window.setTimeout(() => {
-      checkTool(provider, paths[provider]).then(
-        result => { if (active) setToolInfo(result) },
-        () => { if (active) setToolError(tr("暂时无法检查工具路径，请确认程序可用后重试。")) },
-      )
-    }, 200)
-    return () => { active = false; window.clearTimeout(timer) }
-  }, [provider, paths.codex, paths.claude])
+    const timers: number[] = []
+    for (const tool of cliTools) {
+      const id = tool.id as CliProvider
+      const path = paths[id] ?? ""
+      // Stored only if it is for the path the draft still holds, so a slow answer for an older
+      // path cannot replace the newer result.
+      const store = (entry: ToolCheck) => {
+        if (mounted.current && (currentDraft.current.preferences.paths[id] ?? "") === path) {
+          setToolChecks(current => ({ ...current, [id]: entry }))
+        }
+      }
+      timers.push(window.setTimeout(() => {
+        checkTool(id, path).then(
+          status => store({ key: path, status }),
+          () => store({ key: path, failed: true }),
+        )
+      }, 200))
+    }
+    return () => { for (const timer of timers) window.clearTimeout(timer) }
+  }, [toolPathsKey])
 
   useEffect(() => {
     if (provider === "api") return
@@ -315,7 +362,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     }
   }
 
-  async function chooseExecutable(tool: "codex" | "claude") {
+  async function chooseExecutable(tool: CliProvider) {
     if (disabled || pickingTool) return
     const rev = ++toolPickRevision.current
     const draftAtSelection = currentDraft.current
@@ -598,24 +645,44 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       </div>
       <div id="settings-panel-ai" role="tabpanel" aria-labelledby="settings-tab-ai" hidden={activeTab !== "ai"}>
       <section className="settings-card" aria-labelledby="settings-ai-heading">
-        <header className="settings-card-header settings-card-header-provider">
+        <header className="settings-card-header">
           <div className="settings-card-title">
             <h2 id="settings-ai-heading">{tr("AI 生成")}</h2>
             <SettingsHelp label={tr("AI 工具说明")}>
-              {tr("自定义 API 使用 OpenAI 兼容接口；地址填写 API 根地址，模型填写服务商提供的模型 ID。本机 localhost/127.0.0.1 服务可留空密钥。 Codex 和 Claude Code 使用本机已安装的工具，绿点仅表示找到程序。 密钥保存在本机私有文件中。")}
+              {tr("本机工具（Codex、Claude Code 等）使用本机已安装并登录的程序，留空程序路径会自动查找。自定义 API 使用 OpenAI 兼容接口：地址填 API 根地址，模型填服务商提供的模型 ID，本机 localhost/127.0.0.1 服务可留空密钥。绿点只表示找到程序或配置齐全，不代表已登录。密钥保存在本机私有文件中。")}
             </SettingsHelp>
           </div>
-          <div className="settings-provider" role="radiogroup" aria-label={tr("默认 AI 工具")} id="provider">
-            {(["api", "codex", "claude"] as Provider[]).map(value => (
-              <label key={value} className={[provider === value ? "is-selected" : "", disabled ? "is-disabled" : ""].filter(Boolean).join(" ")}>
-                <input type="radio" name="ai-provider" value={value} checked={provider === value} disabled={disabled}
-                  onChange={() => update(current => ({ ...current, preferences: { ...current.preferences, provider: value } }), true)} />
-                <span>{providerNames[value]}</span>
-              </label>
-            ))}
-          </div>
         </header>
-        <div className="settings-card-body">
+        <div className="ai-split">
+          <div className="ai-tool-list" id="provider" role="radiogroup" aria-label={tr("默认 AI 工具")} onKeyDown={onToolKeyDown}>
+            {aiTools.map(tool => {
+              const name = providerNames[tool.id]
+              // A dot only once there is an answer: a found program, or a complete API configuration.
+              const found = tool.id === "api" ? apiConfigComplete(api, draft.apiToken)
+                : Boolean(visibleToolCheck(toolChecks, tool.id, paths[tool.id] ?? "")?.executable)
+              return (
+                <button
+                  key={tool.id}
+                  id={`ai-tool-${tool.id}`}
+                  type="button"
+                  role="radio"
+                  aria-checked={provider === tool.id}
+                  tabIndex={provider === tool.id ? 0 : -1}
+                  className={`ai-tool${provider === tool.id ? " is-active" : ""}${found ? " is-found" : ""}`}
+                  disabled={disabled}
+                  onClick={() => selectProvider(tool.id)}
+                >
+                  <span className="ai-tool-icon" data-tool={tool.id} aria-hidden="true">
+                    {tool.id === "api" ? <Plug size={17} strokeWidth={1.8} />
+                      : <img src={cliToolIcons[tool.id]} alt="" width={19} height={19} />}
+                  </span>
+                  <span className="ai-tool-label">{name}</span>
+                  <span className="ai-tool-dot" aria-hidden="true" />
+                </button>
+              )
+            })}
+          </div>
+          <div className="ai-tool-detail" id={`ai-tool-panel-${provider}`}>
           {provider === "api" ? <>
             <label className="settings-field" htmlFor="api-url">
               <span className="settings-label">{tr("API 地址")}</span>
@@ -655,8 +722,8 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
                 <CliModelPicker
                   id={`${provider}-model`}
                   provider={provider}
-                  catalog={cliCatalogs[provider]}
-                  value={cliSettings[provider]}
+                  catalog={cliCatalogs[provider] ?? builtinCliCatalog(provider)}
+                  value={cliSettings[provider] ?? defaultCliModelSettings}
                   disabled={disabled}
                   onChange={next => update(current => {
                     const existingCli = current.preferences.cli ?? defaultCliPreferences()
@@ -676,7 +743,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
               <div className="settings-field-control">
                 <div className="settings-path-row">
                   <input id={`${provider}-path`} type="text" aria-label={tr("{0} 路径", providerNames[provider])} disabled={disabled}
-                    placeholder={toolInfo?.executable || tr("留空自动查找")} value={paths[provider]} autoComplete="off" spellCheck={false}
+                    placeholder={toolInfo?.executable || tr("留空自动查找")} value={paths[provider] ?? ""} autoComplete="off" spellCheck={false}
                     onChange={event => update(current => ({ ...current, preferences: {
                       ...current.preferences, paths: { ...current.preferences.paths, [provider]: event.target.value },
                     } }))} />
@@ -693,8 +760,14 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
               </span> : toolError || (toolInfo ? tr("未检测到 {0}，请填写程序路径", providerNames[provider]) : tr("正在查找本机工具…"))}
               {provider === "claude" && toolInfo?.executable && !toolInfo.keyAvailable &&
                 <p id="claude-auth-status" tabIndex={-1}>{tr("请为本机 Claude Code 配置 ANTHROPIC_API_KEY。")}</p>}
+              {provider !== "codex" && provider !== "claude" &&
+                <p id={`${provider}-note`} className="settings-tool-note">
+                  {tr("将使用本机 {0} 的登录状态。", providerNames[provider])}
+                  {toolNote && <><br />{tr(toolNote)}</>}
+                </p>}
             </div>
           </>}
+          </div>
         </div>
         {renderFormCardFooter("ai")}
       </section>

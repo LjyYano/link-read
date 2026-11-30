@@ -98,3 +98,58 @@ test("a section that is not selected takes no space in the content", () => {
   const css = readFileSync(new URL("../src/settings.css", import.meta.url), "utf8")
   assert.match(css, /\.settings-form \[role="tabpanel"\]\[hidden\]\s*\{\s*display:\s*none/)
 })
+
+test("the AI section lists every tool as a radio and shows only the selected tool's fields", () => {
+  const html = renderSettings("ai")
+  const group = html.match(/<div class="ai-tool-list"[^>]*>/)?.[0]
+  assert.ok(group)
+  assert.match(group, /role="radiogroup"/)
+  assert.match(group, /aria-label="默认 AI 工具"/)
+  const rows = [...html.matchAll(/<button id="ai-tool-([a-z-]+)"([^>]*)>/g)]
+  assert.deepEqual(rows.map(match => match[1]), ["codex", "claude", "api", "copilot", "antigravity"])
+  assert.deepEqual(rows.filter(match => /aria-checked="true"/.test(match[2])).map(match => match[1]), ["codex"])
+  assert.deepEqual(rows.filter(match => /tabindex="0"/.test(match[2])).map(match => match[1]), ["codex"])
+  assert.match(html, /id="codex-model"/)
+  assert.match(html, /id="codex-path"/)
+  assert.doesNotMatch(html, /id="claude-path"/)
+  assert.doesNotMatch(html, /id="api-token"/)
+  assert.doesNotMatch(html, /class="settings-provider"/)
+})
+
+test("selecting another tool shows its fields instead", () => {
+  const claude = renderToStaticMarkup(createElement(Settings, { ...base,
+    preferences: { ...base.preferences, provider: "claude" } }))
+  assert.match(claude, /<button id="ai-tool-claude"[^>]*aria-checked="true"/)
+  assert.match(claude, /id="claude-path"/)
+  assert.doesNotMatch(claude, /id="codex-path"/)
+  const api = renderToStaticMarkup(createElement(Settings, { ...base, preferences: { ...base.preferences, provider: "api" } }))
+  assert.match(api, /<button id="ai-tool-api"[^>]*aria-checked="true"/)
+  assert.match(api, /id="api-token"/)
+  assert.doesNotMatch(api, /id="codex-model"/)
+  const antigravity = renderToStaticMarkup(createElement(Settings, { ...base,
+    preferences: { ...base.preferences, provider: "antigravity" } }))
+  assert.match(antigravity, /id="antigravity-path"/)
+  assert.match(antigravity, /id="antigravity-note"[^>]*>将使用本机 Antigravity 的登录状态。<br\/>Antigravity 会把每次对话留在它的历史记录里/)
+  assert.doesNotMatch(antigravity, /id="codex-path"/)
+})
+
+test("the tool list sits before the detail inside the AI card and stays put while the content scrolls", () => {
+  const html = renderSettings("ai")
+  assert.notEqual(html.indexOf('class="ai-split"'), -1)
+  assert.ok(html.indexOf('class="ai-split"') < html.indexOf('class="ai-tool-detail"'))
+  const css = readFileSync(new URL("../src/settings.css", import.meta.url), "utf8")
+  assert.match(css, /\.ai-split\s*\{[^}]*grid-template-columns:\s*216px minmax\(0, 1fr\)/)
+  assert.match(css, /\.ai-tool-list\s*\{[^}]*position:\s*sticky/)
+  assert.doesNotMatch(css, /\.settings-provider\b/)
+})
+
+test("the tool list turns into wrapping labels in narrow windows and new copy exists in English", () => {
+  const css = readFileSync(new URL("../src/settings.css", import.meta.url), "utf8")
+  const narrow = css.slice(css.indexOf("@media (max-width: 916px)"))
+  assert.match(narrow.slice(0, narrow.indexOf("@media (max-width: 776px)")),
+    /\.ai-tool-list\s*\{[^}]*position:\s*static[^}]*repeat\(auto-fill, minmax\(160px, 1fr\)\)/)
+  const english = readFileSync(new URL("../src/languageEnglish.ts", import.meta.url), "utf8")
+  for (const key of [
+    "本机工具（Codex、Claude Code 等）使用本机已安装并登录的程序，留空程序路径会自动查找。自定义 API 使用 OpenAI 兼容接口：地址填 API 根地址，模型填服务商提供的模型 ID，本机 localhost/127.0.0.1 服务可留空密钥。绿点只表示找到程序或配置齐全，不代表已登录。密钥保存在本机私有文件中。",
+  ]) assert.ok(english.includes(JSON.stringify(key) + ":"), key)
+})

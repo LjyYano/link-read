@@ -50,12 +50,15 @@ pub fn valid_cli_model(model: &str) -> bool {
         && !model.chars().any(char::is_control)
 }
 
-pub fn valid_reasoning_effort(provider: Provider, effort: &str) -> bool {
-    match provider {
-        Provider::Codex => CODEX_EFFORTS.contains(&effort),
-        Provider::Claude => CLAUDE_EFFORTS.contains(&effort),
-        Provider::Api => effort.is_empty(),
+pub fn valid_reasoning_effort(provider: &Provider, effort: &str) -> bool {
+    if provider.is_api() {
+        return effort.is_empty();
     }
+    provider
+        .spec()
+        .efforts
+        .iter()
+        .any(|supported| supported == effort)
 }
 
 fn read_bounded_utf8(path: &Path, limit: u64) -> Option<String> {
@@ -138,7 +141,7 @@ fn codex_home_dir() -> Option<PathBuf> {
     env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex"))
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME").map(PathBuf::from)
 }
 
@@ -546,18 +549,18 @@ pub fn discover_claude_models_in(home: Option<&Path>, config_dir: Option<&Path>)
     }
 }
 
-pub fn list_models(provider: Provider) -> CliModelCatalog {
-    match provider {
-        Provider::Codex => {
+pub fn list_models(provider: &Provider) -> CliModelCatalog {
+    match provider.id() {
+        "codex" => {
             let dir = codex_home_dir();
             discover_codex_models_in(dir.as_deref())
         }
-        Provider::Claude => {
+        "claude" => {
             let home = home_dir();
             let config = claude_config_dir();
             discover_claude_models_in(home.as_deref(), config.as_deref())
         }
-        Provider::Api => CliModelCatalog {
+        _ => CliModelCatalog {
             models: Vec::new(),
             default_model: None,
             default_effort: None,
@@ -719,11 +722,19 @@ mod tests {
         assert!(!valid_cli_model(""));
         assert!(!valid_cli_model("--model"));
         assert!(!valid_cli_model("bad\nmodel"));
-        assert!(valid_reasoning_effort(Provider::Codex, "xhigh"));
-        assert!(valid_reasoning_effort(Provider::Codex, "ultra"));
-        assert!(valid_reasoning_effort(Provider::Claude, "xhigh"));
-        assert!(valid_reasoning_effort(Provider::Claude, "max"));
-        assert!(!valid_reasoning_effort(Provider::Claude, "ultra"));
-        assert!(!valid_reasoning_effort(Provider::Codex, "extreme"));
+        assert!(valid_reasoning_effort(&Provider::parse("codex").unwrap(), "xhigh"));
+        assert!(valid_reasoning_effort(&Provider::parse("codex").unwrap(), "ultra"));
+        assert!(valid_reasoning_effort(&Provider::parse("claude").unwrap(), "xhigh"));
+        assert!(valid_reasoning_effort(&Provider::parse("claude").unwrap(), "max"));
+        assert!(!valid_reasoning_effort(&Provider::parse("claude").unwrap(), "ultra"));
+        assert!(!valid_reasoning_effort(&Provider::parse("codex").unwrap(), "extreme"));
+        let api = Provider::parse("api").unwrap();
+        let codex = Provider::parse("codex").unwrap();
+        let claude = Provider::parse("claude").unwrap();
+        assert!(valid_reasoning_effort(&api, ""));
+        assert!(!valid_reasoning_effort(&api, "low"));
+        assert!(valid_reasoning_effort(&codex, "ultra"));
+        assert!(!valid_reasoning_effort(&claude, "ultra"));
+        assert_eq!(list_models(&api).source, "builtin");
     }
 }

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "tools": [
+    { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"], "searchDirs": [], "efforts": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] },
+    { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"], "searchDirs": [], "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "id": "api", "kind": "api", "name": "自定义 API", "nameEn": "Custom API" },
+    { "id": "copilot", "kind": "cli", "name": "GitHub Copilot", "executables": ["copilot"], "searchDirs": [], "efforts": ["minimal", "low", "medium", "high", "xhigh", "max"] },
+    { "id": "antigravity", "kind": "cli", "name": "Antigravity", "executables": ["agy"], "searchDirs": [], "efforts": ["low", "medium", "high", "xhigh", "max"] }
+  ]
+}

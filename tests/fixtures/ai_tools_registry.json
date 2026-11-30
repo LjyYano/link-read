@@ -1,0 +1,95 @@
+{
+  "valid": [
+    { "name": "existing tools", "ids": ["codex", "claude", "api"], "cliIds": ["codex", "claude"],
+      "tools": [
+        { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"], "searchDirs": [], "efforts": ["minimal", "low"] },
+        { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"], "searchDirs": [], "efforts": ["low", "high"] },
+        { "id": "api", "kind": "api", "name": "自定义 API", "nameEn": "Custom API" }
+      ] },
+    { "name": "extra tools keep their order and may list several executables",
+      "ids": ["codex", "claude", "api", "tool-x", "cursor"], "cliIds": ["codex", "claude", "tool-x", "cursor"],
+      "tools": [
+        { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"], "searchDirs": [], "efforts": ["minimal", "low"] },
+        { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"], "searchDirs": [], "efforts": ["low", "high"] },
+        { "id": "api", "kind": "api", "name": "自定义 API", "nameEn": "Custom API" },
+        { "id": "tool-x", "kind": "cli", "name": "Tool X", "executables": ["toolx"], "searchDirs": [".toolx/bin"], "efforts": [] },
+        { "id": "cursor", "kind": "cli", "name": "Cursor", "executables": ["cursor-agent", "agent"], "searchDirs": [], "efforts": ["low", "medium", "high"] }
+      ] }
+  ],
+  "invalid": [
+    { "name": "duplicate id", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"] },
+      { "id": "codex", "kind": "cli", "name": "Again", "executables": ["again"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "missing codex", "tools": [
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "missing claude", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "missing api", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] } ] },
+    { "name": "api kind under another id", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "openai", "kind": "api", "name": "Other" } ] },
+    { "name": "api with executables", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API", "executables": ["x"] } ] },
+    { "name": "cli without executables", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex" },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "executable with a path separator", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["bin/codex"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "executable starting with a dash", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["-codex"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "effort outside the vocabulary", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"], "efforts": ["extreme"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "absolute search dir", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"], "searchDirs": ["/usr/local/bin"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "search dir with a parent segment", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"], "searchDirs": ["../bin"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "search dir ending with a slash", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"], "searchDirs": ["bin/"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "unknown kind", "tools": [
+      { "id": "codex", "kind": "script", "name": "Codex", "executables": ["codex"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "id with uppercase letters", "tools": [
+      { "id": "Codex", "kind": "cli", "name": "Codex", "executables": ["codex"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "empty name", "tools": [
+      { "id": "codex", "kind": "cli", "name": "", "executables": ["codex"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "null search dir list", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"], "searchDirs": null },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "null nameEn", "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"], "nameEn": null },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] },
+    { "name": "unknown top-level version", "version": 2, "tools": [
+      { "id": "codex", "kind": "cli", "name": "Codex", "executables": ["codex"] },
+      { "id": "claude", "kind": "cli", "name": "Claude Code", "executables": ["claude"] },
+      { "id": "api", "kind": "api", "name": "自定义 API" } ] }
+  ]
+}

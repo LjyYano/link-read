@@ -20,6 +20,8 @@ js-yaml 文本取自[固定上游提交](https://github.com/nodeca/js-yaml/blob/
 
 桌面版用哔哩哔哩视频页的官方 favicon 标识 B 站来源。32 × 32 像素图标无损转换为本地 PNG，标识属于哔哩哔哩。[原始图标](https://i0.hdslb.com/bfs/static/jinkela/long/images/favicon.ico)
 
+桌面设置中的工具图标随应用离线分发。Codex 图标来自 OpenAI 的 ChatGPT macOS 应用 26.1120.50957 的 `Contents/Resources/icon-codex-dark-color.png`，Claude 图标来自 Anthropic 文档，Antigravity 图标来自 Google 的全彩图标素材。各品牌标识归其权利人所有。GitHub Copilot 使用 Primer Octicons 的 Copilot 图标，原始 MIT 许可随包保留。 [Codex](https://openai.com/codex/) [Claude 图标](https://platform.claude.com/docs/en/manage-claude/oauth-apps/branding-samples#download-the-logo) [Antigravity 素材](https://antigravity.google/press) [Primer Octicons](https://primer.style/octicons/icon/copilot-24/) [Octicons 许可证](desktop/licenses/octicons.LICENSE.txt)
+
 # 3. 阅读模板来源
 
 首页、阅读页及思维导图交互改编自 [LjyYano/html-library](https://github.com/LjyYano/html-library/tree/bca81c0d07a2849c154b3f621cfc92e32df5468b)，固定提交 `bca81c0d07a2849c154b3f621cfc92e32df5468b`：

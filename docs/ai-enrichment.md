@@ -1,6 +1,6 @@
 # 1. 桌面 AI 整理流程
 
-桌面应用通过自己的 `linkread_desktop` 后端执行提取、AI 整理、校对和阅读页生成，不调用 `linkread` CLI。用户在设置中选择 Codex、Claude Code 或自定义 OpenAI 兼容 API，再提交视频、播客链接或本地字幕。
+桌面应用通过自己的 `linkread_desktop` 后端执行提取、AI 整理、校对和阅读页生成，不调用 `linkread` CLI。用户在设置中选择本机 AI 工具或自定义 OpenAI 兼容 API，再提交视频、播客链接或本地字幕。
 
 本地字幕解析与已有资料的离线阅读不需要模型。点击“生成文章”或明确重新整理时，才按当前 Provider 发起模型请求。
 
@@ -20,9 +20,24 @@
 
 # 3. Provider
 
+工具顺序、可执行文件和思考深度统一定义在 `src/linkread_desktop/ai/tools.json`。前端导入该文件，Rust 编译时嵌入，Python 通过 `importlib.resources` 读取。三端共用 `tests/fixtures/ai_tools_registry.json` 中的校验用例。
+
 - **Codex**：使用本机可信的 Codex CLI 和已有登录；以 read-only sandbox、结构化输出和独立临时目录执行，不允许模型写入项目。
 - **Claude Code**：使用 bare API 模式和合法的 `ANTHROPIC_API_KEY` 等 API 认证，不读取订阅 OAuth；禁用工具调用和会话保留。
 - **自定义 API**：使用 OpenAI 兼容 Chat Completions。远程地址必须为 HTTPS，loopback 可用 HTTP；禁止跟随跨域重定向，错误和日志不包含密钥或完整字幕。
+
+新增 CLI 共用 `ai/agent_cli.py`。每个 `CliSpec` 定义无交互参数、输入格式、输出解析、环境隔离、错误映射和会话清理。适配器在私有临时目录内通过标准输入送入提示词，剔除 LinkRead 和 Anthropic 环境凭据，并检查 CLI JSON 事件。检测到意外工具事件时丢弃结果。调用超时、任务取消或桌面进程退出时，适配器终止该 CLI 的进程组。错误只包含固定文案或退出码。
+
+接入验证覆盖无交互退出、禁用模型工具、提示词不入参、结构化结果、进程组超时、项目配置和凭据隔离、会话留存方式，以及不兼容 CLI 的可读错误。适配器解析 JSON 后，结果继续由生成链路校验。
+
+| 工具 | 输出 | 会话 | 2026-11-30 本地验证 |
+| --- | --- | --- | --- |
+| GitHub Copilot | 从 NDJSON 中读取最后一条助手消息 | 禁用 GitHub 同步，尝试清理为本次调用分配的 UUID 目录 | 1.0.117 用合成 SRT 生成并归档，运行前后会话数一致 |
+| Antigravity | 读取 NDJSON 的 `structured_output`，向 CLI 提供 Schema 文件 | CLI 保留对话历史 | 1.5.20 用合成 SRT 生成并归档。读取和终端探针均出现工具拒绝事件。终端探针随后超时，标记文件未创建 |
+
+Antigravity 使用严格模式，并显式拒绝文件、终端、网页和 MCP 操作。参数参考见 [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)、[Antigravity 无头模式](https://antigravity.google/docs/cli/headless)和 [Antigravity 权限](https://antigravity.google/docs/permissions)。
+
+读取含有已移除工具的旧状态时，将选中的 OpenCode、Gemini CLI 或 Qwen Code 映射为 Codex，移除对应工具的模型和可执行路径。任务输入、进度和错误详情保留，读取时不会写回状态文件，点击重试后使用当前的 AI 设置。
 
 桌面密钥按设置流程保存在本机应用数据目录的私有文件，权限为 `0600`，并非加密存储；不会写入项目归档或浏览器 localStorage。详情见[桌面说明](../desktop/README.md)。调用第三方模型会发送相应字幕内容，用户需要自行确认内容权利、服务条款与费用。
 

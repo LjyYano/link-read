@@ -3,6 +3,7 @@
 mod app_updates;
 mod archive;
 mod cli_models;
+mod tools;
 mod credentials;
 #[cfg(target_os = "macos")]
 mod desktop_menu;
@@ -76,11 +77,11 @@ async fn check_tool(
 ) -> AppResult<ToolStatus> {
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || ToolStatus {
-        executable: tool_path(provider, &executable),
-        key_available: match provider {
-            Provider::Codex => true,
-            Provider::Claude => cli_models::claude_auth_available(),
-            Provider::Api => credentials::load(&data).ok().flatten().is_some(),
+        executable: tool_path(&provider, &executable),
+        key_available: match provider.id() {
+            "api" => credentials::load(&data).ok().flatten().is_some(),
+            "claude" => cli_models::claude_auth_available(),
+            _ => true,
         },
     })
     .await
@@ -89,7 +90,7 @@ async fn check_tool(
 
 #[tauri::command]
 async fn list_cli_models(provider: Provider) -> AppResult<cli_models::CliModelCatalog> {
-    tokio::task::spawn_blocking(move || cli_models::list_models(provider))
+    tokio::task::spawn_blocking(move || cli_models::list_models(&provider))
         .await
         .map_err(|error| details("无法读取可用模型列表", error))
 }
@@ -672,7 +673,7 @@ async fn generate(
     let command = generation_command(
         &locations,
         &source,
-        provider,
+        &provider,
         &executable,
         base_url.as_deref(),
         model.as_deref(),
@@ -1986,7 +1987,7 @@ mod tests {
             Command::new("python3"),
             &locations,
             source.to_str().unwrap(),
-            Provider::Api,
+            Provider::parse("api").unwrap(),
             "",
             Some("https://api.example.com/v1"),
             Some("test-model"),
@@ -2022,7 +2023,7 @@ mod tests {
             Command::new("python3"),
             &locations,
             source.to_str().unwrap(),
-            Provider::Api,
+            Provider::parse("api").unwrap(),
             "",
             Some("http://127.0.0.1:11434/v1"),
             Some("qwen"),
@@ -2039,7 +2040,7 @@ mod tests {
             Command::new("python3"),
             &locations,
             source.to_str().unwrap(),
-            Provider::Api,
+            Provider::parse("api").unwrap(),
             "",
             Some("https://api.example.com/v1"),
             Some("qwen"),
@@ -2065,7 +2066,7 @@ mod tests {
             Command::new("python3"),
             &locations,
             "https://www.youtube.com/watch?v=1-Fo8McCD9w",
-            Provider::Api,
+            Provider::parse("api").unwrap(),
             "",
             Some("https://api.example.com/v1"),
             Some("test-model"),
@@ -2759,7 +2760,7 @@ mod tests {
             Command::new("python3"),
             &locations,
             "https://www.youtube.com/watch?v=1-Fo8McCD9w",
-            Provider::Codex,
+            &Provider::parse("codex").unwrap(),
             "",
             None,
             Some("gpt-6.2-sol"),
@@ -2787,7 +2788,7 @@ mod tests {
             Command::new("python3"),
             &locations,
             "https://www.youtube.com/watch?v=1-Fo8McCD9w",
-            Provider::Claude,
+            &Provider::parse("claude").unwrap(),
             "",
             None,
             Some("opus"),
@@ -2815,7 +2816,7 @@ mod tests {
             Command::new("python3"),
             &locations,
             "https://www.youtube.com/watch?v=1-Fo8McCD9w",
-            Provider::Claude,
+            &Provider::parse("claude").unwrap(),
             "",
             None,
             Some("opus"),
@@ -2833,7 +2834,7 @@ mod tests {
             Command::new("python3"),
             &locations,
             "https://www.youtube.com/watch?v=1-Fo8McCD9w",
-            Provider::Codex,
+            &Provider::parse("codex").unwrap(),
             "",
             None,
             Some("--injected"),

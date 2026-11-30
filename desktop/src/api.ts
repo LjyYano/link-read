@@ -1,5 +1,6 @@
 import { tr, locale, localizedDetail, translateDetail, type PageLanguage, type Locale } from "./language.ts"
 import { Channel, invoke as invokeNative, type InvokeArgs } from "@tauri-apps/api/core"
+import type { Provider } from "./aiTools"
 import type { AsrOptions } from "./asrSettings"
 import type { CliModelCatalog, CliProvider, CliReasoningEffort } from "./cliModels"
 import type { TaskJournal } from "./taskJournal"
@@ -69,7 +70,7 @@ export const downloadAppUpdate = (
 }
 export const installAppUpdate = (version: string) => invokeNative<void>("install_app_update", { version })
 
-export type Provider = "codex" | "claude" | "api"
+export type { Provider } from "./aiTools"
 export type ExportFormat = "html" | "markdown"
 export type SubtitleExportFormat = "srt" | "vtt"
 export type MarkdownExportOptions = { content: "readable" | "full"; includeTimestamped: boolean }
@@ -143,7 +144,7 @@ export type Library = { articles: Article[]; unavailable: number }
 export type Duplicate = { key: string | null; article: Article | null }
 export type ToolStatus = { executable: string | null; keyAvailable: boolean }
 
-export const providerNames = { codex: "Codex", claude: "Claude Code", get api() { return tr("自定义 API") } }
+export { providerNames } from "./aiTools.ts"
 export const platformNames = { youtube: "YouTube", bilibili: "Bilibili", get apple_podcasts() { return tr("Apple 播客") }, get local() { return tr("本地字幕") } }
 
 export function generateArticle(

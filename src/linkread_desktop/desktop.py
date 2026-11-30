@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 import os
 import shutil
+import signal
 import sys
 from pathlib import Path
 import stat
@@ -15,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .ai.agent_cli import SPECS as AGENT_CLI_SPECS, stop_agent_processes
 from .ai.provider import make_provider
 from .ai.checkpoints import provider_identity
 from .asr.config import AsrConfig
@@ -27,6 +29,7 @@ from .article_state import archive_mutation, file_lock, patch_reading_state, rea
 from .article_details import DETAILS_FILENAME, detail_value, linked_source_value, read_article_details, save_article_details
 from .ai.models import NoteDocument
 from .ai.openai_compatible import OpenAICompatibleProvider
+from .ai.tools import tool_ids
 from .covers import (
     copy_local_cover, cover_source, display_thumbnail, fetch_cover_bytes, find_local_cover, local_cover_url,
     remove_local_cover, save_cover_bytes,
@@ -915,20 +918,20 @@ def _start_parent_watcher() -> None:
                 pass
         except OSError:
             pass
+        stop_agent_processes(wait_timeout=3)
         os._exit(1)
 
     Thread(target=_watch, name="linkread-parent-watch", daemon=True).start()
 
 
-def main() -> int:
-    _start_parent_watcher()
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=("LinkRead desktop generation and offline reader" if english_mode()
                                                    else "LinkRead 桌面端生成和离线阅读工具"))
     parser.add_argument("--library", type=Path, required=True)
     parser.add_argument("--cache-dir", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     generate = commands.add_parser("generate")
-    generate.add_argument("--provider", choices=("codex", "claude", "api"), default="codex")
+    generate.add_argument("--provider", choices=tool_ids(), default="codex")
     generate.add_argument("--base-url")
     generate.add_argument("--model")
     generate.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high", "xhigh", "max", "ultra"))
@@ -998,7 +1001,12 @@ def main() -> int:
     state.add_argument("--read", choices=("true", "false"))
     state.add_argument("--starred", choices=("true", "false"))
     state.add_argument("article_id")
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    _start_parent_watcher()
+    args = build_parser().parse_args()
     library = args.library.expanduser()
     cache_dir = args.cache_dir.expanduser() if args.cache_dir is not None else None
     # Pop secret tokens from process env immediately so child processes (codex, claude, ffmpeg, yt-dlp) never inherit them.
@@ -1011,6 +1019,8 @@ def main() -> int:
         if args.command in {"generate", "library"}:
             _recover_backups(library, cache_dir=cache_dir)
         if args.command == "generate":
+            if args.provider in AGENT_CLI_SPECS:
+                signal.signal(signal.SIGTERM, stop_agent_processes)
             lock = Lock()
 
             def send_progress(event: ProgressEvent) -> None:

@@ -33,6 +33,7 @@ include = ["linkread_desktop*"]
 
 [tool.setuptools.package-data]
 "linkread_desktop.renderers" = ["*.html", "*.js", "*.css", "vendor/*.js", "vendor/*.LICENSE.txt"]
+"linkread_desktop.ai" = ["tools.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

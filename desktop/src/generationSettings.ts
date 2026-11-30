@@ -55,7 +55,7 @@ export function taskSettingsForGeneration(
   const cli = provider === "api" ? undefined : preferences.cli?.[provider]
   return {
     provider,
-    executable: provider === "api" ? "" : preferences.paths[provider],
+    executable: provider === "api" ? "" : (preferences.paths[provider] ?? ""),
     baseUrl: provider === "api" ? preferences.api.baseUrl : "",
     model: provider === "api" ? preferences.api.model : (cli?.model ?? ""),
     ...(cli?.reasoningEffort ? { reasoningEffort: cli.reasoningEffort } : {}),

@@ -1,16 +1,19 @@
 import { tr } from "./language.ts"
-import type { Provider } from "./api"
-import type { AsrOptions } from "./asrSettings"
+import type { Provider, ToolStatus } from "./api"
+import { defaultAsr, loadAsrOptions, type AsrOptions } from "./asrSettings.ts"
+import { cliTools, isProvider, providerNames } from "./aiTools.ts"
 import {
-  defaultCliPreferences, isValidCliModel, isValidReasoningEffort,
-  type CliModelSettings, type CliPreferences, type CliProvider, type CliReasoningEffort,
+  defaultCliModelSettings, defaultCliPreferences, isValidCliModel, isValidReasoningEffort, loadCliPreferences,
+  type CliModelSettings, type CliPreferences, type CliProvider, type CliReasoningEffort, type ExtraCliProvider,
 } from "./cliModels.ts"
-import { isSupportedYoutubeBrowser, type YoutubeCookieOptions } from "./youtubeCookies.ts"
+import { defaultYoutubeCookies, isSupportedYoutubeBrowser, loadYoutubeCookies, type YoutubeCookieOptions } from "./youtubeCookies.ts"
+
+export type { ExtraCliProvider } from "./cliModels.ts"
 
 export type Preferences = {
   provider: Provider
-  paths: { codex: string; claude: string }
-  cli?: CliPreferences
+  paths: { codex: string; claude: string } & Partial<Record<ExtraCliProvider, string>>
+  cli?: { codex: CliModelSettings; claude: CliModelSettings } & Partial<Record<ExtraCliProvider, CliModelSettings>>
   api: { baseUrl: string; model: string }
   asr: AsrOptions
   youtubeCookies?: YoutubeCookieOptions
@@ -58,8 +61,7 @@ export function formSaveBarState(state: {
 }
 
 export type SettingsDraft = { preferences: Preferences; apiToken: string; asrToken: string }
-export type SettingsField = "provider" | "codex-path" | "claude-path"
-  | "codex-model" | "claude-model" | "codex-effort" | "claude-effort"
+export type SettingsField = "provider" | `${CliProvider}-path` | `${CliProvider}-model` | `${CliProvider}-effort`
   | "api-url" | "api-model" | "api-token" | "asr-token" | "asr-url" | "asr-model"
   | "asr-max-minutes" | "asr-chunk-minutes" | "ffmpeg-path"
   | "youtube-cookie-mode" | "youtube-cookie-browser" | "youtube-cookie-file"
@@ -110,6 +112,53 @@ function normalizedYoutubeCookies(value: YoutubeCookieOptions): YoutubeCookieOpt
   }
 }
 
+export function defaultPreferences(): Preferences {
+  return {
+    provider: "codex",
+    paths: { codex: "", claude: "" },
+    cli: defaultCliPreferences(),
+    api: { baseUrl: "", model: "" },
+    asr: { ...defaultAsr },
+    youtubeCookies: { ...defaultYoutubeCookies },
+  }
+}
+
+/** Saved paths for registry CLI tools beyond the required codex and claude entries. */
+export function loadExtraCliPaths(raw: unknown): Partial<Record<ExtraCliProvider, string>> {
+  const result: Partial<Record<ExtraCliProvider, string>> = {}
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return result
+  const obj = raw as Record<string, unknown>
+  for (const tool of cliTools) {
+    const id = tool.id
+    if (id === "codex" || id === "claude") continue
+    const value = obj[id]
+    if (typeof value === "string") (result as Record<string, string>)[id] = value
+  }
+  return result
+}
+
+export function normalizePreferences(raw: unknown): Preferences {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaultPreferences()
+  const saved = raw as Record<string, unknown>
+  const paths = saved.paths && typeof saved.paths === "object" ? saved.paths as Record<string, unknown> : undefined
+  const api = saved.api && typeof saved.api === "object" ? saved.api as Record<string, unknown> : undefined
+  return {
+    asr: loadAsrOptions(saved.asr as Partial<Preferences["asr"]> | undefined),
+    youtubeCookies: loadYoutubeCookies(saved.youtubeCookies),
+    provider: isProvider(saved.provider) ? saved.provider : "codex",
+    paths: {
+      codex: typeof paths?.codex === "string" ? paths.codex : "",
+      claude: typeof paths?.claude === "string" ? paths.claude : "",
+      ...loadExtraCliPaths(paths),
+    },
+    cli: loadCliPreferences(saved.cli),
+    api: {
+      baseUrl: typeof api?.baseUrl === "string" ? api.baseUrl : "",
+      model: typeof api?.model === "string" ? api.model : "",
+    },
+  }
+}
+
 function normalizedCliEntry(value?: Partial<CliModelSettings>): CliModelSettings {
   return {
     model: clean(value?.model ?? ""),
@@ -119,14 +168,48 @@ function normalizedCliEntry(value?: Partial<CliModelSettings>): CliModelSettings
 
 function normalizedCli(value?: Partial<CliPreferences>): CliPreferences {
   const fallback = defaultCliPreferences()
-  return {
-    codex: normalizedCliEntry(value?.codex ?? fallback.codex),
-    claude: normalizedCliEntry(value?.claude ?? fallback.claude),
+  const result: Record<string, CliModelSettings> = {}
+  for (const tool of cliTools) {
+    const id = tool.id as CliProvider
+    if (id === "codex" || id === "claude") {
+      result[id] = normalizedCliEntry(value?.[id] ?? fallback[id])
+      continue
+    }
+    // Extra registry tools survive only with a non-empty model or effort;
+    // unknown keys and empty entries are dropped.
+    const entry = value?.[id]
+    if (entry === undefined) continue
+    const normalized = normalizedCliEntry(entry)
+    if (normalized.model || normalized.reasoningEffort) result[id] = normalized
   }
+  return result as CliPreferences
 }
 
 function hasCliValues(value: CliPreferences): boolean {
-  return Boolean(value.codex.model || value.codex.reasoningEffort || value.claude.model || value.claude.reasoningEffort)
+  return cliTools.some(tool => {
+    const entry = value[tool.id as CliProvider]
+    return Boolean(entry?.model || entry?.reasoningEffort)
+  })
+}
+
+function normalizedPaths(value: Preferences["paths"]): Preferences["paths"] {
+  const source = value as Record<string, unknown>
+  const result: Record<string, string> = {
+    codex: clean(value.codex),
+    claude: clean(value.claude),
+  }
+  for (const tool of cliTools) {
+    const id = tool.id
+    if (id === "codex" || id === "claude") continue
+    // Extra registry tools survive only with a non-empty cleaned path;
+    // unknown keys are dropped.
+    const path = source[id]
+    if (typeof path === "string") {
+      const cleaned = clean(path)
+      if (cleaned) result[id] = cleaned
+    }
+  }
+  return result as Preferences["paths"]
 }
 
 export function normalizeSettingsDraft(value: SettingsDraft): SettingsDraft {
@@ -134,7 +217,7 @@ export function normalizeSettingsDraft(value: SettingsDraft): SettingsDraft {
   return {
     preferences: {
       provider: value.preferences.provider,
-      paths: { codex: clean(value.preferences.paths.codex), claude: clean(value.preferences.paths.claude) },
+      paths: normalizedPaths(value.preferences.paths),
       ...(value.preferences.cli !== undefined || hasCliValues(cli) ? { cli } : {}),
       api: { baseUrl: cleanUrl(value.preferences.api.baseUrl), model: clean(value.preferences.api.model) },
       asr: normalizedAsr(value.preferences.asr),
@@ -188,9 +271,9 @@ function validateToken(value: string, field: "api-token" | "asr-token", required
   }
 }
 
-function validatePath(value: string, field: "codex-path" | "claude-path" | "ffmpeg-path") {
+function validatePath(value: string, field: `${CliProvider}-path` | "ffmpeg-path") {
   if (value && (!value.startsWith("/") || bytes(value) > 4096 || controls.test(value))) {
-    const name = field === "ffmpeg-path" ? "FFmpeg" : field === "codex-path" ? "Codex" : "Claude Code"
+    const name = field === "ffmpeg-path" ? "FFmpeg" : providerNames[field.replace(/-path$/, "") as CliProvider]
     throw new SettingsValidationError(field, tr("请填写 {0} 程序的完整路径，或留空自动查找", name))
   }
 }
@@ -265,13 +348,13 @@ function validateCliConfiguration(provider: CliProvider, entry: CliModelSettings
 export function validateSettingsDraft(value: SettingsDraft): SettingsDraft {
   const next = normalizeSettingsDraft(value)
   const { preferences, apiToken, asrToken } = next
-  if (!["api", "codex", "claude"].includes(preferences.provider)) {
+  if (!isProvider(preferences.provider)) {
     throw new SettingsValidationError("provider", tr("请选择 AI 工具"))
   }
   if (preferences.provider !== "api") {
-    validatePath(preferences.paths[preferences.provider], `${preferences.provider}-path`)
+    validatePath(preferences.paths[preferences.provider] ?? "", `${preferences.provider}-path`)
     const cli = normalizedCli(preferences.cli)
-    validateCliConfiguration(preferences.provider, cli[preferences.provider])
+    validateCliConfiguration(preferences.provider, cli[preferences.provider] ?? defaultCliModelSettings)
   }
   validatePath(preferences.asr.ffmpegPath, "ffmpeg-path")
   // Even dormant credentials are written when explicitly changed, so validate
@@ -356,13 +439,31 @@ export async function saveSettingsDraft(
 }
 
 /** Entry a section-list key moves to, or undefined when the key is not one of them. */
-export function neighborSettingsTab(
-  order: ReadonlyArray<SettingsTabId>, current: SettingsTabId, key: string,
-): SettingsTabId | undefined {
+export function neighborSettingsTab<T extends string>(
+  order: ReadonlyArray<T>, current: T, key: string,
+): T | undefined {
   const index = order.indexOf(current)
   if (index < 0) return undefined
   if (key === "Home") return order[0]
   if (key === "End") return order[order.length - 1]
   const step = key === "ArrowDown" || key === "ArrowRight" ? 1 : key === "ArrowUp" || key === "ArrowLeft" ? -1 : 0
   return step ? order[(index + step + order.length) % order.length] : undefined
+}
+
+/** The check stored for one CLI tool, made for `key`: the program path the draft held when it ran. */
+export type ToolCheck = { key: string; status?: ToolStatus; failed?: boolean }
+export type ToolChecks = Partial<Record<CliProvider, ToolCheck>>
+
+/** The result that is on screen for a tool: only one made for the path currently in the draft. */
+export function visibleToolCheck(checks: ToolChecks, id: CliProvider, path: string): ToolStatus | undefined {
+  const check = checks[id]
+  return check?.key === path ? check.status : undefined
+}
+
+/** The custom API has an address, a model and a key; a loopback address needs no key. */
+export function apiConfigComplete(api: Preferences["api"], token: string): boolean {
+  const baseUrl = typeof api?.baseUrl === "string" ? api.baseUrl.trim() : ""
+  const model = typeof api?.model === "string" ? api.model.trim() : ""
+  const key = typeof token === "string" ? token.trim() : ""
+  return Boolean(baseUrl && model && (key || isLoopbackBaseUrl(baseUrl)))
 }

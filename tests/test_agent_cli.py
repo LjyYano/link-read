@@ -1,0 +1,180 @@
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+from linkread_desktop.ai.agent_cli import SPECS
+from linkread_desktop.ai.provider import ProviderError, make_provider
+from linkread_desktop.ai.tools import cli_tool_ids
+
+
+SCHEMA = {"type": "object", "properties": {"answer": {"type": "integer"}}, "required": ["answer"]}
+PROMPT = "Synthetic input with a unique subtitle marker."
+AGY_RESULT = {"event": "result", "result": {"status": "SUCCESS", "structured_output": {"answer": 42}}}
+COPILOT_RESULT = {"type": "assistant.message", "data": {"content": '```json\n{"answer": 42}\n```'}}
+
+
+@pytest.fixture
+def fake_cli(tmp_path, monkeypatch):
+    executable = tmp_path / "fake-cli"
+    record = tmp_path / "invocations.jsonl"
+    monkeypatch.setenv("FAKE_RECORD", str(record))
+    monkeypatch.setenv("FAKE_EVENTS", "[]")
+    executable.write_text(f"#!{sys.executable}\n" + """
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+args = sys.argv[1:]
+stdin = sys.stdin.read()
+record = Path(os.environ["FAKE_RECORD"])
+with record.open("a") as output:
+    output.write(json.dumps({"args": args, "cwd": os.getcwd(), "stdin": stdin, "env": {
+        key: value for key, value in os.environ.items()
+        if key.startswith(("ANTHROPIC_", "LINKREAD_", "COPILOT_"))
+    }
+    }) + "\\n")
+
+if "--session-id" in args and "COPILOT_HOME" in os.environ:
+    folder = Path(os.environ["COPILOT_HOME"]) / "session-state" / args[args.index("--session-id") + 1]
+    folder.mkdir(parents=True)
+    (folder / "generated.json").write_text("synthetic")
+
+for event in json.loads(os.environ["FAKE_EVENTS"]):
+    print(json.dumps(event), flush=True)
+if os.environ.get("FAKE_CHILD"):
+    subprocess.Popen([sys.executable, "-c", "import time; from pathlib import Path; import sys; "
+                      "time.sleep(2); Path(sys.argv[1]).touch()", os.environ["FAKE_CHILD"]])
+    Path(os.environ["FAKE_CHILD"] + ".ready").touch()
+if os.environ.get("FAKE_HANG"):
+    time.sleep(30)
+""", encoding="utf-8")
+    executable.chmod(0o700)
+    return executable, record
+
+
+def events(monkeypatch, *output):
+    monkeypatch.setenv("FAKE_EVENTS", json.dumps(output))
+
+
+def invocations(record):
+    return [json.loads(line) for line in record.read_text().splitlines()]
+
+
+def test_registry_and_adapter_specs_have_the_same_tools():
+    assert set(SPECS) == set(cli_tool_ids()) - {"codex", "claude"}
+    assert make_provider("antigravity").executable == "agy"
+    with pytest.raises(ProviderError, match="模型名称无效"):
+        make_provider("copilot", model="--allow-all")
+
+
+@pytest.mark.parametrize(("name", "output"), [
+    ("antigravity", [AGY_RESULT]),
+    ("copilot", [COPILOT_RESULT]),
+])
+def test_cli_generates_from_stdin_in_a_private_workspace(name, output, fake_cli, monkeypatch):
+    executable, record = fake_cli
+    for key in ("LINKREAD_API_TOKEN", "LINKREAD_ASR_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS"):
+        monkeypatch.setenv(key, "secret")
+    monkeypatch.setenv("COPILOT_ALLOW_ALL", "1")
+    events(monkeypatch, *output)
+    provider = make_provider(name, executable=str(executable), model="example/model",
+                             reasoning_effort="high")
+    assert provider.generate(PROMPT, SCHEMA, timeout_seconds=5) == {"answer": 42}
+    [request] = invocations(record)
+    args, env = request["args"], request["env"]
+    assert PROMPT not in " ".join(args)
+    assert "example/model" in args
+    assert PROMPT in request["stdin"]
+    assert "JSON Schema" in request["stdin"]
+    assert not Path(request["cwd"]).exists()
+    assert all(not key.startswith(("ANTHROPIC_", "LINKREAD_")) or key == "LINKREAD_WATCH_PARENT" for key in env)
+    if name == "antigravity":
+        settings = json.loads(args[args.index("--settings") + 1])
+        assert settings["agentMode"] == "" and settings["toolPermission"] == "strict"
+        assert settings["allowNonWorkspaceAccess"] is False
+        assert set(settings["permissions"]["deny"]) >= {"read_file(*)", "command(*)", "mcp(*)"}
+        assert json.loads(request["stdin"])["event"] == "user"
+    else:
+        assert args[args.index("--available-tools") + 1] == "linkread-no-tools"
+        assert "--sync-session=off" in args
+        assert "COPILOT_ALLOW_ALL" not in env
+
+
+@pytest.mark.parametrize(("name", "output"), [
+    ("antigravity", [{"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE"}}, AGY_RESULT]),
+    ("copilot", [{"type": "tool.execution_complete", "data": {"success": True}}, COPILOT_RESULT]),
+])
+def test_successful_tool_execution_rejects_response(name, output, fake_cli, monkeypatch):
+    events(monkeypatch, *output)
+    provider = make_provider(name, executable=str(fake_cli[0]))
+    with pytest.raises(ProviderError, match="执行了工具调用") as error:
+        provider.generate(PROMPT, SCHEMA, timeout_seconds=5)
+    assert error.value.code == "model_output_invalid"
+    assert error.value.retryable is False
+
+
+def test_timeout_ends_the_cli_process_group(fake_cli, monkeypatch, tmp_path):
+    marker = tmp_path / "descendant-was-running"
+    monkeypatch.setenv("FAKE_CHILD", str(marker))
+    monkeypatch.setenv("FAKE_HANG", "1")
+    provider = make_provider("antigravity", executable=str(fake_cli[0]))
+    with pytest.raises(ProviderError) as error:
+        provider.generate(PROMPT, SCHEMA, timeout_seconds=1)
+    assert error.value.code == "model_timeout"
+    assert invocations(fake_cli[1])
+    time.sleep(2)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("stop", ["sigterm", "parent_pipe"])
+def test_sidecar_shutdown_stops_a_detached_agent(fake_cli, monkeypatch, tmp_path, stop):
+    marker = tmp_path / "descendant-was-running"
+    ready = tmp_path / "descendant-was-running.ready"
+    subtitle = tmp_path / "sample.srt"
+    subtitle.write_text("1\n00:00:00,000 --> 00:00:03,000\nA sentence about the community garden.\n")
+    monkeypatch.setenv("FAKE_CHILD", str(marker))
+    monkeypatch.setenv("FAKE_HANG", "1")
+    if stop == "parent_pipe":
+        monkeypatch.setenv("LINKREAD_WATCH_PARENT", "1")
+    with subprocess.Popen(
+        [sys.executable, "-m", "linkread_desktop.desktop", "--library", str(tmp_path / "library"),
+         "generate", "--provider", "antigravity", "--executable", str(fake_cli[0]), "--local-file", str(subtitle)],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ) as sidecar:
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists() and sidecar.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert ready.exists()
+            if stop == "sigterm":
+                sidecar.send_signal(signal.SIGTERM)
+            else:
+                sidecar.stdin.close()
+            assert sidecar.wait(timeout=5) != 0
+        finally:
+            if sidecar.poll() is None:
+                sidecar.kill()
+    time.sleep(2)
+    assert not marker.exists()
+    assert all(not Path(call["cwd"]).exists() for call in invocations(fake_cli[1]))
+
+
+def test_copilot_only_removes_the_session_id_linkread_assigned(fake_cli, monkeypatch, tmp_path):
+    home = tmp_path / "copilot-home"
+    uid = "9ddf39b5-8d76-43be-870b-b3f42fe2fe82"
+    existing_session = home / "session-state" / uid
+    existing_session.mkdir(parents=True)
+    monkeypatch.setenv("COPILOT_HOME", str(home))
+    events(monkeypatch, {"type": "session.start", "data": {"sessionId": uid}}, COPILOT_RESULT)
+    provider = make_provider("copilot", executable=str(fake_cli[0]))
+    assert provider.generate(PROMPT, SCHEMA, timeout_seconds=5) == {"answer": 42}
+    assert list(existing_session.parent.iterdir()) == [existing_session]

@@ -6,6 +6,7 @@ import unicodedata
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..models import TranscriptDocument
+from .tools import is_tool_id
 
 
 MAX_HIGHLIGHT_CUES = 16
@@ -90,8 +91,15 @@ class NoteDocument(BaseModel):
     schema_version: Literal["1.0"] = "1.0"
     transcript: TranscriptDocument
     analysis: NoteAnalysis
-    provider: Literal["codex", "claude", "api"]
+    provider: str
     prompt_version: Literal["1", "2"] = "1"
+
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, value: str) -> str:
+        if not is_tool_id(value):
+            raise ValueError("unknown AI tool")
+        return value
 
     @model_validator(mode="after")
     def validate_grounding(self) -> "NoteDocument":

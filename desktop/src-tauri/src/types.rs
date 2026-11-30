@@ -7,7 +7,11 @@ use serde::{Deserialize, Serialize};
 use tauri::Url;
 use url::Host;
 
-use crate::{environment, video_links};
+use crate::{
+    environment,
+    tools::{ToolKind, ToolSpec},
+    video_links,
+};
 
 pub type AppResult<T> = Result<T, String>;
 
@@ -198,21 +202,46 @@ pub enum SidecarEvent {
     },
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    Codex,
-    Claude,
-    Api,
-}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Provider(String);
 
 impl Provider {
-    pub fn command(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::Api => "api",
-        }
+    pub fn parse(id: &str) -> Result<Self, String> {
+        crate::tools::REGISTRY
+            .get(id)
+            .map(|spec| Self(spec.id.clone()))
+            .ok_or_else(|| format!("未知的 AI 工具：{id}"))
+    }
+
+    pub fn id(&self) -> &str {
+        &self.0
+    }
+
+    pub fn spec(&self) -> &'static ToolSpec {
+        // parse() only accepts ids present in the registry, whose entries live
+        // for the whole process.
+        crate::tools::REGISTRY
+            .get(&self.0)
+            .expect("provider id is in the registry")
+    }
+
+    pub fn is_api(&self) -> bool {
+        self.spec().kind == ToolKind::Api
+    }
+}
+
+impl TryFrom<String> for Provider {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        Self::parse(&id)
+    }
+}
+
+impl std::fmt::Display for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -537,5 +566,28 @@ pub fn export_file_stem(title: &str) -> String {
         "Article".into()
     } else {
         result.into()
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::Provider;
+
+    #[test]
+    fn provider_deserializes_only_registry_ids() {
+        assert_eq!(
+            serde_json::from_str::<Provider>("\"codex\"").unwrap().id(),
+            "codex"
+        );
+        assert!(serde_json::from_str::<Provider>("\"api\"").unwrap().is_api());
+        assert!(!serde_json::from_str::<Provider>("\"claude\"").unwrap().is_api());
+        for bad in ["\"nope\"", "\"Codex\"", "\"\"", "42"] {
+            assert!(serde_json::from_str::<Provider>(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            Provider::parse("claude").unwrap().spec().executables,
+            vec!["claude"]
+        );
+        assert_eq!(Provider::parse("claude").unwrap().to_string(), "claude");
     }
 }

@@ -15,8 +15,6 @@ import {
 import { AppUpdateDialog } from "./AppUpdateDialog"
 import { menuStatusForUpdate, type UpdateInstallBlocker } from "./appUpdateState"
 import { ArticleDetailsDialog } from "./ArticleDetailsDialog"
-import { defaultAsr, loadAsrOptions } from "./asrSettings"
-import { defaultCliPreferences, loadCliPreferences } from "./cliModels"
 import { Bookshelf } from "./BookshelfSection"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { mergeArticleMetadata } from "./coverSource"
@@ -37,7 +35,7 @@ import {
   type ReadingPreferences,
 } from "./readingPreferences"
 import { Settings, type SettingsLeaveGuard, type SettingsTarget } from "./Settings"
-import { isLoopbackBaseUrl, type Preferences } from "./settingsState"
+import { defaultPreferences, isLoopbackBaseUrl, normalizePreferences, type Preferences } from "./settingsState"
 import { SourceReadinessPanel } from "./SourceReadinessPanel"
 import { storageSwitchNotice } from "./storageLocation"
 import { maxSubtitleBytes, pastedSubtitleFormat, pastedSubtitlePath, subtitleExtension, type ComposerPaste } from "./subtitlePaste"
@@ -66,7 +64,7 @@ import { useSourceDuplicate } from "./useSourceDuplicate"
 import { forgetSourceReadiness, rememberSourceFailure, useSourceReadiness } from "./useSourceReadiness"
 import { clearSubtitleDownloadErrors, forgetSubtitleDownload, useSubtitleDownload } from "./useSubtitleDownload"
 import { normalizeVideoLink } from "./videoLinks"
-import { defaultYoutubeCookies, loadYoutubeCookies, type YoutubeCookieOptions } from "./youtubeCookies"
+import { type YoutubeCookieOptions } from "./youtubeCookies"
 import { failureToYoutubePrompt, hasYoutubeCookiesConfigured, resolveYoutubeSubtitlePrompt, type YoutubeSubtitlePrompt } from "./youtubeGuidance"
 import { YoutubeSubtitleDialog } from "./YoutubeSubtitleDialog"
 import "./styles.css"
@@ -91,43 +89,11 @@ function hasPendingSettingsWrite(): boolean {
   try { return localStorage.getItem(settingsWriteKey) !== null } catch { return true }
 }
 
-function defaultPreferences(): Preferences {
-  return {
-    provider: "codex",
-    paths: { codex: "", claude: "" },
-    cli: defaultCliPreferences(),
-    api: { baseUrl: "", model: "" },
-    asr: { ...defaultAsr },
-    youtubeCookies: { ...defaultYoutubeCookies },
-  }
-}
-
-function normalizePreferencesObject(raw: unknown): Preferences {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaultPreferences()
-  const saved = raw as Record<string, unknown>
-  const paths = saved.paths && typeof saved.paths === "object" ? saved.paths as Record<string, unknown> : undefined
-  const api = saved.api && typeof saved.api === "object" ? saved.api as Record<string, unknown> : undefined
-  return {
-    asr: loadAsrOptions(saved.asr as Partial<Preferences["asr"]> | undefined),
-    youtubeCookies: loadYoutubeCookies(saved.youtubeCookies),
-    provider: saved.provider === "claude" || saved.provider === "api" ? saved.provider : "codex",
-    paths: {
-      codex: typeof paths?.codex === "string" ? paths.codex : "",
-      claude: typeof paths?.claude === "string" ? paths.claude : "",
-    },
-    cli: loadCliPreferences(saved.cli),
-    api: {
-      baseUrl: typeof api?.baseUrl === "string" ? api.baseUrl : "",
-      model: typeof api?.model === "string" ? api.model : "",
-    },
-  }
-}
-
 function readLegacyLocalPreferences(): { value: Preferences; existed: boolean } {
   try {
     const raw = localStorage.getItem(storageKey)
     if (!raw) return { value: defaultPreferences(), existed: false }
-    return { value: normalizePreferencesObject(JSON.parse(raw)), existed: true }
+    return { value: normalizePreferences(JSON.parse(raw)), existed: true }
   } catch {
     return { value: defaultPreferences(), existed: false }
   }
@@ -577,7 +543,7 @@ function App() {
           && (nativeRaw as Record<string, unknown>).version === 1) {
           const envelope = nativeRaw as Record<string, unknown>
           if (envelope.preferences && typeof envelope.preferences === "object") {
-            const normalized = normalizePreferencesObject(envelope.preferences)
+            const normalized = normalizePreferences(envelope.preferences)
             preferencesRef.current = normalized
             setPreferences(normalized)
           }
@@ -902,7 +868,7 @@ function App() {
     setToolStatus(undefined)
     setToolError("")
     checkTool(preferences.provider,
-      preferences.provider === "api" ? "" : preferences.paths[preferences.provider]).then(
+      preferences.provider === "api" ? "" : (preferences.paths[preferences.provider] ?? "")).then(
       status => { if (active) setToolStatus(status) },
       error => { if (active) setToolError(String(error)) },
     )
@@ -1400,7 +1366,7 @@ function App() {
     submitting.current = true
     try {
       const provider = preferences.provider
-      const executable = provider === "api" ? "" : preferences.paths[provider]
+      const executable = provider === "api" ? "" : (preferences.paths[provider] ?? "")
       const currentTool = await checkTool(provider, executable)
       const unavailable = provider === "api"
         ? !preferences.api.baseUrl || !preferences.api.model

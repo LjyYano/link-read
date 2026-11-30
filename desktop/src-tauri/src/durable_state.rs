@@ -1,4 +1,5 @@
 //! Private, bounded state. No credentials, arbitrary paths or remote content.
+use crate::tools::{Registry, ToolKind};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,6 +17,7 @@ type Result<T> = std::result::Result<T, String>;
 const JOURNAL_LIMIT: usize = 1024 * 1024;
 const POSITION_LIMIT: usize = 256 * 1024;
 const PREFERENCES_LIMIT: usize = 64 * 1024;
+const REMOVED_AI_TOOLS: &[&str] = &["opencode", "gemini", "qwen"];
 const TABS: &[&str] = &["summary", "mindmap", "transcript", "keywords", "highlights", "shownotes"];
 const LANES: &[&str] = &[
     "extract", "audio", "upload", "asr", "analysis", "polish", "publication", "translation", "render",
@@ -134,6 +136,10 @@ fn activity(value: &Value) -> bool {
 }
 
 pub fn validate_journal(value: &Value) -> Result<()> {
+    validate_journal_in(&crate::tools::REGISTRY, value)
+}
+
+pub(crate) fn validate_journal_in(registry: &Registry, value: &Value) -> Result<()> {
     let invalid = || "任务记录格式无效，已保留原文件".to_owned();
     if !fields(value, &["version", "tasks"], &["version", "tasks"]) || value["version"] != 1 {
         return Err(invalid());
@@ -196,7 +202,7 @@ pub fn validate_journal(value: &Value) -> Result<()> {
                     &settings["reasoningEffort"],
                     &["", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
                 ))
-            || !choice(&settings["provider"], &["codex", "claude", "api"])
+            || settings["provider"].as_str().is_none_or(|id| !registry.is_tool_id(id))
             || settings["executable"]
                 .as_str()
                 .is_none_or(|s| !super::environment::valid_custom_path(s))
@@ -348,6 +354,10 @@ pub fn validate_position(value: &Value) -> Result<()> {
 }
 
 pub fn validate_preferences(value: &Value) -> Result<()> {
+    validate_preferences_in(&crate::tools::REGISTRY, value)
+}
+
+pub(crate) fn validate_preferences_in(registry: &Registry, value: &Value) -> Result<()> {
     let invalid = || "应用偏好设置格式无效".to_owned();
     let Some(obj) = value.as_object() else {
         return Err(invalid());
@@ -371,30 +381,44 @@ pub fn validate_preferences(value: &Value) -> Result<()> {
                 prefs,
                 &["provider", "paths", "cli", "api", "asr", "youtubeCookies"],
                 &["provider", "paths", "api", "asr"],
-            ) || !choice(&prefs["provider"], &["codex", "claude", "api"])
+            ) || prefs["provider"].as_str().is_none_or(|id| !registry.is_tool_id(id))
             {
                 return Err(invalid());
             }
             let paths = &prefs["paths"];
-            if !fields(paths, &["codex", "claude"], &["codex", "claude"])
-                || !text(&paths["codex"], 4096)
-                || !text(&paths["claude"], 4096)
-            {
+            let Some(paths_obj) = paths.as_object() else {
                 return Err(invalid());
-            }
-            if let Some(cli) = prefs.get("cli") {
-                if !fields(cli, &["codex", "claude"], &["codex", "claude"]) {
+            };
+            for (key, value) in paths_obj {
+                if !registry.get(key).is_some_and(|tool| tool.kind == ToolKind::Cli)
+                    || !text(value, 4096)
+                {
                     return Err(invalid());
                 }
-                for key in ["codex", "claude"] {
-                    let entry = &cli[key];
-                    if !fields(entry, &["model", "reasoningEffort"], &["model", "reasoningEffort"])
+            }
+            for required in ["codex", "claude"] {
+                if !paths_obj.contains_key(required) {
+                    return Err(invalid());
+                }
+            }
+            if let Some(cli) = prefs.get("cli") {
+                let Some(cli_obj) = cli.as_object() else {
+                    return Err(invalid());
+                };
+                for (key, entry) in cli_obj {
+                    if !registry.get(key).is_some_and(|tool| tool.kind == ToolKind::Cli)
+                        || !fields(entry, &["model", "reasoningEffort"], &["model", "reasoningEffort"])
                         || !text(&entry["model"], 256)
                         || !choice(
                             &entry["reasoningEffort"],
                             &["", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
                         )
                     {
+                        return Err(invalid());
+                    }
+                }
+                for required in ["codex", "claude"] {
+                    if !cli_obj.contains_key(required) {
                         return Err(invalid());
                     }
                 }
@@ -616,11 +640,46 @@ fn write_with_options(path: &Path, value: &Value, allow_external_fs: bool) -> Re
     Ok(())
 }
 
+fn migrate_removed_task_tools(journal: &mut Value) {
+    if let Some(tasks) = journal.get_mut("tasks").and_then(Value::as_array_mut) {
+        for task in tasks {
+            let Some(settings) = task.get_mut("settings").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            if settings.get("provider").is_some_and(|id| choice(id, REMOVED_AI_TOOLS)) {
+                settings.insert("provider".into(), json!("codex"));
+                for key in ["executable", "baseUrl", "model", "reasoningEffort"] {
+                    if let Some(value) = settings.get_mut(key) {
+                        *value = json!("");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn migrate_removed_preference_tools(value: &mut Value) {
+    let Some(prefs) = value.get_mut("preferences").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if prefs.get("provider").is_some_and(|id| choice(id, REMOVED_AI_TOOLS)) {
+        prefs.insert("provider".into(), json!("codex"));
+    }
+    for key in ["paths", "cli"] {
+        if let Some(entries) = prefs.get_mut(key).and_then(Value::as_object_mut) {
+            for id in REMOVED_AI_TOOLS {
+                entries.remove(*id);
+            }
+        }
+    }
+}
+
 pub fn load_journal(data: &Path) -> Result<Value> {
     let folder = data.join("state");
     let _lock = lock(&folder)?;
-    let value = read(&folder.join("tasks.json"), JOURNAL_LIMIT)?
+    let mut value = read(&folder.join("tasks.json"), JOURNAL_LIMIT)?
         .unwrap_or_else(|| json!({"version":1,"tasks":[]}));
+    migrate_removed_task_tools(&mut value);
     validate_journal(&value)?;
     Ok(value)
 }
@@ -635,9 +694,10 @@ pub fn save_journal(data: &Path, value: &Value) -> Result<()> {
 pub fn load_preferences(data: &Path) -> Result<Value> {
     let folder = data.join("state");
     let _lock = lock(&folder)?;
-    let Some(value) = read(&folder.join("preferences.json"), PREFERENCES_LIMIT)? else {
+    let Some(mut value) = read(&folder.join("preferences.json"), PREFERENCES_LIMIT)? else {
         return Ok(Value::Null);
     };
+    migrate_removed_preference_tools(&mut value);
     validate_preferences(&value)?;
     Ok(value)
 }
@@ -1227,5 +1287,148 @@ mod tests {
             load_synced_position(&default_lib, &data, &cache, true, key).unwrap(),
             Value::Null
         );
+    }
+    const EXTRA_TOOLS: &str = r#"{"version":1,"tools":[
+        {"id":"codex","kind":"cli","name":"Codex","executables":["codex"]},
+        {"id":"claude","kind":"cli","name":"Claude Code","executables":["claude"]},
+        {"id":"api","kind":"api","name":"API"},
+        {"id":"tool-x","kind":"cli","name":"Tool X","executables":["toolx"]}]}"#;
+
+    fn preferences(provider: &str) -> Value {
+        json!({
+            "version": 1,
+            "preferences": {
+                "provider": provider,
+                "paths": {"codex": "", "claude": ""},
+                "api": {"baseUrl": "https://api.example.com/v1", "model": "m"},
+                "asr": {"enabled": false, "reuseToken": false, "baseUrl": "https://dashscope.aliyuncs.com/api/v1",
+                        "model": "paraformer-v2", "maxMinutes": 120, "chunkMinutes": 5, "ffmpegPath": ""}
+            }
+        })
+    }
+
+    #[test]
+    fn preferences_accept_extra_cli_tool_keys_and_reject_everything_else() {
+        let registry = crate::tools::Registry::parse(EXTRA_TOOLS).unwrap();
+        let mut value = preferences("tool-x");
+        assert!(validate_preferences_in(&registry, &value).is_ok());
+        value["preferences"]["paths"]["tool-x"] = json!("/usr/local/bin/toolx");
+        value["preferences"]["cli"] = json!({
+            "codex": {"model": "", "reasoningEffort": ""}, "claude": {"model": "", "reasoningEffort": ""},
+            "tool-x": {"model": "", "reasoningEffort": "high"}});
+        assert!(validate_preferences_in(&registry, &value).is_ok());
+
+        let mut bad = value.clone();
+        bad["preferences"]["paths"]["nope"] = json!("");
+        assert!(validate_preferences_in(&registry, &bad).is_err());
+        let mut bad = value.clone();
+        bad["preferences"]["paths"]["api"] = json!("");
+        assert!(validate_preferences_in(&registry, &bad).is_err());
+        let mut bad = value.clone();
+        bad["preferences"]["paths"]["tool-x"] = json!(5);
+        assert!(validate_preferences_in(&registry, &bad).is_err());
+        let mut bad = value.clone();
+        bad["preferences"]["cli"]["tool-x"]["reasoningEffort"] = json!("extreme");
+        assert!(validate_preferences_in(&registry, &bad).is_err());
+        let mut bad = value.clone();
+        bad["preferences"]["cli"].as_object_mut().unwrap().remove("claude");
+        assert!(validate_preferences_in(&registry, &bad).is_err());
+        assert!(validate_preferences_in(&registry, &preferences("nope")).is_err());
+        assert!(validate_preferences_in(&registry, &preferences("Codex")).is_err());
+        // 没碰过新工具的文件和现在完全一样
+        assert!(validate_preferences_in(&registry, &preferences("codex")).is_ok());
+    }
+
+    #[test]
+    fn task_journal_settings_accept_any_registry_tool_id() {
+        let registry = crate::tools::Registry::parse(EXTRA_TOOLS).unwrap();
+        let mut journal: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/task-journal.json")).unwrap();
+        journal["tasks"].as_array_mut().unwrap().truncate(1);
+        let settings = &mut journal["tasks"][0]["settings"];
+        settings["provider"] = json!("tool-x");
+        assert!(validate_journal_in(&registry, &journal).is_ok());
+        journal["tasks"][0]["settings"]["provider"] = json!("nope");
+        assert!(validate_journal_in(&registry, &journal).is_err());
+    }
+
+    #[test]
+    fn reads_preferences_with_removed_tools_without_rewriting_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let state = root.join("state");
+        let guard = lock(&state).unwrap();
+        let path = state.join("preferences.json");
+        let mut old = preferences("opencode");
+        old["preferences"]["paths"]["copilot"] = json!("/fixture/copilot");
+        old["preferences"]["cli"] = json!({
+            "codex": {"model": "saved-codex-model", "reasoningEffort": ""},
+            "claude": {"model": "", "reasoningEffort": ""}
+        });
+        for id in REMOVED_AI_TOOLS {
+            old["preferences"]["paths"][*id] = json!("/fixture/retired");
+            old["preferences"]["cli"][*id] = json!({"model": "retired/model", "reasoningEffort": ""});
+        }
+        write(&path, &old).unwrap();
+        let before = fs::read(&path).unwrap();
+        drop(guard);
+
+        let loaded = load_preferences(root).unwrap();
+        let mut expected = old.clone();
+        expected["preferences"]["provider"] = json!("codex");
+        for key in ["paths", "cli"] {
+            for id in REMOVED_AI_TOOLS {
+                expected["preferences"][key].as_object_mut().unwrap().remove(*id);
+            }
+        }
+        assert_eq!(loaded, expected);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(save_preferences(root, &old).is_err());
+
+        old["preferences"]["paths"]["unknown"] = json!("");
+        write(&path, &old).unwrap();
+        assert!(load_preferences(root).is_err());
+    }
+
+    #[test]
+    fn restores_old_tasks_without_reusing_removed_tools_or_losing_progress() {
+        let mut old: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/task-journal.json")).unwrap();
+        let tasks = old["tasks"].as_array_mut().unwrap();
+        let seed = tasks[0].clone();
+        tasks.clear();
+        for id in REMOVED_AI_TOOLS {
+            let mut task = seed.clone();
+            task["id"] = json!(id);
+            task["settings"]["provider"] = json!(id);
+            task["settings"]["model"] = json!("retired/model");
+            task["settings"]["executable"] = json!("/fixture/retired");
+            tasks.push(task);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let state = root.join("state");
+        let guard = lock(&state).unwrap();
+        let path = state.join("tasks.json");
+        write(&path, &old).unwrap();
+        let before = fs::read(&path).unwrap();
+        drop(guard);
+
+        let loaded = load_journal(root).unwrap();
+        let mut expected = old.clone();
+        for task in expected["tasks"].as_array_mut().unwrap() {
+            task["settings"]["provider"] = json!("codex");
+            task["settings"]["model"] = json!("");
+            task["settings"]["executable"] = json!("");
+            task["settings"]["baseUrl"] = json!("");
+            if let Some(effort) = task["settings"].get_mut("reasoningEffort") {
+                *effort = json!("");
+            }
+        }
+        assert_eq!(loaded, expected);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(save_journal(root, &old).is_err());
+        save_journal(root, &loaded).unwrap();
+        assert_eq!(load_journal(root).unwrap(), loaded);
     }
 }

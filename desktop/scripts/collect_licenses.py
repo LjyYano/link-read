@@ -133,7 +133,10 @@ class Collector:
 
     def project(self) -> dict:
         project = tomllib.loads((self.root / "pyproject.toml").read_text())["project"]
-        required = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "LICENSES/Apache-2.0.txt", "desktop/LICENSE"]
+        required = [
+            "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "LICENSES/Apache-2.0.txt", "desktop/LICENSE",
+            "desktop/licenses/octicons.LICENSE.txt",
+        ]
         for name in required:
             if not (self.root / name).is_file():
                 raise RuntimeError(f"Missing project license/notice: {name}")

@@ -122,6 +122,7 @@ def main() -> None:
         python, "-m", "PyInstaller", "--noconfirm", "--onedir", "--bootloader-ignore-signals",
         "--target-arch", architecture, "--name", "linkread-sidecar", "--paths", root / "src",
         "--collect-data", "linkread_desktop.renderers",
+        "--collect-data", "linkread_desktop.ai",
         "--distpath", dist_root, "--workpath", build / "work",
         "--specpath", build, desktop / "scripts/sidecar.py",
         *(["--codesign-identity", identity] if identity else []),
