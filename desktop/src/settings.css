@@ -412,6 +412,9 @@
   border-bottom: 1px solid var(--line);
 }
 .cli-model-search-icon { color: var(--muted); flex-shrink: 0; }
+.cli-model-refresh { display: grid; place-items: center; width: 28px; height: 28px; flex: 0 0 28px;
+  padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--muted); }
+.cli-model-refresh:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
 .settings-field .cli-model-search input:not([type="checkbox"]):not([type="radio"]),
 .cli-model-search input {
   width: 100%;

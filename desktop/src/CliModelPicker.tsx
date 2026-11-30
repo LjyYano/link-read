@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
-import { Check, ChevronDown, Search } from "lucide-react"
+import { Check, ChevronDown, RefreshCw, Search } from "lucide-react"
 import {
   effortDescription, effortShortLabel, effortsForSelection, filterCliModels, isValidCliModel,
   reconcileEffortForModel,
@@ -23,6 +23,7 @@ export function CliModelPicker({
   disabled = false,
   catalogStatus,
   onOpen,
+  onRefresh,
   onChange,
 }: {
   id: string
@@ -32,6 +33,7 @@ export function CliModelPicker({
   disabled?: boolean
   catalogStatus?: "loading" | "unavailable"
   onOpen?: () => void
+  onRefresh?: () => void
   onChange: (next: CliModelSettings) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -176,6 +178,11 @@ export function CliModelPicker({
     : tr("CLI 默认")
   const triggerMeta = !value.model ? defaultModelHint : undefined
   const effortOptions: CliReasoningEffort[] = ["", ...efforts]
+  const hasCachedModels = catalog.source === "cli"
+  const catalogNotice = catalogStatus === "loading"
+    ? tr(hasCachedModels ? "正在刷新模型列表…" : "正在读取 CLI 模型列表…")
+    : tr(hasCachedModels ? "刷新失败，显示上次获取的模型列表。"
+      : "暂时无法读取模型列表。仍可使用 CLI 默认或输入模型 ID。")
 
   return (
     <div ref={containerRef} className="cli-model-picker">
@@ -224,12 +231,22 @@ export function CliModelPicker({
               onChange={event => setQuery(event.target.value)}
               onKeyDown={onSearchKeyDown}
             />
+            {onRefresh && <button
+              type="button"
+              className="cli-model-refresh"
+              aria-label={tr("刷新模型列表")}
+              title={tr("刷新模型列表")}
+              disabled={catalogStatus === "loading"}
+              onClick={() => {
+                searchRef.current?.focus({ preventScroll: true })
+                onRefresh()
+              }}
+            >
+              <RefreshCw size={15} className={catalogStatus === "loading" ? "spin" : undefined} aria-hidden="true" />
+            </button>}
           </div>
 
-          {catalogStatus && <p className="cli-model-catalog-status" role="status">
-            {catalogStatus === "loading" ? tr("正在读取 CLI 模型列表…")
-              : tr("暂时无法读取模型列表。仍可使用 CLI 默认或输入模型 ID。")}
-          </p>}
+          {catalogStatus && <p className="cli-model-catalog-status" role="status">{catalogNotice}</p>}
           <div ref={listRef} id={listboxId} className="cli-model-list" role="listbox" aria-label={tr("选择模型")}>
             {items.length > 0 ? items.map((item, index) => {
               const selected = item.id === value.model

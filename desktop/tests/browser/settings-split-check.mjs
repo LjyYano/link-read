@@ -442,11 +442,18 @@ async function toolListChecks() {
     return widths.join(' · ')
   })
 
-  await check('打开模型菜单时查询当前 CLI，失败时仍可手动选模型', async () => {
-    const app = await openApp()
+  await check('提前读取模型列表并复用缓存，刷新失败时显示上次结果', async () => {
+    const app = await openApp({ init: {
+      foundTools: ['codex', 'claude', 'copilot', 'antigravity'],
+      modelCatalogDelayMs: 400,
+    } })
     try {
       await openSettings(app.page)
+      assert.equal(await app.page.evaluate(() => window.__settingsFixture.calls
+        .some(call => call.command === 'list_cli_models' && call.args.provider === 'copilot')), false)
       await app.page.click('#settings-tab-ai')
+      await app.page.waitForFunction(() => ['copilot', 'antigravity'].every(provider => window.__settingsFixture.calls
+        .some(call => call.command === 'list_cli_models' && call.args.provider === provider)))
       await app.page.click('#ai-tool-copilot')
       await app.page.click('#copilot-model')
       const defaultPathModel = app.page.getByRole('option', { name: 'copilot-default-path' })
@@ -464,7 +471,24 @@ async function toolListChecks() {
       const executables = await app.page.evaluate(() => window.__settingsFixture.calls
         .filter(call => call.command === 'list_cli_models' && call.args.provider === 'copilot')
         .map(call => call.args.executable))
-      assert.deepEqual(executables, ['', '/fixture/copilot', '/fixture/copilot'])
+      assert.deepEqual(executables, ['', '/fixture/copilot'])
+      await app.page.evaluate(() => {
+        const realNow = performance.now.bind(performance)
+        Object.defineProperty(performance, 'now', { value: () => realNow() + 301_000, configurable: true })
+      })
+      await app.page.click('#copilot-model')
+      await app.page.click('#copilot-model')
+      await customPathModel.waitFor()
+      await app.page.locator('.cli-model-catalog-status').filter({ hasText: '正在刷新模型列表' }).waitFor()
+      await app.page.locator('.cli-model-catalog-status').waitFor({ state: 'hidden' })
+      await app.page.evaluate(() => { window.__settingsFixture.failCopilotModelList = true })
+      await app.page.getByRole('button', { name: '刷新模型列表' }).click()
+      await customPathModel.waitFor()
+      await app.page.locator('.cli-model-catalog-status').filter({ hasText: '显示上次获取的模型列表' }).waitFor()
+      const refreshedPaths = await app.page.evaluate(() => window.__settingsFixture.calls
+        .filter(call => call.command === 'list_cli_models' && call.args.provider === 'copilot')
+        .map(call => call.args.executable))
+      assert.deepEqual(refreshedPaths, ['', '/fixture/copilot', '/fixture/copilot', '/fixture/copilot'])
       await app.page.click('#ai-tool-antigravity')
       await app.page.click('#antigravity-model')
       await app.page.locator('.cli-model-catalog-status').filter({ hasText: '暂时无法读取模型列表' }).waitFor()

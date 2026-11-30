@@ -6,6 +6,8 @@ type FixtureState = {
   theme: "system" | "light" | "dark"
   language: "zh-CN" | "en"
   asrEnabled: boolean
+  modelCatalogDelayMs?: number
+  failCopilotModelList?: boolean
   calls: Array<{ command: string; args: unknown }>
   unknown: string[]
 }
@@ -55,6 +57,8 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
     case "list_cli_models":
       result = null
       if (args.provider === "copilot") {
+        if (s.modelCatalogDelayMs) await new Promise(resolve => setTimeout(resolve, s.modelCatalogDelayMs))
+        if (s.failCopilotModelList) break
         const model = args.executable === "/fixture/copilot" ? "copilot-custom" : "copilot-default-path"
         result = { source: "cli", models: [{ id: model, label: model, efforts: [] }], supportedEfforts: [] }
       }
