@@ -89,8 +89,11 @@ async fn check_tool(
 }
 
 #[tauri::command]
-async fn list_cli_models(provider: Provider) -> AppResult<cli_models::CliModelCatalog> {
-    tokio::task::spawn_blocking(move || cli_models::list_models(&provider))
+async fn list_cli_models(provider: Provider, executable: Option<String>) -> AppResult<cli_models::CliModelCatalog> {
+    if matches!(provider.id(), "copilot" | "antigravity") {
+        return Ok(cli_models::list_live_models(&provider, executable.as_deref().unwrap_or("")).await);
+    }
+    tokio::task::spawn_blocking(move || cli_models::list_local_models(&provider))
         .await
         .map_err(|error| details("无法读取可用模型列表", error))
 }

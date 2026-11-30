@@ -21,6 +21,8 @@ export function CliModelPicker({
   catalog,
   value,
   disabled = false,
+  catalogStatus,
+  onOpen,
   onChange,
 }: {
   id: string
@@ -28,6 +30,8 @@ export function CliModelPicker({
   catalog: CliModelCatalog
   value: CliModelSettings
   disabled?: boolean
+  catalogStatus?: "loading" | "unavailable"
+  onOpen?: () => void
   onChange: (next: CliModelSettings) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -186,8 +190,9 @@ export function CliModelPicker({
         aria-controls={open ? listboxId : undefined}
         onClick={() => {
           if (disabled) return
-          setOpen(current => !current)
+          setOpen(!open)
           if (open) setQuery("")
+          else onOpen?.()
         }}
       >
         <span className="cli-model-trigger-main">
@@ -221,6 +226,10 @@ export function CliModelPicker({
             />
           </div>
 
+          {catalogStatus && <p className="cli-model-catalog-status" role="status">
+            {catalogStatus === "loading" ? tr("正在读取 CLI 模型列表…")
+              : tr("暂时无法读取模型列表。仍可使用 CLI 默认或输入模型 ID。")}
+          </p>}
           <div ref={listRef} id={listboxId} className="cli-model-list" role="listbox" aria-label={tr("选择模型")}>
             {items.length > 0 ? items.map((item, index) => {
               const selected = item.id === value.model

@@ -755,6 +755,8 @@ export const english: Readonly<Record<string, string>> = {
   "超时": "Timed out",
   "异常": "Error",
   "CLI 默认": "CLI default",
+  "正在读取 CLI 模型列表…": "Loading models from the CLI…",
+  "暂时无法读取模型列表。仍可使用 CLI 默认或输入模型 ID。": "The model list is unavailable. Use the CLI default or enter a model ID.",
   "默认": "Auto",
   "思考深度": "Effort",
   "搜索模型…": "Search models...",

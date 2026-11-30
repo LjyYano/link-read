@@ -58,6 +58,13 @@ const cliToolIcons: Record<CliProvider, string> = {
   antigravity: antigravityIcon,
 }
 
+type LiveCliCatalog = {
+  provider: "copilot" | "antigravity"
+  executable: string
+  state: "loading" | "unavailable" | "ready"
+  catalog?: CliModelCatalog
+}
+
 export function Settings({ preferences, onSave, onBack, onTokenChanged, settingsGate, settingsRecovery,
   leaveGuard, target, language, onLanguageChange, languageError, theme, onThemeChange, resolvedAppTheme,
   reading, onReadingChange, updatePreferences, onUpdatePreferencesChange, updates, updateInstallBlocker,
@@ -105,6 +112,8 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     codex: builtinCliCatalog("codex"),
     claude: builtinCliCatalog("claude"),
   }))
+  const [liveCliCatalog, setLiveCliCatalog] = useState<LiveCliCatalog>()
+  const liveCliCatalogRequest = useRef(0)
   const [error, setError] = useState("")
   const [savedNotice, setSavedNotice] = useState(false)
   const [instantSaveState, setInstantSaveState] = useState<InstantSaveState>("idle")
@@ -131,6 +140,10 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   // was made for the path still in the draft: an answer for an older path is never shown as current.
   const toolPath = provider === "api" ? "" : paths[provider] ?? ""
   const toolNote = provider === "api" ? undefined : toolNotes[provider]
+  const liveCatalogTool = provider === "copilot" || provider === "antigravity" ? provider : undefined
+  const liveExecutable = liveCatalogTool ? (paths[liveCatalogTool] ?? "").trim() : ""
+  const visibleLiveCatalog = liveCliCatalog?.provider === liveCatalogTool
+    && liveCliCatalog?.executable === liveExecutable ? liveCliCatalog : undefined
   const currentCheck = provider === "api" ? undefined : toolChecks[provider]
   const toolInfo = provider === "api" ? undefined : visibleToolCheck(toolChecks, provider, toolPath)
   const toolError = currentCheck?.key === toolPath && currentCheck.failed
@@ -309,7 +322,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   }, [toolPathsKey])
 
   useEffect(() => {
-    if (provider === "api") return
+    if (provider !== "codex" && provider !== "claude") return
     let active = true
     listCliModels(provider).then(
       catalog => {
@@ -320,6 +333,30 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     )
     return () => { active = false }
   }, [provider])
+
+  useEffect(() => {
+    liveCliCatalogRequest.current += 1
+    setLiveCliCatalog(undefined)
+  }, [liveCatalogTool, liveExecutable])
+
+  function refreshLiveCliCatalog() {
+    if (!liveCatalogTool || visibleLiveCatalog?.state === "loading") return
+    const revision = ++liveCliCatalogRequest.current
+    const target = { provider: liveCatalogTool, executable: liveExecutable }
+    setLiveCliCatalog({ ...target, state: "loading", catalog: visibleLiveCatalog?.catalog })
+    function apply(catalog?: CliModelCatalog) {
+      const current = currentDraft.current.preferences
+      if (!mounted.current || liveCliCatalogRequest.current !== revision || current.provider !== target.provider
+          || (current.paths[target.provider] ?? "").trim() !== target.executable) return
+      const available = catalog?.source === "cli" && catalog.models.length > 0
+      setLiveCliCatalog({
+        ...target,
+        state: available ? "ready" : "unavailable",
+        catalog: available ? catalog : undefined,
+      })
+    }
+    listCliModels(target.provider, target.executable).then(apply, () => apply())
+  }
 
   async function readKeys(preserveDraft: boolean) {
     const revision = ++keyLoadRevision.current
@@ -722,7 +759,9 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
                 <CliModelPicker
                   id={`${provider}-model`}
                   provider={provider}
-                  catalog={cliCatalogs[provider] ?? builtinCliCatalog(provider)}
+                  catalog={visibleLiveCatalog?.catalog ?? cliCatalogs[provider] ?? builtinCliCatalog(provider)}
+                  catalogStatus={visibleLiveCatalog?.state === "ready" ? undefined : visibleLiveCatalog?.state}
+                  onOpen={liveCatalogTool ? refreshLiveCliCatalog : undefined}
                   value={cliSettings[provider] ?? defaultCliModelSettings}
                   disabled={disabled}
                   onChange={next => update(current => {

@@ -465,6 +465,7 @@
 .cli-model-option-meta { color: var(--muted); font-size: 12px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cli-model-check { color: var(--accent-dark); flex-shrink: 0; }
 .cli-model-empty { padding: 18px 12px; color: var(--muted); font-size: 12px; text-align: center; }
+.cli-model-catalog-status { margin: 0; padding: 8px 12px 0; color: var(--muted); font-size: 12px; }
 
 .cli-model-effort {
   display: flex;

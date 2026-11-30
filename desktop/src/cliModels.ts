@@ -30,7 +30,7 @@ export type CliModelCatalog = {
   defaultModel?: string | null
   defaultEffort?: NonEmptyReasoningEffort | null
   supportedEfforts: NonEmptyReasoningEffort[]
-  source: "cache" | "builtin"
+  source: "cache" | "builtin" | "cli"
 }
 
 export const allReasoningEfforts: readonly NonEmptyReasoningEffort[] = EFFORT_VOCABULARY

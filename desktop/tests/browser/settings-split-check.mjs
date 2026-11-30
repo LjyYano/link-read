@@ -442,6 +442,39 @@ async function toolListChecks() {
     return widths.join(' · ')
   })
 
+  await check('打开模型菜单时查询当前 CLI，失败时仍可手动选模型', async () => {
+    const app = await openApp()
+    try {
+      await openSettings(app.page)
+      await app.page.click('#settings-tab-ai')
+      await app.page.click('#ai-tool-copilot')
+      await app.page.click('#copilot-model')
+      const defaultPathModel = app.page.getByRole('option', { name: 'copilot-default-path' })
+      await defaultPathModel.waitFor()
+      await app.page.click('#copilot-model')
+      await app.page.fill('#copilot-path', '/fixture/copilot')
+      await app.page.click('#copilot-model')
+      const customPathModel = app.page.getByRole('option', { name: 'copilot-custom' })
+      await customPathModel.waitFor()
+      assert.equal(await defaultPathModel.count(), 0)
+      await customPathModel.click()
+      assert.match(await app.page.textContent('#copilot-model'), /copilot-custom/)
+      await app.page.click('#copilot-model')
+      await customPathModel.waitFor()
+      const executables = await app.page.evaluate(() => window.__settingsFixture.calls
+        .filter(call => call.command === 'list_cli_models' && call.args.provider === 'copilot')
+        .map(call => call.args.executable))
+      assert.deepEqual(executables, ['', '/fixture/copilot', '/fixture/copilot'])
+      await app.page.click('#ai-tool-antigravity')
+      await app.page.click('#antigravity-model')
+      await app.page.locator('.cli-model-catalog-status').filter({ hasText: '暂时无法读取模型列表' }).waitFor()
+      await app.page.getByRole('option', { name: 'CLI 默认' }).waitFor()
+      await app.page.getByRole('textbox', { name: '搜索模型' }).fill('manual-model')
+      await app.page.getByRole('option', { name: /manual-model/ }).click()
+      assert.match(await app.page.textContent('#antigravity-model'), /manual-model/)
+    } finally { await closeApp(app) }
+  })
+
   await check('换一个工具保存后生效', async () => {
     const app = await openApp()
     try {

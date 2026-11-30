@@ -43,7 +43,7 @@ const storage = {
 }
 const answeredWithNull = [
   "set_ui_language", "sync_menu_context", "save_preferences", "save_api_token", "delete_api_token", "save_asr_token",
-  "delete_asr_token", "save_task_journal", "load_task_journal", "open_library_folder", "open_external", "list_cli_models",
+  "delete_asr_token", "save_task_journal", "load_task_journal", "open_library_folder", "open_external",
   "locate_ffmpeg", "pick_executable", "pick_library_folder", "pick_cookies_file",
 ]
 
@@ -52,6 +52,13 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
   s.calls.push({ command, args })
   let result: any
   switch (command) {
+    case "list_cli_models":
+      result = null
+      if (args.provider === "copilot") {
+        const model = args.executable === "/fixture/copilot" ? "copilot-custom" : "copilot-default-path"
+        result = { source: "cli", models: [{ id: model, label: model, efforts: [] }], supportedEfforts: [] }
+      }
+      break
     case "load_preferences":
       result = {
         version: 1,

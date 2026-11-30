@@ -176,8 +176,8 @@ export const cancelGeneration = (requestId: string) => invoke("cancel_generation
 export const listArticles = () => invoke<Library>("list_articles")
 export const checkTool = (provider: Provider, executable: string) =>
   invoke<ToolStatus>("check_tool", { provider, executable })
-export const listCliModels = (provider: CliProvider) =>
-  invoke<CliModelCatalog>("list_cli_models", { provider })
+export const listCliModels = (provider: CliProvider, executable = "") =>
+  invoke<CliModelCatalog>("list_cli_models", { provider, executable })
 export const exportArticle = (id: string, format: ExportFormat, options?: MarkdownExportOptions) =>
   invoke<boolean>("export_article", { id, format, uiLanguage: locale(), ...(options ? { options } : {}) })
 export const exportSubtitles = (id: string, format: SubtitleExportFormat, preview = false) =>

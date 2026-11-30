@@ -1,19 +1,28 @@
-//! Offline discovery of locally supported Codex and Claude Code models & effort levels.
+//! CLI model discovery from local caches or the CLI's model listing interface.
 use std::{
     collections::HashSet,
     env,
     fs,
     io::Read,
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{ChildStdout, Command},
+};
 
 use crate::types::Provider;
 
 const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+const MAX_LIVE_CATALOG_BYTES: usize = 1024 * 1024;
+const LIVE_CATALOG_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub const CODEX_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
@@ -549,7 +558,164 @@ pub fn discover_claude_models_in(home: Option<&Path>, config_dir: Option<&Path>)
     }
 }
 
-pub fn list_models(provider: &Provider) -> CliModelCatalog {
+fn catalog_option(id: &str, label: &str) -> Option<CliModelOption> {
+    let id = id.trim();
+    if !valid_cli_model(id)
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/+-".contains(&b))
+    {
+        return None;
+    }
+    Some(CliModelOption {
+        id: id.to_owned(),
+        label: clean_label(label, 120).unwrap_or_else(|| id.to_owned()),
+        efforts: Vec::new(),
+        default_effort: None,
+        description: None,
+    })
+}
+
+fn antigravity_options(output: &str) -> Vec<CliModelOption> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let (id, label) = line.split_once('\t').or_else(|| line.split_once("  "))?;
+            catalog_option(id, label)
+        })
+        .collect()
+}
+
+fn copilot_options(result: &Value, efforts: &[String]) -> Option<Vec<CliModelOption>> {
+    let models = result.get("models")?.as_array()?;
+    Some(models.iter().filter_map(|model| {
+        let id = model.get("id")?.as_str()?;
+        let name = model.get("name").and_then(Value::as_str).unwrap_or(id);
+        let mut option = catalog_option(id, name)?;
+        if let Some(values) = model.get("supportedReasoningEfforts").and_then(Value::as_array) {
+            option.efforts = values.iter().filter_map(Value::as_str)
+                .filter(|value| efforts.iter().any(|effort| effort == value))
+                .map(str::to_owned)
+                .collect();
+        }
+        option.default_effort = model.get("defaultReasoningEffort").and_then(Value::as_str)
+            .filter(|value| option.efforts.iter().any(|effort| effort == value))
+            .map(str::to_owned);
+        Some(option)
+    }).collect())
+}
+
+async fn copilot_catalog_reply(stdout: ChildStdout) -> Option<Value> {
+    let mut stdout = BufReader::new(stdout);
+    for _ in 0..8 {
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            if header.len() == 1024 {
+                return None;
+            }
+            header.push(stdout.read_u8().await.ok()?);
+        }
+        let header = std::str::from_utf8(&header).ok()?;
+        let size: usize = header.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length").then_some(value.trim())
+        })?.parse().ok()?;
+        if size > MAX_LIVE_CATALOG_BYTES {
+            return None;
+        }
+        let mut body = vec![0; size];
+        stdout.read_exact(&mut body).await.ok()?;
+        let reply: Value = serde_json::from_slice(&body).ok()?;
+        if reply.get("id").and_then(Value::as_u64) == Some(1) {
+            return reply.get("result").cloned();
+        }
+    }
+    None
+}
+
+async fn query_live_models(provider: &Provider, executable: &Path) -> Option<Vec<CliModelOption>> {
+    let working_dir = tempfile::tempdir().ok()?;
+    let is_copilot = provider.id() == "copilot";
+    let mut command = Command::new(executable);
+    command.current_dir(working_dir.path()).env_clear()
+        .stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    for key in [
+        "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+        "XDG_STATE_HOME", "XDG_CACHE_HOME", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+        "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+        "https_proxy", "http_proxy", "all_proxy", "no_proxy",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command.env("PATH", env::join_paths(crate::command_paths()).ok()?);
+    if is_copilot {
+        command.args(["--headless", "--stdio", "--no-auto-update"])
+            .env("COPILOT_DISABLE_LOGIN_SHELL_ENV", "1")
+            .stdin(Stdio::piped());
+        for key in [
+            "COPILOT_HOME", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
+            "GH_HOST", "GITHUB_HOST", "GH_CONFIG_DIR", "COPILOT_PROVIDERS_CONFIG",
+        ] {
+            if let Some(value) = env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+    } else {
+        command.arg("models").stdin(Stdio::null());
+    }
+    command.as_std_mut().process_group(0);
+    let mut child = command.spawn().ok()?;
+    let mut group = crate::QueryProcessGroup(child.id().map(|id| id as i32));
+    let stdout = child.stdout.take()?;
+    if is_copilot {
+        let mut stdin = child.stdin.take()?;
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"models.list","params":{}}"#;
+        let header = format!("Content-Length: {}\r\n\r\n", request.len());
+        stdin.write_all(header.as_bytes()).await.ok()?;
+        stdin.write_all(request).await.ok()?;
+        stdin.flush().await.ok()?;
+        let result = copilot_catalog_reply(stdout).await?;
+        copilot_options(&result, &provider.spec().efforts)
+    } else {
+        let mut bytes = Vec::new();
+        stdout.take((MAX_LIVE_CATALOG_BYTES + 1) as u64).read_to_end(&mut bytes).await.ok()?;
+        if bytes.len() > MAX_LIVE_CATALOG_BYTES || !child.wait().await.ok()?.success() {
+            return None;
+        }
+        group.disarm();
+        Some(antigravity_options(std::str::from_utf8(&bytes).ok()?))
+    }
+}
+
+fn cli_catalog(provider: &Provider, mut models: Vec<CliModelOption>) -> CliModelCatalog {
+    let mut ids = HashSet::new();
+    models.retain(|model| ids.insert(model.id.clone()));
+    CliModelCatalog {
+        source: if models.is_empty() { "builtin" } else { "cli" },
+        models,
+        default_model: None,
+        default_effort: None,
+        supported_efforts: provider.spec().efforts.clone(),
+    }
+}
+
+pub async fn list_live_models(provider: &Provider, executable: &str) -> CliModelCatalog {
+    let executable = executable.trim();
+    if crate::environment::valid_custom_path(executable) {
+        if let Some(path) = crate::tool_path(provider, executable) {
+            let models = tokio::time::timeout(LIVE_CATALOG_TIMEOUT, query_live_models(provider, &path))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            return cli_catalog(provider, models);
+        }
+    }
+    cli_catalog(provider, Vec::new())
+}
+
+pub fn list_local_models(provider: &Provider) -> CliModelCatalog {
     match provider.id() {
         "codex" => {
             let dir = codex_home_dir();
@@ -560,19 +726,67 @@ pub fn list_models(provider: &Provider) -> CliModelCatalog {
             let config = claude_config_dir();
             discover_claude_models_in(home.as_deref(), config.as_deref())
         }
-        _ => CliModelCatalog {
-            models: Vec::new(),
-            default_model: None,
-            default_effort: None,
-            supported_efforts: Vec::new(),
-            source: "builtin",
-        },
+        _ => cli_catalog(provider, Vec::new()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fixture_cli(dir: &Path, script: &str) -> PathBuf {
+        let path = dir.join("fixture-cli");
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[test]
+    fn antigravity_live_catalog_uses_the_selected_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+            test "$#" -eq 1
+            test "$1" = models
+            printf 'gemini-example\tGemini Example\nother-example  Other Example\nno-separator\n--bad\tRejected\ngemini-example\tDuplicate\n'
+        "#;
+        let cli = fixture_cli(dir.path(), script);
+        let provider = Provider::parse("antigravity").unwrap();
+        let catalog = tauri::async_runtime::block_on(list_live_models(&provider, cli.to_str().unwrap()));
+        assert_eq!(catalog.source, "cli");
+        assert_eq!(catalog.models.len(), 2);
+        assert_eq!(catalog.models[0].id, "gemini-example");
+        assert_eq!(catalog.models[0].label, "Gemini Example");
+    }
+
+    #[test]
+    fn copilot_live_catalog_sends_only_the_models_rpc() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":{"models":[{"id":"copilot-example","name":"Copilot Example","supportedReasoningEfforts":["high","invalid"],"defaultReasoningEffort":"high"}]}}"#;
+        let script = format!(r#"
+            test "$*" = "--headless --stdio --no-auto-update"
+            IFS= read -r header
+            IFS= read -r separator
+            size=$(printf '%s' "$header" | tr -cd '0-9')
+            request=$(dd bs=1 count="$size" 2>/dev/null)
+            test "$request" = '{{"jsonrpc":"2.0","id":1,"method":"models.list","params":{{}}}}'
+            printf 'Content-Length: %d\r\n\r\n%s' {} '{}'
+        "#, body.len(), body);
+        let cli = fixture_cli(dir.path(), &script);
+        let provider = Provider::parse("copilot").unwrap();
+        let catalog = tauri::async_runtime::block_on(list_live_models(&provider, cli.to_str().unwrap()));
+        assert_eq!(catalog.source, "cli");
+        assert_eq!(catalog.models.len(), 1);
+        assert_eq!(catalog.models[0].id, "copilot-example");
+        assert_eq!(catalog.models[0].label, "Copilot Example");
+        assert_eq!(catalog.models[0].efforts, vec!["high"]);
+        assert_eq!(catalog.models[0].default_effort.as_deref(), Some("high"));
+
+        let missing = dir.path().join("missing");
+        let fallback = tauri::async_runtime::block_on(list_live_models(&provider, missing.to_str().unwrap()));
+        assert_eq!(fallback.source, "builtin");
+        assert!(fallback.models.is_empty());
+    }
 
     #[test]
     fn codex_discovery_reads_cache_and_config_and_filters_hidden_models() {
@@ -735,6 +949,6 @@ mod tests {
         assert!(!valid_reasoning_effort(&api, "low"));
         assert!(valid_reasoning_effort(&codex, "ultra"));
         assert!(!valid_reasoning_effort(&claude, "ultra"));
-        assert_eq!(list_models(&api).source, "builtin");
+        assert_eq!(list_local_models(&api).source, "builtin");
     }
 }
