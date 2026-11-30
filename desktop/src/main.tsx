@@ -634,7 +634,8 @@ function App() {
   })
 
   useEffect(() => {
-    if (!isTauri()) return
+    // The macOS shell hides the main window and keeps this WebView alive.
+    if (!isTauri() || navigator.platform.startsWith("Mac")) return
     let disposed = false
     let unlisten: (() => void) | undefined
     void getCurrentWindow().onCloseRequested(event => {

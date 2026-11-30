@@ -1421,7 +1421,15 @@ fn main() {
     let builder = builder
         .manage(desktop_menu::DesktopMenuState::default())
         .menu(desktop_menu::build)
-        .on_menu_event(desktop_menu::dispatch);
+        .on_menu_event(desktop_menu::dispatch)
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                // Keep the WebView and its task queue available to the status bar.
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            _ => {}
+        });
     builder
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("linkread-reader", |context, request, responder| {
