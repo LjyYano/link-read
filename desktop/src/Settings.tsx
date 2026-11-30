@@ -20,9 +20,9 @@ import { UpdateSettingsCard } from "./UpdateSettingsCard"
 import type { UpdateInstallBlocker } from "./appUpdateState"
 import type { GenerationSettingsGate } from "./generationSettings"
 import {
-  dirtySettingsTabs, formSaveBarState, instantSaveStatus, isLoopbackBaseUrl, saveSettingsDraft,
+  dirtySettingsTabs, formSaveBarState, instantSaveStatus, isLoopbackBaseUrl, neighborSettingsTab, saveSettingsDraft,
   settingsDraftEqual, SettingsSaveError, SettingsValidationError, validateApiConfiguration,
-  type FormSettingsTabId, type InstantSaveState, type Preferences, type SettingsDraft, type SettingsTabId,
+  type FormSettingsTabId, type InstantSaveState, type Preferences, type SettingsDraft, type SettingsField, type SettingsTabId,
 } from "./settingsState"
 import type { ResolvedTheme, ThemeMode } from "./themeState"
 import type { UpdatePreferences } from "./updatePreferences"
@@ -98,6 +98,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   const [instantSaveState, setInstantSaveState] = useState<InstantSaveState>("idle")
   const [confirmClearKind, setConfirmClearKind] = useState<"apiToken" | "asrToken">()
   const [pendingLeaveAction, setPendingLeaveAction] = useState<() => void>()
+  const [failureField, setFailureField] = useState<{ id: SettingsField }>()
   const keyLoadRevision = useRef(0)
   const toolPickRevision = useRef(0)
   const instantSaveRevision = useRef(0)
@@ -119,6 +120,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   currentDraft.current = draft
   const currentDisabled = useRef(disabled)
   currentDisabled.current = disabled
+  const settingsForm = useRef<HTMLFormElement>(null)
 
   function selectTab(nextTab: SettingsTarget) {
     setActiveTab(nextTab)
@@ -130,6 +132,30 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     pendingTarget.current = target
     selectTab(target)
   }, [target])
+
+  // The content column scrolls on its own, so a newly selected section starts at the top.
+  // Declared before the target effect: that one then brings its field into view.
+  useLayoutEffect(() => { if (settingsForm.current) settingsForm.current.scrollTop = 0 }, [activeTab])
+
+  // Runs once the switched section is committed: only then is the failing field visible and
+  // focusable. A frame callback could run before that commit and silently do nothing.
+  useLayoutEffect(() => {
+    if (!failureField) return
+    const field = document.getElementById(failureField.id)
+      || document.getElementById(`${failureField.id}-change`)
+      || (failureField.id === "api-token" ? document.getElementById("asr-credential-source") : null)
+      || document.getElementById("settings-error")
+    if (field) {
+      let disclosure = field.closest("details")
+      while (disclosure) {
+        disclosure.open = true
+        disclosure = disclosure.parentElement?.closest("details") ?? null
+      }
+      field.focus()
+      field.scrollIntoView({ block: "nearest" })
+    }
+    setFailureField(undefined)
+  }, [failureField])
 
   useLayoutEffect(() => {
     const destination = pendingTarget.current
@@ -285,20 +311,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       const targetTab = failure.field === "api-token" && draft.preferences.provider !== "api" && draft.preferences.asr.enabled && draft.preferences.asr.reuseToken
         ? "asr" : tabForField(failure.field)
       setActiveTab(targetTab)
-      requestAnimationFrame(() => {
-        const field = document.getElementById(failure.field)
-          || document.getElementById(`${failure.field}-change`)
-          || (failure.field === "api-token" ? document.getElementById("asr-credential-source") : null)
-          || document.getElementById("settings-error")
-        if (!field) return
-        let disclosure = field.closest("details")
-        while (disclosure) {
-          disclosure.open = true
-          disclosure = disclosure.parentElement?.closest("details") ?? null
-        }
-        field.focus()
-        field.scrollIntoView({ block: "nearest" })
-      })
+      setFailureField({ id: failure.field })
     }
   }
 
@@ -503,42 +516,39 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
         <h1 id="settings-heading">{tr("设置")}</h1>
       </header>
     )}
-    <div className="settings-tabs" role="tablist" aria-label={tr("设置分类")} onKeyDown={event => {
-      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft" && event.key !== "Home" && event.key !== "End") return
-      const index = tabs.findIndex(item => item.id === activeTab)
-      if (index < 0) return
-      event.preventDefault()
-      const nextIndex = event.key === "Home" ? 0
-        : event.key === "End" ? tabs.length - 1
-        : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length
-      const nextTab = tabs[nextIndex].id
-      selectTab(nextTab)
-      document.getElementById(`settings-tab-${nextTab}`)?.focus()
-    }}>
-      {tabs.map(tab => {
-        const Icon = tab.icon
-        const selected = activeTab === tab.id
-        const tabDirty = (tab.id === "ai" || tab.id === "asr" || tab.id === "youtube") && dirtyTabs[tab.id]
-        return (
-          <button
-            key={tab.id}
-            id={`settings-tab-${tab.id}`}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            aria-controls={`settings-panel-${tab.id}`}
-            tabIndex={selected ? 0 : -1}
-            className={`settings-tab${selected ? " is-active" : ""}`}
-            onClick={() => selectTab(tab.id)}
-          >
-            <Icon size={15} aria-hidden="true" />
-            <span>{tab.label}</span>
-            {tabDirty && <span className="settings-tab-dot" aria-hidden="true" />}
-          </button>
-        )
-      })}
+    <div className="settings-sidebar">
+      <div className="settings-tabs" role="tablist" aria-orientation="vertical" aria-label={tr("设置分类")} onKeyDown={event => {
+        const nextTab = neighborSettingsTab(tabs.map(item => item.id), activeTab, event.key)
+        if (!nextTab) return
+        event.preventDefault()
+        selectTab(nextTab)
+        document.getElementById(`settings-tab-${nextTab}`)?.focus()
+      }}>
+        {tabs.map(tab => {
+          const Icon = tab.icon
+          const selected = activeTab === tab.id
+          const tabDirty = (tab.id === "ai" || tab.id === "asr" || tab.id === "youtube") && dirtyTabs[tab.id]
+          return (
+            <button
+              key={tab.id}
+              id={`settings-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`settings-panel-${tab.id}`}
+              tabIndex={selected ? 0 : -1}
+              className={`settings-tab${selected ? " is-active" : ""}`}
+              onClick={() => selectTab(tab.id)}
+            >
+              <span className="settings-tab-icon" data-tab={tab.id} aria-hidden="true"><Icon size={13} strokeWidth={2.2} /></span>
+              <span className="settings-tab-label">{tab.label}</span>
+              {tabDirty && <span className="settings-tab-dot" aria-hidden="true" />}
+            </button>
+          )
+        })}
+      </div>
     </div>
-    <form className="settings-form" onSubmit={event => { void save(event) }} noValidate aria-busy={saving || loading}>
+    <form ref={settingsForm} className="settings-form" onSubmit={event => { void save(event) }} noValidate aria-busy={saving || loading}>
       {loadError && <div className="settings-load-error" role="alert">
         <p>{loadError}</p>
         <button type="button" className="text-button" disabled={loading || saving}

@@ -1,60 +1,87 @@
 .settings-page {
   --settings-success: var(--success);
-  width: min(100%, 880px);
-  min-height: 100%;
-  margin: 0 auto;
-  padding: 24px 24px 36px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+  --settings-sidebar-width: 216px;
+  --settings-sidebar-bg: #e9e9eb;
+  --settings-content-max: 800px;
+  height: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: var(--settings-sidebar-width) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
 }
+[data-theme="dark"] .settings-page { --settings-sidebar-bg: #26262a; }
 
-.settings-heading { display: flex; align-items: center; gap: 10px; }
+.settings-heading { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 10px; padding: 24px 28px 0; }
 .settings-heading h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.025em; }
 .settings-heading .settings-back { width: 32px; min-height: 32px; margin-inline-start: -6px; }
-.settings-tabs {
-  display: inline-flex;
-  align-items: center;
-  align-self: center;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  max-width: 100%;
-  overflow-x: auto;
+/* Fixed column: the list of sections never moves with the content. */
+.settings-sidebar {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 10px;
+  border-inline-end: 1px solid var(--line);
+  background: var(--settings-sidebar-bg);
 }
+.settings-tabs { display: grid; gap: 2px; min-width: 0; }
 .settings-tab {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 5px 14px;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px 0 6px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--muted);
+  color: var(--ink);
   font-size: 13px;
   font-weight: 500;
-  white-space: nowrap;
-  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  text-align: start;
+  transition: background-color 120ms ease;
 }
-.settings-tab:hover:not(.is-active) { color: var(--ink); }
-.settings-tab.is-active {
-  background: var(--paper);
-  color: var(--ink);
-  font-weight: 600;
-  box-shadow: var(--shadow-segment);
+.settings-tab:hover:not(.is-active) { background: var(--hover); }
+.settings-tab.is-active { background: var(--active); font-weight: 600; }
+.settings-tab-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  border-radius: 6px;
+  background: var(--tab-tint);
+  color: #ffffff;
 }
+.settings-tab-icon[data-tab="general"] { --tab-tint: #8e8e93; }
+.settings-tab-icon[data-tab="reading"] { --tab-tint: #c8743c; }
+.settings-tab-icon[data-tab="ai"] { --tab-tint: #6d55b8; }
+.settings-tab-icon[data-tab="asr"] { --tab-tint: #d5578b; }
+.settings-tab-icon[data-tab="youtube"] { --tab-tint: #e0332b; }
+.settings-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-tab-dot {
   width: 6px;
   height: 6px;
   flex: 0 0 6px;
+  margin-inline-start: auto;
   border-radius: var(--radius-pill);
   background: var(--accent);
 }
-.settings-form { flex: 1; display: flex; flex-direction: column; min-width: 0; gap: 16px; }
+
+/* Content column: the only scroller, so it holds the selected section and nothing else. */
+.settings-form {
+  grid-column: 2;
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 16px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 28px 36px;
+}
+.settings-form > * { width: 100%; max-width: var(--settings-content-max); }
 .settings-form [role="tabpanel"][hidden] { display: none; }
 .settings-panel-stack { display: grid; gap: 16px; }
 .settings-card {
@@ -684,8 +711,8 @@
 .settings-action-buttons { display: flex; align-items: center; gap: 10px; margin-inline-start: auto; }
 .settings-action-buttons .primary { min-height: 36px; min-width: 100px; padding-inline: 16px; }
 
-@media (max-width: 700px) {
-  .settings-page { padding: 20px 20px 28px; gap: 18px; }
+@media (max-width: 916px) {
+  .settings-form { padding: 20px 20px 28px; }
   .settings-card { padding: 18px; }
   .settings-card-header { flex-wrap: wrap; gap: 14px; }
   .settings-provider { margin-inline-start: auto; }
@@ -697,10 +724,8 @@
   .settings-notice { min-width: 0; }
 }
 
-@media (max-width: 560px) {
-  .settings-page { padding: 18px 14px 24px; }
-  .settings-tabs { align-self: stretch; }
-  .settings-tab { flex: 1; padding-inline: 10px; font-size: 12px; }
+@media (max-width: 776px) {
+  .settings-form { padding: 18px 14px 24px; }
   .settings-segmented { max-width: none; }
   .settings-card { padding: 16px; }
   .settings-card-header-provider { align-items: flex-start; flex-direction: column; }

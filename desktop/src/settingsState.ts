@@ -354,3 +354,15 @@ export async function saveSettingsDraft(
     throw new SettingsSaveError(tr("保存{0}失败，{1}。请重试。", stage, undo.length ? tr("已恢复原有密钥") : tr("原有设置未更改")))
   }
 }
+
+/** Entry a section-list key moves to, or undefined when the key is not one of them. */
+export function neighborSettingsTab(
+  order: ReadonlyArray<SettingsTabId>, current: SettingsTabId, key: string,
+): SettingsTabId | undefined {
+  const index = order.indexOf(current)
+  if (index < 0) return undefined
+  if (key === "Home") return order[0]
+  if (key === "End") return order[order.length - 1]
+  const step = key === "ArrowDown" || key === "ArrowRight" ? 1 : key === "ArrowUp" || key === "ArrowLeft" ? -1 : 0
+  return step ? order[(index + step + order.length) % order.length] : undefined
+}

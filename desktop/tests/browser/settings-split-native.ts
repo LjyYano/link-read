@@ -1,0 +1,84 @@
+// Native transport test double. The App is real; only IPC is answered here.
+// No command reaches a model, ASR, a system dialog or the network.
+type FixtureState = {
+  missingTool: boolean
+  token: string | null
+  theme: "system" | "light" | "dark"
+  language: "zh-CN" | "en"
+  asrEnabled: boolean
+  calls: Array<{ command: string; args: unknown }>
+  unknown: string[]
+}
+let current: FixtureState | undefined
+function state(): FixtureState {
+  const w = window as unknown as { __settingsFixture?: Partial<FixtureState> }
+  if (!current) {
+    current = {
+      missingTool: false, token: "fixture-token", theme: "system", language: "zh-CN", asrEnabled: false,
+      ...(w.__settingsFixture ?? {}), calls: [], unknown: [],
+    }
+    w.__settingsFixture = current
+  }
+  return current
+}
+
+export const isTauri = () => true
+export class Channel<T> {
+  onmessage: (message: T) => void
+  constructor(callback: (message: T) => void) { this.onmessage = callback }
+}
+export const getCurrentWebview = () => ({ onDragDropEvent: async () => () => {}, listen: async () => () => {} })
+export const getCurrentWindow = () => ({ onCloseRequested: async () => () => {}, destroy: async () => {} })
+
+const storage = {
+  mode: "default",
+  activePath: "/Users/fixture/Library/Application Support/com.yano.linkread/library",
+  defaultPath: "/Users/fixture/Library/Application Support/com.yano.linkread/library",
+  icloudPath: "/Users/fixture/Library/Mobile Documents/com~apple~CloudDocs/LinkRead",
+  icloudAvailable: true,
+  customPath: null,
+  isInIcloudDrive: false,
+  envOverride: false,
+  articleCount: 12,
+}
+const answeredWithNull = [
+  "set_ui_language", "sync_menu_context", "save_preferences", "save_api_token", "delete_api_token", "save_asr_token",
+  "delete_asr_token", "save_task_journal", "load_task_journal", "open_library_folder", "open_external", "list_cli_models",
+  "locate_ffmpeg", "pick_executable", "pick_library_folder", "pick_cookies_file",
+]
+
+export async function invoke<T>(command: string, args: any = {}): Promise<T> {
+  const s = state()
+  s.calls.push({ command, args })
+  let result: any
+  switch (command) {
+    case "load_preferences":
+      result = {
+        version: 1,
+        preferences: {
+          provider: "codex", paths: { codex: "", claude: "" }, api: { baseUrl: "", model: "" },
+          asr: { enabled: s.asrEnabled, reuseToken: false, baseUrl: "https://dashscope.aliyuncs.com/api/v1",
+            model: "paraformer-v2", maxMinutes: 120, chunkMinutes: 5, ffmpegPath: "" },
+        },
+        language: { interfaceLanguage: s.language, pageLanguage: "original" },
+        theme: s.theme,
+      }
+      break
+    case "load_api_token": result = s.token; break
+    case "load_asr_token": result = null; break
+    case "check_tool": result = { executable: s.missingTool ? null : "/fixture/codex", keyAvailable: !s.missingTool }; break
+    case "get_storage_location": result = storage; break
+    case "get_app_update_info": result = { currentVersion: "1.0.0", configured: true, readyUpdate: null }; break
+    case "check_app_update": result = { status: "current", currentVersion: "1.0.0" }; break
+    case "list_articles": result = { articles: [], unavailable: 0 }; break
+    case "list_reading_positions": result = []; break
+    case "list_system_fonts": result = ["PingFang SC", "Songti SC", "Helvetica Neue"]; break
+    case "check_ffmpeg": result = { state: "ready", path: "/fixture/ffmpeg", version: "7.1", message: "" }; break
+    case "test_api_connection": case "test_asr_connection": case "test_youtube_cookies":
+      throw new Error("fixture: network tests are disabled")
+    default:
+      if (!answeredWithNull.includes(command)) s.unknown.push(command)
+      result = null
+  }
+  return result as T
+}
