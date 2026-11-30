@@ -1,15 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react"
 import {
-  ArrowDownToLine, ArrowUpRight, BookOpen, Circle, CircleAlert, CircleCheck, FolderOpen,
+  ArrowDownToLine, ArrowUpRight, BookOpen, Circle, CircleAlert, CircleCheck, FolderOpen, LayoutGrid,
   LoaderCircle, MoreHorizontal, Pencil, Plus, Search, Sparkles, Star, Trash2, X,
 } from "lucide-react"
 import { exportArticle, openVideo, revealArticle, type Article, type ExportFormat, type Library } from "./api"
 import { ConfirmDialog } from "./ConfirmDialog"
-import { ArticleUpdatedAt, Cover, SourceDetails } from "./JobCard"
+import { ArticleUpdatedAt, Cover, PlatformIcon, SourceDetails } from "./JobCard"
 import { tr } from "./language.ts"
-import { articleState, defaultShelfFilters, filterArticles, searchArticles, shelfCounts, type ReadFilter, type ShelfFilters } from "./libraryState"
+import {
+  articleState, defaultShelfFilters, filterArticles, searchArticles, shelfCounts, shelfPlatformCounts,
+  type PlatformFilter, type ReadFilter, type ShelfFilters,
+} from "./libraryState"
 import { menuNavigation } from "./menu"
 import type { ChangeArticleState } from "./ReadingActions"
+import { ShelfSelect, type ShelfSelectOption } from "./ShelfSelect"
 
 export type ArticleListProps = {
   library: Library | undefined
@@ -116,7 +120,8 @@ export function ArticleActions({ article, onDelete, onRegenerate, onEdit, onExpo
       } else if (bookshelf?.isConnected) {
         const next = neighbors.find(element => element?.isConnected && element !== row)?.querySelector<HTMLButtonElement>(".shelf-article-link")
         const filter = bookshelf.querySelector<HTMLButtonElement>(".shelf-star-filter[aria-pressed='true']")
-          ?? bookshelf.querySelector<HTMLButtonElement>(".shelf-read-filters [aria-pressed='true']")
+          ?? bookshelf.querySelector<HTMLButtonElement>(".shelf-select-trigger[data-active='true']")
+          ?? bookshelf.querySelector<HTMLButtonElement>(".shelf-select-trigger")
           ?? bookshelf.querySelector<HTMLButtonElement>(".bookshelf-title button")
         ;(next ?? filter)?.focus()
       }
@@ -332,10 +337,20 @@ export function Bookshelf({
   const searchField = useRef<HTMLInputElement>(null)
   const matching = searchArticles(library?.articles ?? [], search)
   const articles = filterArticles(matching, filters)
-  const counts = shelfCounts(matching, filters.starred)
-  const filtered = Boolean(search.trim() || filters.read !== "all" || filters.starred)
-  const readFilters: { key: ReadFilter; label: string }[] = [
-    { key: "all", label: tr("全部") }, { key: "unread", label: tr("未读") }, { key: "completed", label: tr("已读") },
+  const counts = shelfCounts(matching, filters.starred, filters.platform)
+  const platformCounts = shelfPlatformCounts(matching, filters)
+  const filtered = Boolean(search.trim() || filters.read !== "all" || filters.starred || filters.platform !== "all")
+  const readOptions: ShelfSelectOption<ReadFilter>[] = [
+    { key: "all", label: tr("全部状态"), count: counts.all, icon: <BookOpen size={15} strokeWidth={1.8} /> },
+    { key: "unread", label: tr("未读"), count: counts.unread, icon: <Circle size={15} strokeWidth={1.8} /> },
+    { key: "completed", label: tr("已读"), count: counts.completed, icon: <CircleCheck size={15} strokeWidth={1.8} /> },
+  ]
+  const channelOptions: ShelfSelectOption<PlatformFilter>[] = [
+    { key: "all", label: tr("全部渠道"), count: platformCounts.all, icon: <LayoutGrid size={15} strokeWidth={1.8} /> },
+    { key: "youtube", label: "YouTube", count: platformCounts.youtube, icon: <PlatformIcon platform="youtube" /> },
+    { key: "bilibili", label: tr("B 站"), count: platformCounts.bilibili, icon: <PlatformIcon platform="bilibili" /> },
+    { key: "apple_podcasts", label: tr("Apple 播客"), count: platformCounts.apple_podcasts, icon: <PlatformIcon platform="apple_podcasts" /> },
+    { key: "local", label: tr("本地字幕"), count: platformCounts.local, icon: <PlatformIcon platform="local" /> },
   ]
 
   useEffect(() => {
@@ -370,12 +385,10 @@ export function Bookshelf({
       </header>
       {library && library.articles.length > 0 && <div className="shelf-toolbar">
         <div className="shelf-filters" role="group" aria-label={tr("筛选文章")}>
-          <div className="shelf-read-filters" role="group" aria-label={tr("阅读状态")}>
-            {readFilters.map(filter => <button key={filter.key} type="button" aria-pressed={filters.read === filter.key}
-              onClick={() => onFilters({ ...filters, read: filter.key })}>
-              {filter.label}<span>{counts[filter.key]}</span>
-            </button>)}
-          </div>
+          <ShelfSelect label={tr("阅读状态")} value={filters.read} options={readOptions}
+            onChange={read => onFilters({ ...filters, read })} />
+          <ShelfSelect label={tr("渠道")} value={filters.platform} options={channelOptions}
+            onChange={platform => onFilters({ ...filters, platform })} />
           <button className="shelf-star-filter" type="button" aria-pressed={filters.starred}
             onClick={() => onFilters({ ...filters, starred: !filters.starred })}>
             <Star size={14} aria-hidden="true" fill={filters.starred ? "currentColor" : "none"} />{tr("收藏")}<span>{counts.starred}</span>

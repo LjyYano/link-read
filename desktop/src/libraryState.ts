@@ -1,8 +1,9 @@
 import type { Article, ArticleState } from "./api"
 
 export type ReadFilter = "all" | "unread" | "completed"
-export type ShelfFilters = { read: ReadFilter; starred: boolean }
-export const defaultShelfFilters: ShelfFilters = { read: "all", starred: false }
+export type PlatformFilter = "all" | Article["platform"]
+export type ShelfFilters = { read: ReadFilter; starred: boolean; platform: PlatformFilter }
+export const defaultShelfFilters: ShelfFilters = { read: "all", starred: false, platform: "all" }
 
 const platformTerms = {
   youtube: "YouTube", bilibili: "Bilibili B 站 哔哩哔哩",
@@ -27,14 +28,27 @@ export function filterArticles(articles: Article[], filters: ShelfFilters): Arti
     const state = articleState(article)
     return (!filters.starred || state.isStarred)
       && (filters.read === "all" || (filters.read === "completed" ? state.isRead : !state.isRead))
+      && (!filters.platform || filters.platform === "all" || article.platform === filters.platform)
   })
 }
 
-export function shelfCounts(articles: Article[], starredOnly: boolean) {
-  const starred = articles.filter(article => articleState(article).isStarred)
-  const base = starredOnly ? starred : articles
+export function shelfCounts(articles: Article[], starredOnly: boolean, platform: PlatformFilter = "all") {
+  const platformArticles = platform === "all" ? articles : articles.filter(article => article.platform === platform)
+  const starred = platformArticles.filter(article => articleState(article).isStarred)
+  const base = starredOnly ? starred : platformArticles
   const completed = base.filter(article => articleState(article).isRead).length
   return { all: base.length, completed, unread: base.length - completed, starred: starred.length }
+}
+
+export function shelfPlatformCounts(articles: Article[], filters: ShelfFilters) {
+  const matching = filterArticles(articles, { ...filters, platform: "all" })
+  return {
+    all: matching.length,
+    youtube: matching.filter(article => article.platform === "youtube").length,
+    bilibili: matching.filter(article => article.platform === "bilibili").length,
+    apple_podcasts: matching.filter(article => article.platform === "apple_podcasts").length,
+    local: matching.filter(article => article.platform === "local").length,
+  }
 }
 
 /** Keep newer metadata and creation dates while replacing only the saved flags. */

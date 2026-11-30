@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { articleState, filterArticles, searchArticles, shelfCounts, withArticleState, ArticleStateChanges, ArticleStateWrites } from '../src/libraryState.ts'
+import {
+  articleState, filterArticles, searchArticles, shelfCounts, shelfPlatformCounts,
+  withArticleState, ArticleStateChanges, ArticleStateWrites,
+} from '../src/libraryState.ts'
 
 const article = (id, extra = {}) => ({
   id, title: id, category: '学习', platform: 'apple_podcasts', author: '迷因电波', updatedAt: 123,
@@ -25,6 +28,21 @@ test('reading and star filters combine without changing article order', () => {
   assert.deepEqual(ids(filterArticles(collection, { read: 'all', starred: true })), ['star', 'both'])
   assert.deepEqual(ids(filterArticles(collection, { read: 'unread', starred: true })), ['star'])
   assert.deepEqual(ids(filterArticles(collection, { read: 'completed', starred: true })), ['both'])
+})
+
+test('channel filters combine with reading and star filters', () => {
+  const rows = [
+    article('youtube', { platform: 'youtube' }),
+    article('bilibili', { platform: 'bilibili', isRead: true }),
+    article('local', { platform: 'local', isStarred: true }),
+  ]
+  assert.deepEqual(ids(filterArticles(rows, { read: 'all', starred: false, platform: 'youtube' })), ['youtube'])
+  assert.deepEqual(ids(filterArticles(rows, { read: 'unread', starred: false, platform: 'all' })), ['youtube', 'local'])
+  assert.deepEqual(ids(filterArticles(rows, { read: 'all', starred: true, platform: 'local' })), ['local'])
+  assert.deepEqual(shelfCounts(rows, false, 'bilibili'), { all: 1, unread: 0, completed: 1, starred: 0 })
+  assert.deepEqual(shelfPlatformCounts(rows, { read: 'all', starred: false, platform: 'all' }), {
+    all: 3, youtube: 1, bilibili: 1, apple_podcasts: 0, local: 1,
+  })
 })
 
 test('search works with titles, authors, categories and bilingual platform terms', () => {
