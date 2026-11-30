@@ -72,7 +72,7 @@ def invocations(record):
 def test_registry_and_adapter_specs_have_the_same_tools():
     assert set(SPECS) == set(cli_tool_ids()) - {"codex", "claude"}
     assert make_provider("antigravity").executable == "agy"
-    with pytest.raises(ProviderError, match="模型名称无效"):
+    with pytest.raises(ProviderError, match="The model name is invalid. Check Settings"):
         make_provider("copilot", model="--allow-all")
 
 
@@ -116,7 +116,7 @@ def test_cli_generates_from_stdin_in_a_private_workspace(name, output, fake_cli,
 def test_successful_tool_execution_rejects_response(name, output, fake_cli, monkeypatch):
     events(monkeypatch, *output)
     provider = make_provider(name, executable=str(fake_cli[0]))
-    with pytest.raises(ProviderError, match="执行了工具调用") as error:
+    with pytest.raises(ProviderError, match="The .+? CLI made tool calls; this result was discarded") as error:
         provider.generate(PROMPT, SCHEMA, timeout_seconds=5)
     assert error.value.code == "model_output_invalid"
     assert error.value.retryable is False

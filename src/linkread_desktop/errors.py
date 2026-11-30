@@ -2,6 +2,14 @@ from contextlib import contextmanager
 from functools import wraps
 
 
+class ConstraintError(ValueError):
+    """An English diagnostic with separate wording for the model's retry prompt."""
+
+    def __init__(self, message: str, *, prompt_hint: str | None = None):
+        super().__init__(message)
+        self.prompt_hint = message if prompt_hint is None else prompt_hint
+
+
 class LinkReadError(Exception):
     """A user-facing error with explicit, transport-safe recovery metadata."""
 

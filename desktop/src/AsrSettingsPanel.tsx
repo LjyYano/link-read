@@ -1,4 +1,4 @@
-import { localizedDetail, tr } from "./language.ts"
+import { localizedDetail, translateDetail, tr } from "./language.ts"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ChevronDown, CircleAlert, ExternalLink, FolderOpen, LoaderCircle, RefreshCw } from "lucide-react"
 import { checkFfmpeg, locateFfmpeg, openExternal, testAsrConnection, type FfmpegStatus } from "./api"
@@ -176,34 +176,34 @@ export function AsrSettingsPanel({ value, onChange, token, onToken, apiToken, sa
 
   return <section className="settings-card asr-settings" aria-labelledby="asr-heading">
     <div className="settings-card-header">
-      <h2 id="asr-heading">{tr("无字幕时转写")}</h2>
+      <h2 id="asr-heading">{tr("Transcribe when subtitles are unavailable")}</h2>
       <input id="asr-enabled" className="settings-toggle" type="checkbox" role="switch" aria-labelledby="asr-heading"
         aria-controls={value.enabled ? "asr-settings-body" : undefined} checked={value.enabled} disabled={disabled || testing}
         onChange={event => update({ ...value, enabled: event.target.checked })} />
     </div>
     {value.enabled && <div id="asr-settings-body" className="settings-card-body asr-settings-body">
       <div className="settings-field settings-field-static">
-        <span className="settings-label">{tr("语音服务")}</span>
-        <div className="settings-field-control">{tr("阿里云百炼 · paraformer-v2")}</div>
+        <span className="settings-label">{tr("Speech service")}</span>
+        <div className="settings-field-control">{tr("Alibaba Cloud Model Studio · paraformer-v2")}</div>
       </div>
       <div className="settings-field">
-        <label className="settings-label" htmlFor="asr-credential-source">{tr("API 密钥")}</label>
+        <label className="settings-label" htmlFor="asr-credential-source">{tr("API key")}</label>
         <div className="settings-field-control">
           <span className="settings-select">
             <select id="asr-credential-source" value={value.reuseToken ? "reuse" : "own"} disabled={disabled}
               aria-describedby={value.reuseToken && !apiToken.trim() ? "asr-key-hint" : undefined}
               onChange={event => update({ ...value, reuseToken: event.target.value === "reuse" })}>
-              <option value="own">{tr("单独配置百炼密钥")}</option>
-              <option value="reuse">{tr("使用自定义 API 密钥")}</option>
+              <option value="own">{tr("Use a separate Model Studio key")}</option>
+              <option value="reuse">{tr("Reuse the custom API key")}</option>
             </select>
             <ChevronDown size={15} aria-hidden="true" />
           </span>
           {value.reuseToken && !apiToken.trim() && <p id="asr-key-hint" className="settings-field-hint">
-            {tr("请先在「自定义 API」中填写密钥，或选择单独配置百炼密钥。")}
+            {tr("Enter a key under Custom API or use a separate Model Studio key.")}
           </p>}
         </div>
       </div>
-      {!value.reuseToken && <SettingsSecretField id="asr-token" label={tr("百炼密钥")} value={token}
+      {!value.reuseToken && <SettingsSecretField id="asr-token" label={tr("Model Studio key")} value={token}
         savedValue={savedToken} onChange={updateToken} disabled={disabled} clearDisabled={testing}
         onClear={onClearToken ? () => { revision.current.invalidate(); onClearToken() } : undefined} />}
 
@@ -215,67 +215,67 @@ export function AsrSettingsPanel({ value, onChange, token, onToken, apiToken, sa
             {checking || locating ? <LoaderCircle size={14} className="spin" aria-hidden="true" />
               : environmentReady ? <span className="settings-green-dot" aria-hidden="true" />
               : <CircleAlert size={14} aria-hidden="true" />}
-            {locating ? tr("选择并检查中…") : checking ? tr("检查中…") : environmentReady ? tr("已就绪{0}", environment.version ? ` · ${environment.version}` : "")
-              : environment?.state === "missing" ? tr("未检测到") : tr("需要检查")}
+            {locating ? tr("Selecting and checking…") : checking ? tr("Checking…") : environmentReady ? tr("Ready{0}", environment.version ? ` · ${environment.version}` : "")
+              : environment?.state === "missing" ? tr("Not found") : tr("Check required")}
           </span>
         </summary>
         <div className="settings-details-body">
           {environment?.path && <p className="environment-path" title={environment.path}>{environment.path}</p>}
           {environment && environment.state !== "ready" && <p className="environment-help">
-            {localizedDetail(environment.message, tr("无法检查 FFmpeg，请重新选择可执行程序。"))}</p>}
+            {localizedDetail(environment.message, tr("Could not check FFmpeg. Select a working executable."))}</p>}
           <div className="environment-actions">
             <button id="ffmpeg-path" type="button" className="secondary" disabled={disabled || checking || locating} onClick={() => void locate()}>
-              <FolderOpen size={15} aria-hidden="true" /> {tr("选择 FFmpeg…")}
+              <FolderOpen size={15} aria-hidden="true" /> {tr("Choose FFmpeg…")}
             </button>
             <button type="button" className="text-button" disabled={disabled || checking || locating}
               onClick={() => setInspection(current => current + 1)}>
-              <RefreshCw size={14} aria-hidden="true" /> {tr("重新检查")}
+              <RefreshCw size={14} aria-hidden="true" /> {tr("Check again")}
             </button>
             {value.ffmpegPath && <button type="button" className="text-button" disabled={disabled || checking || locating}
-              onClick={() => update({ ...value, ffmpegPath: "" })}>{tr("自动查找")}</button>}
+              onClick={() => update({ ...value, ffmpegPath: "" })}>{tr("Find automatically")}</button>}
           </div>
           <details className="environment-guide">
-            <summary>{tr("没有安装 FFmpeg？")}</summary>
-            <p>{tr("从 FFmpeg 官方下载页选择 macOS 可执行版本，解压到固定目录，再选择程序。无需安装 Homebrew；不要选择压缩包、源码文件夹或 ffprobe。")}</p>
+            <summary>{tr("Need FFmpeg?")}</summary>
+            <p>{tr("Download a macOS executable from the official FFmpeg site, extract it to a permanent folder, and select the program. Select the FFmpeg binary.")}</p>
             <button type="button" className="text-button" disabled={disabled}
               onClick={() => void openExternal("https://ffmpeg.org/download.html").catch(error => {
                 if (mounted.current) setDependencyError({ configuredPath: currentValue.current.ffmpegPath, message: String(error) })
               })}>
-              {tr("打开官方下载页")} <ExternalLink size={13} aria-hidden="true" />
+              {tr("Open official downloads")} <ExternalLink size={13} aria-hidden="true" />
             </button>
-            <p>{tr("FFmpeg 用于本地音频分片。版本检查不会上传音频或产生费用，所选路径随设置保存。")}</p>
+            <p>{tr("FFmpeg splits audio locally. The version check is free and runs on this device. The selected path is saved with your settings.")}</p>
           </details>
           {environmentError && <p className="settings-test-error" role="alert">{environmentError}</p>}
         </div>
       </details>
 
       <details className="settings-disclosure asr-advanced">
-        <summary>{tr("高级设置")}</summary>
+        <summary>{tr("Advanced settings")}</summary>
         <div className="settings-details-body">
           <div className="settings-field">
-            <label className="settings-label" htmlFor="asr-url">{tr("API 地址")}</label>
+            <label className="settings-label" htmlFor="asr-url">{tr("API URL")}</label>
             <div className="settings-field-control">
-              <input id="asr-url" type="url" aria-label={tr("百炼原生 API 地址")} value={value.baseUrl} disabled={disabled}
+              <input id="asr-url" type="url" aria-label={tr("Native Model Studio API URL")} value={value.baseUrl} disabled={disabled}
                 autoComplete="off" spellCheck={false} onChange={event => update({ ...value, baseUrl: event.target.value })} />
             </div>
           </div>
           <div className="settings-field">
-            <label className="settings-label" htmlFor="asr-chunk-minutes">{tr("音频分片")}</label>
+            <label className="settings-label" htmlFor="asr-chunk-minutes">{tr("Audio chunks")}</label>
             <div className="settings-field-control">
               <span className="settings-select">
                 <select id="asr-chunk-minutes" value={value.chunkMinutes} disabled={disabled}
                   onChange={event => update({ ...value, chunkMinutes: Number(event.target.value) })}>
-                  <option value={5}>{tr("每 5 分钟（推荐）")}</option><option value={10}>{tr("每 10 分钟")}</option>
-                  <option value={15}>{tr("每 15 分钟")}</option><option value={0}>{tr("整段转写")}</option>
+                  <option value={5}>{tr("Every 5 minutes (recommended)")}</option><option value={10}>{tr("Every 10 minutes")}</option>
+                  <option value={15}>{tr("Every 15 minutes")}</option><option value={0}>{tr("Transcribe in one pass")}</option>
                 </select>
                 <ChevronDown size={15} aria-hidden="true" />
               </span>
             </div>
           </div>
           <div className="settings-field">
-            <label className="settings-label" htmlFor="asr-max-minutes">{tr("时长上限")}</label>
+            <label className="settings-label" htmlFor="asr-max-minutes">{tr("Duration limit")}</label>
             <div className="settings-field-control">
-              <input id="asr-max-minutes" type="number" min={1} max={720} step={1} aria-label={tr("单次转写上限（分钟）")}
+              <input id="asr-max-minutes" type="number" min={1} max={720} step={1} aria-label={tr("Transcription limit in minutes")}
                 value={maxMinutesInput} disabled={disabled}
                 onChange={event => {
                   const raw = event.target.value
@@ -290,27 +290,27 @@ export function AsrSettingsPanel({ value, onChange, token, onToken, apiToken, sa
 
       <div className="settings-card-footer">
         <div className="settings-notice">
-          <span>{tr("音频会上传至百炼，转写与测试会产生费用。")}</span>
-          <SettingsHelp label={tr("语音转写说明")}>
-            <p>{tr("找不到公开字幕，或 B 站仅限制字幕登录查看时，使用公开音轨转写。网络错误和音轨访问受限会停止处理。")}</p>
-            <p>{tr("百炼临时上传用于个人测试，文件保留 48 小时后自动清理，不适合直接用于生产服务。")}</p>
-            <p>{tr("测试使用官方约 4 秒语音样本。选择复用后，使用本页当前填写的自定义 API 密钥，无需先保存；该密钥须有百炼语音服务权限，与 Codex / Claude Code 登录无关。")}</p>
-            <p>{tr("离开设置页不会停止已提交的云端转写，请勿连续重复测试。")}</p>
+          <span>{tr("Audio is uploaded to Model Studio. Transcription and connection tests may incur charges.")}</span>
+          <SettingsHelp label={tr("About transcription")}>
+            <p>{tr("Uses public audio when no public subtitles are found or Bilibili requires sign-in for subtitles. Network errors and audio access restrictions stop processing.")}</p>
+            <p>{tr("Model Studio's temporary upload endpoint is for personal testing. Files are cleaned up after 48 hours.")}</p>
+            <p>{tr("The test uses an official four-second sample. To reuse the key entered on this page, make sure it has Model Studio speech permissions.")}</p>
+            <p>{tr("Submitted cloud tests keep running after you leave Settings. Avoid repeated submissions.")}</p>
           </SettingsHelp>
         </div>
         <div className="settings-connect-row">
           <button type="button" className={activeResult?.ok ? "secondary connection-ok" : "secondary"}
             disabled={disabled || testing || !effectiveToken.trim()}
-            title={activeResult?.ok ? tr("重新测试转写，会产生少量费用") : tr("使用官方约 4 秒语音样本验证转写，会产生少量费用")}
+            title={activeResult?.ok ? tr("Test transcription again (may incur a small charge)") : tr("Test transcription with a four-second sample (may incur a small charge)")}
             onClick={() => void test()}>
             {testing ? <LoaderCircle size={15} className="spin" aria-hidden="true" />
               : activeResult?.ok ? <span className="settings-green-dot" aria-hidden="true" /> : null}
-            {testing ? tr("测试中…") : activeResult?.ok ? tr("已连接") : tr("测试转写")}
+            {testing ? tr("Testing…") : activeResult?.ok ? tr("Connected") : tr("Test transcription")}
           </button>
-          <span className="sr-only" role="status">{activeResult?.ok ? tr("语音转写已连接") : ""}</span>
+          <span className="sr-only" role="status">{activeResult?.ok ? tr("Speech service connected") : ""}</span>
         </div>
       </div>
-      {activeResult && !activeResult.ok && <p className="settings-test-error" role="alert">{activeResult.message}</p>}
+      {activeResult && !activeResult.ok && <p className="settings-test-error" role="alert">{translateDetail(activeResult.message)}</p>}
     </div>}
     {footer}
   </section>

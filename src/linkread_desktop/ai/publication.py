@@ -8,7 +8,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ..errors import LinkReadError, error_operation
+from ..errors import ConstraintError, LinkReadError, error_operation
 from ..progress import ProgressCallback, report
 from ..quotes import QuoteCard, QuoteCards, context_bounds, cue_text
 from ..renderers.catalog import CatalogMetadata
@@ -23,7 +23,7 @@ from .provider import ProviderError, StructuredProvider
 from .checkpoints import RunProvider, provider_identity
 
 
-class PublicationValidationError(ValueError):
+class PublicationValidationError(ConstraintError):
     """A fixed application-authored constraint message, safe to show in errors."""
 
 
@@ -105,7 +105,10 @@ _INSTRUCTIONS_EN = {
         "and 2-4 short unique English topic tags (1-3 words each). Do not use platform names (YouTube, Bilibili), file formats, or dates."
     ),
 }
-_LABELS = {"reading": "简短摘要和编号目录", "mindmap": "思维导图", "quotes": "金句卡片", "catalog": "书架分类和标签"}
+_LABELS = {
+    "reading": "short summary and numbered outline", "mindmap": "mindmap",
+    "quotes": "quote cards", "catalog": "bookshelf category and tags",
+}
 
 
 class _Choice(BaseModel):
@@ -174,7 +177,10 @@ def _make_catalog(value: dict) -> CatalogMetadata:
     proposal = _Catalog.model_validate(value)
     tags = [tag.strip() for tag in proposal.tags]
     if any(not tag or len(tag) > 60 for tag in tags) or len({tag.casefold() for tag in tags}) != len(tags):
-        raise PublicationValidationError("书架标签必须简短、非空且不重复")
+        raise PublicationValidationError(
+            "Bookshelf tags must be short, non-empty and unique",
+            prompt_hint='书架标签必须简短、非空且不重复',
+        )
     return CatalogMetadata(category=proposal.category, tags=tags)
 
 
@@ -231,11 +237,13 @@ def _make_overview(value: dict, starts: list[int]) -> ReadingOverview:
     indices = [item.index for item in proposal.sections]
     if not starts or any(index < 0 or index >= len(starts) for index in indices):
         raise PublicationValidationError(
-            f"目录索引超出候选范围（有效范围 0~{max(len(starts) - 1, 0)}，收到 {indices}）"
+            f"Outline index is outside the candidate range (valid range 0-{max(len(starts) - 1, 0)}, received {indices})",
+            prompt_hint=f'目录索引超出候选范围（有效范围 0~{max(len(starts) - 1, 0)}，收到 {indices}）',
         )
     if indices != sorted(set(indices)):
         raise PublicationValidationError(
-            f"目录索引必须按严格递增顺序排列且不重复（收到 {indices}）"
+            f"Outline indexes must be strictly increasing and unique (received {indices})",
+            prompt_hint=f'目录索引必须按严格递增顺序排列且不重复（收到 {indices}）',
         )
     return ReadingOverview(lead=proposal.lead, sections=[
         ReadingSection(start_segment_index=starts[item.index], title=item.title, label=item.label, summary=item.summary)
@@ -245,7 +253,10 @@ def _make_overview(value: dict, starts: list[int]) -> ReadingOverview:
 
 def _make_mindmap(value: dict) -> str:
     if not isinstance(value, dict):
-        raise PublicationValidationError("思维导图必须是 JSON 对象")
+        raise PublicationValidationError(
+            "The mindmap must be a JSON object",
+            prompt_hint='思维导图必须是 JSON 对象',
+        )
     if "nodes" not in value:
         # Older adapters and already-created presentation proposals remain valid.
         proposal = _LegacyMindMap.model_validate(value)
@@ -260,14 +271,18 @@ def _make_mindmap(value: dict) -> str:
         for index, node in enumerate(proposal.nodes, 1):
             if node.parent >= index:
                 raise PublicationValidationError(
-                    f"思维导图父节点必须先于子节点，不能自引用或循环（第 {index} 个节点 parent={node.parent}）"
+                    f"Mindmap parent nodes must come before their children and cannot reference themselves or form a loop (node {index}, parent={node.parent})",
+                    prompt_hint=f'思维导图父节点必须先于子节点，不能自引用或循环（第 {index} 个节点 parent={node.parent}）',
                 )
             children[node.parent].append(index)
         headings = []
 
         def walk(index: int, depth: int) -> None:
             if depth > 6:
-                raise PublicationValidationError(f"思维导图最多六层，请合并重复或过细的节点（第 {index} 个节点超出层级）")
+                raise PublicationValidationError(
+                    f"The mindmap allows at most six levels; merge duplicate or overly detailed nodes (node {index} exceeds the depth limit)",
+                    prompt_hint=f'思维导图最多六层，请合并重复或过细的节点（第 {index} 个节点超出层级）',
+                )
             headings.append((depth, labels[index]))
             for child in children[index]:
                 walk(child, depth + 1)
@@ -277,15 +292,21 @@ def _make_mindmap(value: dict) -> str:
     for node_no, (level, text) in enumerate(headings):
         label = text.strip()
         if not label or len(label.splitlines()) != 1:
-            raise PublicationValidationError(f"思维导图节点必须是非空单行文本（第 {node_no} 个节点无效）")
+            raise PublicationValidationError(
+                f"Mindmap nodes must be non-empty single-line text (node {node_no} is invalid)",
+                prompt_hint=f'思维导图节点必须是非空单行文本（第 {node_no} 个节点无效）',
+            )
         if len(label) > 100:
-            raise PublicationValidationError(f"思维导图每个节点最多 100 字（第 {node_no} 个节点当前 {len(label)} 字）")
+            raise PublicationValidationError(
+                f"Each mindmap node can have at most 100 characters (node {node_no} currently has {len(label)})",
+                prompt_hint=f'思维导图每个节点最多 100 字（第 {node_no} 个节点当前 {len(label)} 字）',
+            )
         lines.append(f"{'#' * level} {label}\n")
     markdown = "".join(lines)
     try:
         validate_mindmap(markdown)
-    except ValueError as exc:
-        raise PublicationValidationError(str(exc)) from exc
+    except ConstraintError as exc:
+        raise PublicationValidationError(str(exc), prompt_hint=exc.prompt_hint) from exc
     return markdown
 
 
@@ -298,11 +319,13 @@ def _make_mindmap_links(value: dict, starts: list[int], note: NoteDocument, mark
     for number, node in enumerate(proposal.nodes, 1):
         if node.parent >= number:
             raise PublicationValidationError(
-                f"思维导图父节点必须先于子节点，不能自引用或循环（第 {number} 个节点 parent={node.parent}）"
+                f"Mindmap parent nodes must come before their children and cannot reference themselves or form a loop (node {number}, parent={node.parent})",
+                prompt_hint=f'思维导图父节点必须先于子节点，不能自引用或循环（第 {number} 个节点 parent={node.parent}）',
             )
         if node.index is not None and node.index >= len(starts):
             raise PublicationValidationError(
-                f"思维导图来源索引必须在当前原文候选范围内（第 {number} 个节点 index={node.index}，有效范围 0~{len(starts) - 1}）"
+                f"Mindmap source indexes must be within the current transcript candidates (node {number}, index={node.index}, valid range 0-{len(starts) - 1})",
+                prompt_hint=f'思维导图来源索引必须在当前原文候选范围内（第 {number} 个节点 index={node.index}，有效范围 0~{len(starts) - 1}）',
             )
         children[node.parent].append(number)
     links = []
@@ -321,7 +344,10 @@ def _make_mindmap_links(value: dict, starts: list[int], note: NoteDocument, mark
     result = MindmapLinks(map_hash=mindmap_digest(markdown), source_hash=mindmap_source_digest(note.transcript),
                           links=links)
     if len(result.verified(markdown, note.transcript)) != len(links):
-        raise PublicationValidationError("思维导图来源索引与当前文稿不一致")
+        raise PublicationValidationError(
+            "The mindmap source indexes do not match the current transcript",
+            prompt_hint='思维导图来源索引与当前文稿不一致',
+        )
     return result
 
 
@@ -330,11 +356,17 @@ def _make_quotes(
     progress: ProgressCallback | None,
 ) -> QuoteCards:
     if not isinstance(value, list) or len(value) > len(spans):
-        raise PublicationValidationError(f"金句必须来自本次原文候选，不可超过候选数量（最多 {len(spans)} 条）")
+        raise PublicationValidationError(
+            f"Quotes must come from this run's transcript candidates and cannot exceed their number (at most {len(spans)})",
+            prompt_hint=f'金句必须来自本次原文候选，不可超过候选数量（最多 {len(spans)} 条）',
+        )
     choices = [_Quote.model_validate(item) for item in value]
     indices = [item.index for item in choices]
     if len(set(indices)) != len(indices) or any(index >= len(spans) for index in indices):
-        raise PublicationValidationError(f"金句索引重复或超出原文选段范围（有效范围 0~{len(spans) - 1}）")
+        raise PublicationValidationError(
+            f"Quote indexes are duplicated or outside the transcript excerpt range (valid range 0-{len(spans) - 1})",
+            prompt_hint=f'金句索引重复或超出原文选段范围（有效范围 0~{len(spans) - 1}）',
+        )
     raw = note.transcript
     cards = []
     fallback = 0
@@ -356,14 +388,14 @@ def _make_quotes(
     result = QuoteCards(cards=cards)
     result.verify_source(raw)
     if fallback:
-        report(progress, "quote_warning", f"有 {fallback} 段金句沿用原文，避免 AI 改写")
+        report(progress, "quote_warning", f"Kept the original wording for {fallback} quote(s) to avoid AI rewriting")
     return result
 
 
-def _validation_hint(exc: Exception, *, prefix: str = "") -> str:
+def _validation_hint(exc: Exception, *, prefix: str = "", for_prompt: bool = False) -> str:
     """Return a content-free constraint summary for a single corrective retry."""
     if isinstance(exc, PublicationValidationError):
-        return str(exc)
+        return exc.prompt_hint if for_prompt else str(exc)
     if isinstance(exc, ValidationError):
         parts = []
         for item in exc.errors()[:4]:
@@ -374,8 +406,12 @@ def _validation_hint(exc: Exception, *, prefix: str = "") -> str:
             kind = str(item.get("type", "invalid"))
             parts.append(f"{location} ({kind})")
         if parts:
-            return "字段不符合 Schema 或长度/类型约束：" + "；".join(parts)
-    return "返回结果不符合 JSON Schema、索引顺序或长度约束"
+            if for_prompt:
+                return "字段不符合 Schema 或长度/类型约束：" + "；".join(parts)
+            return "Fields do not match the schema or length/type constraints: " + "; ".join(parts)
+    if for_prompt:
+        return "返回结果不符合 JSON Schema、索引顺序或长度约束"
+    return "The result does not match the JSON Schema, index order or length constraints"
 
 
 class _PartialPublicationValidation(ValueError):
@@ -385,7 +421,7 @@ class _PartialPublicationValidation(ValueError):
         self.accepted_raw = accepted_raw
         self.accepted_values = accepted_values
         self.field_errors = field_errors
-        super().__init__("；".join(f"{name}：{err}" for name, err in field_errors.items()))
+        super().__init__("; ".join(f"{name}: {err}" for name, err in field_errors.items()))
 
 
 def _checkpoint_path(cache_dir, provider, prompt: str, schema: dict) -> Path | None:
@@ -396,17 +432,17 @@ def _checkpoint_path(cache_dir, provider, prompt: str, schema: dict) -> Path | N
                                     ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     folder = Path(cache_dir)
     if folder.is_symlink():
-        raise LinkReadError("模型批次缓存不可使用符号链接")
+        raise LinkReadError("The model batch cache cannot be a symbolic link")
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = folder / (fingerprint + ".json")
     if path.is_symlink():
-        raise LinkReadError("模型批次缓存不可使用符号链接")
+        raise LinkReadError("The model batch cache cannot be a symbolic link")
     return path
 
 
 def _execute_publication(provider, prompt: str, schema: dict, validate, *, timeout_seconds: int, cancel=None):
     if cancel is not None and cancel.is_set():
-        raise LinkReadError("生成已取消", code="cancelled")
+        raise LinkReadError("Generation was cancelled", code="cancelled")
     if isinstance(provider, RunProvider):
         return provider.execute(prompt, schema, validate, timeout_seconds=timeout_seconds, stage="publication", cancel=cancel)
     extra = {"cancel": cancel} if cancel is not None and getattr(provider, "supports_cancel", False) else {}
@@ -489,18 +525,27 @@ def complete_extras(
 
     def validate_fields(result, fields: list[str]) -> tuple[dict, dict, dict[str, PublicationValidationError]]:
         if not isinstance(result, dict):
-            err = PublicationValidationError("返回结果必须是 JSON 对象")
+            err = PublicationValidationError(
+                "The result must be a JSON object",
+                prompt_hint='返回结果必须是 JSON 对象',
+            )
             return {}, {}, {name: err for name in fields}
         extra_keys = set(result.keys()) - set(fields)
         if extra_keys:
-            err = PublicationValidationError("返回字段必须与待生成的数据一致")
+            err = PublicationValidationError(
+                "The returned fields must match the data to be generated",
+                prompt_hint='返回字段必须与待生成的数据一致',
+            )
             return {}, {}, {name: err for name in fields}
         accepted_raw: dict = {}
         accepted_values: dict = {}
         field_errors: dict[str, PublicationValidationError] = {}
         for name in fields:
             if name not in result:
-                field_errors[name] = PublicationValidationError(f"缺少必填字段 {name}")
+                field_errors[name] = PublicationValidationError(
+                    f"Missing required field {name}",
+                    prompt_hint=f'缺少必填字段 {name}',
+                )
                 continue
             raw_value = result[name]
             try:
@@ -516,7 +561,10 @@ def complete_extras(
                     accepted_values["catalog"] = _make_catalog(raw_value)
                 accepted_raw[name] = raw_value
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
-                field_errors[name] = PublicationValidationError(_validation_hint(exc, prefix=name))
+                field_errors[name] = PublicationValidationError(
+                    _validation_hint(exc, prefix=name),
+                    prompt_hint=_validation_hint(exc, prefix=name, for_prompt=True),
+                )
         return accepted_raw, accepted_values, field_errors
 
     def assemble(values: dict) -> ArticleExtras:
@@ -529,8 +577,8 @@ def complete_extras(
         )
 
     base_prompt, base_schema = build_prompt_and_schema(missing)
-    labels = "、".join(_LABELS[name] for name in missing)
-    report(progress, "article_ai", f"AI 正在生成{labels}（一次调用）")
+    labels = ", ".join(_LABELS[name] for name in missing)
+    report(progress, "article_ai", f"AI is generating {labels} (one call)")
 
     cache_path = _checkpoint_path(cache_dir, provider, base_prompt, base_schema)
     if cache_path is not None and cache_path.is_file() and cache_path.stat().st_size < 8 * 1024**2:
@@ -540,7 +588,7 @@ def complete_extras(
             if not cached_errors:
                 if isinstance(provider, RunProvider):
                     provider.cache_hit("publication")
-                report(progress, "publication_done", f"{labels}已整理完成")
+                report(progress, "publication_done", f"Finished preparing {labels}")
                 return assemble(cached_values)
         except (OSError, ValueError, TypeError, KeyError):
             pass
@@ -574,19 +622,23 @@ def complete_extras(
             pending = [name for name in missing if name in field_errors]
 
         while pending:
-            retry_labels = "、".join(_LABELS[name] for name in pending)
-            hint = "；".join(f"{name}：{field_errors[name]}" for name in pending)
-            report(progress, "article_ai", f"{retry_labels}未通过结构校验（{hint}），正在按约束重试一次")
+            retry_labels = ", ".join(_LABELS[name] for name in pending)
+            hint = "; ".join(f"{name}: {field_errors[name]}" for name in pending)
+            report(
+                progress, "article_ai",
+                f"Structure validation failed for {retry_labels} ({hint}); retrying once with the constraints",
+            )
+            prompt_hint = "；".join(f"{name}：{field_errors[name].prompt_hint}" for name in pending)
             sub_prompt, sub_schema = build_prompt_and_schema(pending)
             if english_prompt:
                 retry_prompt = (
-                    f"[Schema Retry] The previous response failed validation ({hint}). "
+                    f"[Schema Retry] The previous response failed validation ({prompt_hint}). "
                     "Fix every issue, keep all generated text strictly in English, ensure every required field, length limit, and index constraint is satisfied, and return a single valid JSON object.\n"
                     + sub_prompt
                 )
             else:
                 retry_prompt = (
-                    f"【格式修正重试】上次返回未通过校验（{hint}）。"
+                    f"【格式修正重试】上次返回未通过校验（{prompt_hint}）。"
                     "请严格按 JSON Schema 修正上述问题，确保所有必填字段齐全、长度和索引在允许范围内，只返回单个 JSON 对象。\n"
                     + sub_prompt
                 )
@@ -607,24 +659,24 @@ def complete_extras(
                     # Progress made on a multi-field retry: allow one focused retry on remaining field(s).
                     pending = next_pending
                     continue
-                reason = "；".join(f"{name}：{field_errors[name]}" for name in next_pending)
-                failed_labels = "、".join(_LABELS[name] for name in next_pending)
+                reason = "; ".join(f"{name}: {field_errors[name]}" for name in next_pending)
+                failed_labels = ", ".join(_LABELS[name] for name in next_pending)
                 raise ProviderError(
-                    f"生成{failed_labels}失败：{reason}",
+                    f"Failed to generate {failed_labels}: {reason}",
                     code="model_output_invalid", stage="publication",
                 ) from partial
 
         completed = assemble(accepted_values)
         if cache_path is not None:
             write_text(cache_path, json.dumps(accepted_raw, ensure_ascii=False, separators=(",", ":")))
-        report(progress, "publication_done", f"{labels}已整理完成")
+        report(progress, "publication_done", f"Finished preparing {labels}")
         return completed
     except ProviderError as exc:
-        if str(exc).startswith("生成"):
+        if isinstance(exc.__cause__, _PartialPublicationValidation):
             raise
-        raise ProviderError(f"生成{labels}失败：{exc}", code=exc.code,
+        raise ProviderError(f"Failed to generate {labels}: {exc}", code=exc.code,
                             stage=exc.stage or "publication", retryable=exc.retryable, action=exc.action) from exc
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         reason = _validation_hint(exc)
-        raise ProviderError(f"生成{labels}失败：{reason}",
+        raise ProviderError(f"Failed to generate {labels}: {reason}",
                             code="model_output_invalid", stage="publication") from exc

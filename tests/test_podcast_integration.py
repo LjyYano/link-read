@@ -65,7 +65,7 @@ def test_absent_podcast_subtitles_require_explicit_asr_and_keep_cache_options(tm
         return document(asr=True)
     monkeypatch.setattr(apple, "extract_apple_podcasts", unavailable)
     monkeypatch.setattr(asr_pipeline, "transcribe_video", transcribe)
-    with pytest.raises(SubtitleUnavailableError, match="开启语音识别"):
+    with pytest.raises(SubtitleUnavailableError, match="No usable subtitles are available for this source. Import subtitles or enable speech recognition in Settings."):
         pipeline.extract(URL)
     assert calls == []
     config = AsrConfig(token="test-token")
@@ -86,7 +86,7 @@ def test_podcast_fetch_errors_never_trigger_asr(monkeypatch, message):
 
 def test_podcast_rejects_cookie_options_before_extraction(monkeypatch):
     monkeypatch.setattr(apple, "extract_apple_podcasts", lambda *a, **k: pytest.fail("Unexpected request"))
-    with pytest.raises(UnsupportedSourceError, match="仅适用于 YouTube"):
+    with pytest.raises(UnsupportedSourceError, match="Cookie options apply only to YouTube HTTPS videos"):
         pipeline.extract(URL, cookies_from_browser="chrome")
 
 
@@ -169,5 +169,5 @@ def test_desktop_podcast_runs_ai_archives_exports_and_rejects_duplicate(tmp_path
     assert status == 0 and "**原节目**" in exported[-1]["text"]
     previous_calls = len(provider.calls)
     status, duplicate = invoke(monkeypatch, capsys, tmp_path, "generate", URL.replace("/cn/", "/us/"))
-    assert status == 1 and "已存在" in duplicate[-1]["message"]
+    assert status == 1 and "This article already exists. Confirm regenerating and replacing it" in duplicate[-1]["message"]
     assert len(provider.calls) == previous_calls

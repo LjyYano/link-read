@@ -266,7 +266,7 @@ def test_parallel_failure_preserves_input_and_returns_no_partial_result(monkeypa
     )
     original = document.model_dump_json()
     operation = enrich if command == "enrich" else polish_reading
-    with pytest.raises(ProviderError, match="结构"):
+    with pytest.raises(ProviderError, match="index constraints|invalid structure"):
         operation(document, Provider(), max_chars=1000, workers=2)
     # No third chunk is scheduled after chunk 2 fails (enrich retries chunk 2 once).
     assert seen == {source.segments[0].text, source.segments[1].text}

@@ -174,7 +174,7 @@ def test_invalid_ai_references_fail_without_writing_anything(bad):
             data = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
             data.update(bad)
             return data
-    with pytest.raises(ProviderError, match="索引约束"):
+    with pytest.raises(ProviderError, match="index constraints"):
         enrich(make_transcript(num=20), BadProvider())
 
 
@@ -251,9 +251,9 @@ def test_enrich_persistent_validation_error_reports_specific_safe_reason():
         enrich(make_transcript(num=20, text="秘密字幕文本"), StillTooLongHighlight())
     assert caught.value.code == "model_output_invalid"
     assert caught.value.stage == "analysis"
-    assert "索引约束" in str(caught.value)
+    assert "index constraints" in str(caught.value)
     assert "[0, 16]" in str(caught.value)
-    assert "16 句连续字幕" in str(caught.value)
+    assert "at most 16 consecutive subtitle lines" in str(caught.value)
     assert "秘密字幕文本" not in str(caught.value)
 
 
@@ -445,7 +445,7 @@ def test_invalid_article_data_preserves_note_and_retry_only_generates_extras(tmp
     raw_path = tmp_path / 'archived.json'
     raw_path.write_text(make_transcript().model_dump_json(), encoding='utf-8')
     bad = BadPublication()
-    with pytest.raises(ProviderError, match='金句索引重复或超出'):
+    with pytest.raises(ProviderError, match=r"Quote indexes are duplicated or outside the transcript excerpt range \(valid range 0-.+?"):
         generate_article(str(raw_path), bad, library=tmp_path/'library', site=tmp_path/'site')
     folder = tmp_path / 'library' / '重要内容 [youtube-1-Fo8McCD9w]'
     assert {path.name for path in folder.iterdir() if not path.name.startswith('.')} == {'transcript.json', 'note.json'}
@@ -596,7 +596,7 @@ def test_publication_accepts_english_lengths_and_retries_only_failed_fields(tmp_
     assert provider.pub_schemas[1] == ['reading']
     assert '【格式修正重试】' in provider.pub_prompts[1]
     assert '目录索引超出候选范围' in provider.pub_prompts[1]
-    assert any(event.stage == 'article_ai' and '目录索引超出候选范围' in event.message for event in events)
+    assert any(event.stage == 'article_ai' and 'Outline index is outside the candidate range' in event.message for event in events)
     assert len(extras.reading.lead) > 180
     assert len(extras.reading.sections[0].summary) > 160
     assert len(extras.reading.sections[0].label) > 30
@@ -719,5 +719,5 @@ def test_cli_failure_and_timeout(monkeypatch):
     def fake_timeout(cmd, *, input, text, encoding, errors, cwd, env, stdout, stderr, timeout, check):
         raise subprocess.TimeoutExpired(cmd,timeout)
     monkeypatch.setattr('linkread_desktop.ai.provider.subprocess.run',fake_timeout)
-    with pytest.raises(ProviderError,match='超过 23 秒'):
+    with pytest.raises(ProviderError,match="exceeded 23 seconds"):
         CodexProvider().generate('test',CHUNK_SCHEMA,timeout_seconds=23)

@@ -94,7 +94,7 @@ def group_source_blocks(note: NoteDocument, *, max_chars: int | None = None) -> 
     if max_chars is None:
         max_chars = 850 if _latin_heavy([cue.text for cue in segments]) else 520
     if not 150 <= max_chars <= 3000:
-        raise LinkReadError("阅读段落 max_chars 需要在 150 到 3000 之间")
+        raise LinkReadError("Reading paragraph max_chars must be between 150 and 3000")
     chapter_at = {c.start_segment_index: c.title for c in note.analysis.chapters}
     title = ""
     result: list[_SourceBlock] = []
@@ -176,7 +176,7 @@ def _request_blocks(blocks: list[_SourceBlock], budget: int) -> tuple[list[_Sour
                     cut = boundaries[-1]
             piece = _SourceBlock(block.start, block.end, remaining[:cut], block.chapter)
             if len(_block_json(piece, 999999)) + 2 > budget:
-                raise LinkReadError("校对段落元数据超过批次上限")
+                raise LinkReadError("Proofreading paragraph metadata exceeds the batch limit")
             work.append(piece)
             owners.append(owner)
             remaining = remaining[cut:]
@@ -191,11 +191,11 @@ def _reassemble_blocks(raw, owners, processed):
     result = []
     for index, (block, fragments) in enumerate(zip(raw, grouped)):
         if "".join(piece.text for piece, _, _ in fragments) != block.text:
-            raise ProviderError("校对分片没有完整覆盖原始段落")
+            raise ProviderError("The proofreading fragments do not fully cover the original paragraph")
         valid = all(ok for _, _, ok in fragments)
         text = "".join(edit.text for _, edit, _ in fragments) if valid else block.text
         if lexical_content(text) != lexical_content(block.text):
-            raise ProviderError("校对分片重组后与原文不一致")
+            raise ProviderError("The reassembled proofreading fragments do not match the original text")
         first = fragments[0][1]
         # Preserve sparse navigation headings; optional emphasis from older
         # compatible providers/checkpoints can still be loaded and validated.
@@ -278,7 +278,7 @@ def _call(provider: StructuredProvider, blocks: list[_SourceBlock], *, title: st
         # The caller retries only these altered paragraphs. Never cache them.
         return exc.edits
     except (ValidationError, ValueError) as exc:
-        raise ProviderError(f"阅读校对第 {position}/{count} 批结构不合法",
+        raise ProviderError(f"Reading proofreading batch {position}/{count} has an invalid structure",
                             code="model_output_invalid", stage="polish") from exc
 
 
@@ -293,11 +293,11 @@ def _verified_repair_cache_path(cache_dir: Path | None, provider: StructuredProv
     ], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     folder = Path(cache_dir)
     if folder.is_symlink():
-        raise LinkReadError("模型批次缓存不可使用符号链接")
+        raise LinkReadError("The model batch cache cannot be a symbolic link")
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = folder / (fingerprint + ".json")
     if target.is_symlink():
-        raise LinkReadError("模型批次缓存不可使用符号链接")
+        raise LinkReadError("The model batch cache cannot be a symbolic link")
     return target
 
 
@@ -351,15 +351,17 @@ def polish_reading(
     whitespace. Invalid blocks are retried once and then visibly marked as raw.
     """
     if not 10 <= timeout_seconds <= 7200:
-        raise LinkReadError("--timeout 需要在 10 到 7200 秒之间")
+        raise LinkReadError("--timeout must be between 10 and 7200 seconds")
     if not 1000 <= max_chars <= 50000:
-        raise LinkReadError("--max-chars 需要在 1000 到 50000 之间")
+        raise LinkReadError("--max-chars must be between 1000 and 50000")
     raw = group_source_blocks(note)
     budget = polish_batch_budget(raw, max_chars)
     work, owners = _request_blocks(raw, budget)
     batches = _batches(work, max_chars=budget)
     total = len(batches)
-    report(progress, "polish_start", f"开始全文标点校对：{len(raw)} 个阅读段落，{total} 批，并发 {min(workers, total)}",
+    report(progress, "polish_start",
+           f"Starting transcript proofreading: {len(raw)} reading paragraphs in {total} batches, "
+           f"concurrency {min(workers, total)}",
            completed=0, total=total)
 
     def process_batch(position: int, batch: list[_SourceBlock]) -> list[tuple[_SourceBlock, _Edit, bool]]:
@@ -374,7 +376,8 @@ def polish_reading(
         editable = [i for i, block in enumerate(batch) if lexical_content(block.text)]
         if not editable:
             return [(block, _Edit(index=i, text=block.text, subheading=None), False) for i, block in enumerate(batch)]
-        report(progress, "polish_batch", f"已调度校对批次 {position}/{len(batches)}（{len(batch)} 个文本片段）")
+        report(progress, "polish_batch",
+               f"Scheduled proofreading batch {position}/{len(batches)} ({len(batch)} text segments)")
         editable_blocks = [batch[i] for i in editable]
         editable_edits = _call(provider, editable_blocks, title=note.transcript.source.title,
                                position=position, count=len(batches), timeout_seconds=timeout_seconds,
@@ -382,10 +385,11 @@ def polish_reading(
         edits = [_Edit(index=i, text=block.text, subheading=None) for i, block in enumerate(batch)]
         for i, edit in zip(editable, editable_edits):
             edits[i] = edit.model_copy(update={"index": i})
-        report(progress, "polish_verify", f"第 {position}/{total} 批已收到结果，正在核对原文文字")
+        report(progress, "polish_verify", f"Batch {position}/{total}: Result received; checking the original wording")
         invalid = [i for i in editable if lexical_content(edits[i].text or "") != lexical_content(batch[i].text)]
         if invalid:
-            report(progress, "polish_retry", f"第 {position}/{total} 批中有 {len(invalid)} 段被 AI 改动了文字，正在重新补标点")
+            report(progress, "polish_retry",
+                   f"Batch {position}/{total}: The AI changed the wording of {len(invalid)} paragraphs; adding punctuation again")
             subset = [batch[i] for i in invalid]
             repaired = _call(provider, subset, title=note.transcript.source.title,
                              position=position, count=len(batches), timeout_seconds=timeout_seconds,
@@ -404,7 +408,7 @@ def polish_reading(
         return verified
 
     def batch_complete(position: int, completed: int) -> None:
-        report(progress, "polish_done", f"第 {position}/{total} 批完成", completed=completed, total=total)
+        report(progress, "polish_done", f"Batch {position}/{total}: Complete", completed=completed, total=total)
 
     processed = ordered_batches(batches, process_batch, workers=workers, on_complete=batch_complete, cancel=cancel)
     all_edits = _reassemble_blocks(raw, owners, [item for batch in processed for item in batch])
@@ -430,8 +434,11 @@ def polish_reading(
         ))
     fallback = sum(not x.edited for x in paragraphs)
     if fallback:
-        report(progress, "polish_warning", f"有 {fallback} 段沿用原字幕，避免 AI 改写；内容没有删减")
-    report(progress, "polish_complete", f"正文整理完成：{len(paragraphs) - fallback} 段已校对，{fallback} 段沿用原字幕")
+        report(progress, "polish_warning",
+               f"Kept the original subtitles for {fallback} paragraphs to avoid AI rewriting; no content was removed")
+    report(progress, "polish_complete",
+           f"Proofreading complete: {len(paragraphs) - fallback} paragraphs proofread, "
+           f"{fallback} kept from the original subtitles")
     result = note.model_copy(deep=True)
     result.analysis.reading_paragraphs = paragraphs
     result.prompt_version = "2"

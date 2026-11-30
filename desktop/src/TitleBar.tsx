@@ -45,16 +45,16 @@ export function TitleBar({
   readerActionsRef?: Ref<HTMLDivElement>
 }) {
   const themeLabel = themeMode === "system"
-    ? tr("外观：跟随系统")
-    : themeMode === "dark" ? tr("外观：深色") : tr("外观：浅色")
-  const tasksTooltip = tr("任务中心{0}", unreadTasks ? tr(" · {0} 条记录需要查看", unreadTasks) : "")
+    ? tr("Appearance: System")
+    : themeMode === "dark" ? tr("Appearance: Dark") : tr("Appearance: Light")
+  const tasksTooltip = tr("Task center{0}", unreadTasks ? tr(" · {0} to review", unreadTasks) : "")
 
   return (
     <header className={`titlebar titlebar-${screen}`}>
       <div className="titlebar-drag" onMouseDown={event => {
         if (!isTauri()) return
         void titlebarMouseDown(event, getCurrentWindow()).catch(() => {
-          console.warn(tr("窗口拖动或缩放操作未完成"))
+          console.warn(tr("Could not drag or resize the window"))
         })
       }} />
       <div className="titlebar-leading">
@@ -62,26 +62,26 @@ export function TitleBar({
           <button
             className="titlebar-back"
             type="button"
-            aria-label={tr("返回")}
-            data-tooltip={tr("返回")}
+            aria-label={tr("Back")}
+            data-tooltip={tr("Back")}
             onClick={onBackFromSettings}
           >
             <ChevronLeft size={17} strokeWidth={2.1} aria-hidden="true" />
-            <span>{tr("返回")}</span>
+            <span>{tr("Back")}</span>
           </button>
         )}
         {screen === "reader" && <div className="titlebar-slot" ref={readerLeadingRef} />}
       </div>
       <div className="titlebar-center">
         {(screen === "create" || screen === "library") && (
-          <nav className="titlebar-segmented" aria-label={tr("主视图")}>
+          <nav className="titlebar-segmented" aria-label={tr("Main views")}>
             <button
               type="button"
               className={screen === "create" ? "is-active" : undefined}
               aria-current={screen === "create" ? "page" : undefined}
               onClick={() => onNavigate("create")}
             >
-              {tr("首页")}
+              {tr("Home")}
             </button>
             <button
               type="button"
@@ -89,12 +89,12 @@ export function TitleBar({
               aria-current={screen === "library" ? "page" : undefined}
               onClick={() => onNavigate("library")}
             >
-              {tr("书架")}
+              {tr("Library")}
             </button>
           </nav>
         )}
         {screen === "settings" && (
-          <span className="titlebar-page-title">{tr("设置")}</span>
+          <span className="titlebar-page-title">{tr("Settings")}</span>
         )}
         {screen === "reader" && <div className="titlebar-slot titlebar-slot-center" ref={readerCenterRef} />}
       </div>
@@ -109,47 +109,47 @@ export function TitleBar({
           <button
             className="titlebar-update-pill"
             type="button"
-            aria-label={tr("立即升级到 LinkRead {0}", updateStatus.release.version)}
-            data-tooltip={tr("LinkRead {0} 已下载就绪，点击立即升级并重启", updateStatus.release.version)}
+            aria-label={tr("Upgrade to LinkRead {0}", updateStatus.release.version)}
+            data-tooltip={tr("LinkRead {0} is downloaded and ready. Click to upgrade and restart.", updateStatus.release.version)}
             onClick={onUpdateAction}
           >
             <ArrowUpCircle size={14} aria-hidden="true" />
-            <span>{tr("立即升级")}</span>
+            <span>{tr("Upgrade")}</span>
           </button>
         )}
         {onUpdateAction && updateStatus?.kind === "downloading" && (
           <button
             className="titlebar-update-pill is-downloading"
             type="button"
-            aria-label={tr("正在后台下载 LinkRead {0}", updateStatus.release.version)}
+            aria-label={tr("Downloading LinkRead {0} in background", updateStatus.release.version)}
             data-tooltip={updateStatus.progress.percent !== null
-              ? tr("正在后台下载 LinkRead {0} ({1}%)", updateStatus.release.version, updateStatus.progress.percent)
-              : tr("正在后台下载 LinkRead {0}", updateStatus.release.version)}
+              ? tr("Downloading LinkRead {0} in background ({1}%)", updateStatus.release.version, updateStatus.progress.percent)
+              : tr("Downloading LinkRead {0} in background", updateStatus.release.version)}
             onClick={onUpdateAction}
           >
             <LoaderCircle size={13} className="spin" aria-hidden="true" />
-            <span>{updateStatus.progress.percent !== null ? `${updateStatus.progress.percent}%` : tr("下载中")}</span>
+            <span>{updateStatus.progress.percent !== null ? `${updateStatus.progress.percent}%` : tr("Downloading")}</span>
           </button>
         )}
         {onUpdateAction && updateStatus?.kind === "available" && (
           <button
             className="titlebar-update-pill is-available"
             type="button"
-            aria-label={tr("发现新版本 LinkRead {0}", updateStatus.release.version)}
-            data-tooltip={tr("发现新版本 LinkRead {0}，点击查看更新", updateStatus.release.version)}
+            aria-label={tr("LinkRead {0} is Available", updateStatus.release.version)}
+            data-tooltip={tr("LinkRead {0} is available. Click to view update.", updateStatus.release.version)}
             onClick={onUpdateAction}
           >
             <ArrowUpCircle size={14} aria-hidden="true" />
-            <span>{tr("新版本")}</span>
+            <span>{tr("Update")}</span>
           </button>
         )}
         <button
           className="icon-button titlebar-tasks"
           type="button"
           aria-label={tr(
-            "任务中心{0}{1}",
-            taskCount ? tr("，{0} 个活动任务", taskCount) : "",
-            unreadTasks ? tr("，{0} 条未查看", unreadTasks) : "",
+            "Task center{0}{1}",
+            taskCount ? tr(", {0} active", taskCount) : "",
+            unreadTasks ? tr(", {0} unreviewed", unreadTasks) : "",
           )}
           data-tooltip={tasksTooltip}
           onClick={event => {
@@ -166,8 +166,8 @@ export function TitleBar({
         <button
           className="icon-button"
           type="button"
-          aria-label={tr("快速打开")}
-          data-tooltip={tr("快速打开（⌘K / Ctrl+K）")}
+          aria-label={tr("Quick open")}
+          data-tooltip={tr("Quick open (⌘K / Ctrl+K)")}
           onClick={onQuickOpen}
         >
           <Search size={16} aria-hidden="true" />
@@ -190,8 +190,8 @@ export function TitleBar({
             <button
               className="icon-button titlebar-settings"
               type="button"
-              aria-label={tr("设置")}
-              data-tooltip={tr("设置")}
+              aria-label={tr("Settings")}
+              data-tooltip={tr("Settings")}
               onClick={onSettings}
             >
               <SettingsIcon size={16} aria-hidden="true" />

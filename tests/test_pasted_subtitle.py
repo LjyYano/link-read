@@ -19,7 +19,6 @@ def test_pasted_subtitles_are_validated_without_generating_or_logging_content(
     file = tmp_path / f"pasted.{suffix}"
     file.write_text(text, encoding="utf-8")
     library = tmp_path / "library"
-    monkeypatch.setenv("LINKREAD_UI_LANGUAGE", "en")
     monkeypatch.setattr(sys, "argv", ["sidecar", "--library", str(library), "validate-subtitle", "--", str(file)])
     monkeypatch.setattr(desktop, "make_provider", lambda *a, **kw: pytest.fail("Validation must not start AI"))
     result = desktop.main()

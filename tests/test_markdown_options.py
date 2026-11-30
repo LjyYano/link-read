@@ -95,5 +95,5 @@ def test_asr_provenance_and_display_metadata_survive_reading_export():
 @pytest.mark.parametrize("options", [{"content": "unknown"}, {"include_timestamped": "false"},
                                      {"include_timestamped": 0}])
 def test_invalid_options_are_rejected(options):
-    with pytest.raises(ValueError, match="无效的 Markdown"):
+    with pytest.raises(ValueError, match="Invalid Markdown"):
         render_markdown(note_document(), **options)

@@ -121,7 +121,7 @@ test("Stage C static guards: no blocking confirm, Safari 15 incompatible CSS, or
   const taskCenter = readFileSync(join(srcDir, "TaskCenter.tsx"), "utf8")
   const main = readFileSync(join(srcDir, "main.tsx"), "utf8")
   assert.doesNotMatch(jobCard, /先读原文|task-read-transcript|onPreview/)
-  assert.match(jobCard, /重试未完成部分/)
+  assert.match(jobCard, /Retry unfinished work/)
   assert.doesNotMatch(home, /\bonPreview\b/)
   assert.doesNotMatch(taskCenter, /\bonPreview\b/)
   assert.doesNotMatch(main, /\breadPreview\b|\bpreviewTaskId\b/)

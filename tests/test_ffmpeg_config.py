@@ -16,16 +16,16 @@ def test_selected_ffmpeg_path_is_exact_and_does_not_fall_back(tmp_path, monkeypa
     monkeypatch.setattr(shutil, "which", lambda _: pytest.fail("explicit path must not fall back to PATH"))
     assert ffmpeg_binary(str(tool)) == str(tool.resolve())
     tool.chmod(0o600)
-    with pytest.raises(AsrError, match="执行权限"):
+    with pytest.raises(AsrError, match="The selected FFmpeg is missing or not executable. Select the program again in Settings"):
         ffmpeg_binary(str(tool))
-    with pytest.raises(AsrError, match="不存在"):
+    with pytest.raises(AsrError, match="missing|not found"):
         ffmpeg_binary(str(tmp_path / "missing"))
 
 
 @pytest.mark.parametrize("path", ["ffmpeg", "../ffmpeg", "/tmp/ffmpeg\n-version", "/" + "x" * 4096])
 def test_invalid_selected_tool_is_rejected_before_any_process(path, monkeypatch):
     monkeypatch.setattr("linkread_desktop.asr.segments.subprocess.run", lambda *a, **kw: pytest.fail("must not launch invalid path"))
-    with pytest.raises(AsrError, match="路径无效"):
+    with pytest.raises(AsrError, match="path is invalid"):
         ffmpeg_binary(path)
 
 

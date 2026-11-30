@@ -65,7 +65,7 @@ def _validated_cli_model(model: str | None) -> str | None:
     if (len(cleaned.encode("utf-8")) > 256
             or cleaned.startswith("-")
             or any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in cleaned)):
-        raise ProviderError("模型名称无效，请检查设置", code="configuration_invalid", retryable=False, action="settings")
+        raise ProviderError("The model name is invalid. Check Settings", code="configuration_invalid", retryable=False, action="settings")
     return cleaned
 
 
@@ -76,7 +76,7 @@ def _validated_effort(effort: str | None, allowed: frozenset[str]) -> str | None
     if not cleaned:
         return None
     if cleaned not in allowed:
-        raise ProviderError("不支持的思考深度设置，请检查配置", code="configuration_invalid", retryable=False, action="settings")
+        raise ProviderError("Unsupported effort level setting. Check the configuration", code="configuration_invalid", retryable=False, action="settings")
     return cleaned
 
 
@@ -135,18 +135,18 @@ def _process(
             timeout=timeout_seconds, check=False,
         )
     except FileNotFoundError as exc:
-        raise ProviderError(f"未找到 {command[0]}；请先安装并配置对应 CLI", code="dependency_missing", retryable=False, action="setup") from exc
+        raise ProviderError(f"Could not find {command[0]}; install and configure the matching CLI first", code="dependency_missing", retryable=False, action="setup") from exc
     except subprocess.TimeoutExpired as exc:
-        raise ProviderError(f"{command[0]} 调用超过 {timeout_seconds} 秒；可使用 --timeout 增大限制", code="model_timeout") from exc
+        raise ProviderError(f"The {command[0]} call exceeded {timeout_seconds} seconds; use --timeout to raise the limit", code="model_timeout") from exc
     except OSError as exc:
-        raise ProviderError(f"启动 {command[0]} 失败：{exc}", code="provider_start_failed", retryable=False, action="setup") from exc
+        raise ProviderError(f"Could not start {command[0]}: {exc}", code="provider_start_failed", retryable=False, action="setup") from exc
 
 
 def _failure(provider: str, process: subprocess.CompletedProcess[str]) -> ProviderError:
     # Do not print full stdout: model results may contain the original transcript.
     # CLI stderr is untrusted and may contain credentials or echoed transcripts.
     # Exit status alone cannot identify authentication vs. transport failures.
-    return ProviderError(f"{provider} 返回错误（退出码 {process.returncode}），请检查工具配置或稍后重试",
+    return ProviderError(f"The {provider} CLI returned an error (exit code {process.returncode}). Check the tool configuration or try again later",
                          code="provider_exit", retryable=False, action="details")
 
 
@@ -154,9 +154,9 @@ def _json_object(payload: str, name: str) -> dict:
     try:
         result = json.loads(payload)
     except ValueError as exc:
-        raise ProviderError(f"{name} 没有返回有效 JSON；请检查 CLI 版本与模型输出", code="model_output_invalid") from exc
+        raise ProviderError(f"The {name} CLI did not return valid JSON; check the CLI version and model output", code="model_output_invalid") from exc
     if not isinstance(result, dict):
-        raise ProviderError(f"{name} 返回的 JSON 必须是对象", code="model_output_invalid")
+        raise ProviderError(f"The JSON returned by the {name} CLI must be an object", code="model_output_invalid")
     return result
 
 
@@ -173,7 +173,7 @@ class CodexProvider:
     def generate(self, prompt: str, schema: dict, *, timeout_seconds: int,
                  reasoning_effort: str | None = None) -> dict:
         if not shutil.which(self.executable):
-            raise ProviderError("没有找到 codex。请安装 Codex CLI 并完成登录", code="dependency_missing", retryable=False, action="setup")
+            raise ProviderError("Could not find codex. Install the Codex CLI and sign in", code="dependency_missing", retryable=False, action="setup")
         with TemporaryDirectory(prefix="linkread-codex-") as directory:
             schema_file = Path(directory) / "schema.json"
             answer_file = Path(directory) / "answer.json"
@@ -192,7 +192,7 @@ class CodexProvider:
             if proc.returncode != 0:
                 raise _failure(self.name, proc)
             if not answer_file.is_file():
-                raise ProviderError("Codex 未输出结构化结果文件，请检查 CLI 版本")
+                raise ProviderError("Codex did not write the structured result file. Check the CLI version")
             return _json_object(answer_file.read_text(encoding="utf-8"), self.name)
 
 
@@ -208,7 +208,7 @@ class ClaudeProvider:
     def generate(self, prompt: str, schema: dict, *, timeout_seconds: int,
                  reasoning_effort: str | None = None) -> dict:
         if not shutil.which(self.executable):
-            raise ProviderError("没有找到 claude。请安装 Claude Code，并使用合规的 API Key 配置", code="dependency_missing", retryable=False, action="setup")
+            raise ProviderError("Could not find claude. Install Claude Code and use a compliant API Key configuration", code="dependency_missing", retryable=False, action="setup")
         with TemporaryDirectory(prefix="linkread-claude-") as directory:
             cmd = [
                 self.executable, "--bare", "-p", "--output-format", "json",
@@ -225,10 +225,10 @@ class ClaudeProvider:
                 raise _failure(self.name, proc)
             envelope = _json_object(proc.stdout, self.name)
             if envelope.get("is_error"):
-                raise ProviderError("Claude 返回错误，未生成有效的结构化结果")
+                raise ProviderError("Claude returned an error and produced no valid structured result")
             result = envelope.get("structured_output")
             if not isinstance(result, dict):
-                raise ProviderError("Claude 未返回 structured_output；需要支持 --json-schema 的 Claude Code 版本")
+                raise ProviderError("Claude did not return structured_output; a Claude Code version that supports --json-schema is required")
             return result
 
 
@@ -246,4 +246,4 @@ def make_provider(name: str, *, model: str | None = None, executable: str | None
     adapter = provider_for(name, model=model, executable=executable, reasoning_effort=reasoning_effort)
     if adapter is not None:
         return adapter
-    raise ProviderError(f"--provider 仅支持 {'、'.join(tool_ids())}")
+    raise ProviderError(f"--provider supports only these tools: {', '.join(tool_ids())}")

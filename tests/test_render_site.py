@@ -131,10 +131,10 @@ def test_invalid_input_leaves_no_broken_home(tmp_path):
     (source_dir/'okay.json').write_text(make_doc().model_dump_json(), encoding='utf-8')
     (source_dir/'bad.json').write_text('{"schema_version": "2.0"}', encoding='utf-8')
     target = tmp_path/'target'
-    with pytest.raises(ExtractionError, match='不是有效的'):
+    with pytest.raises(ExtractionError, match='Not a valid LinkRead'):
         build_site(source_dir, target)
     assert not target.exists()
-    with pytest.raises(ExtractionError, match='不是有效的'):
+    with pytest.raises(ExtractionError, match='Not a valid LinkRead'):
         load_document(source_dir/'bad.json')
 
 
@@ -228,11 +228,11 @@ def test_invalid_sidecar_does_not_replace_article_or_write_site(tmp_path):
         'front': '原文里没有这一句。', 'back': '你好。 后面的字幕',
     }]}), encoding='utf-8')
 
-    with pytest.raises(LinkReadError, match='金句或上下文与原始字幕不一致'):
+    with pytest.raises(LinkReadError, match="A quote or its context does not match the original subtitles"):
         _prepared_reader(output)
     assert output.read_text(encoding='utf-8') == 'previous article'
     site = tmp_path / 'site'
-    with pytest.raises(LinkReadError, match='金句或上下文与原始字幕不一致'):
+    with pytest.raises(LinkReadError, match="A quote or its context does not match the original subtitles"):
         build_site(source, site)
     assert not site.exists()
 
@@ -303,7 +303,7 @@ def test_editorial_summary_and_outline_are_shared_by_render_and_site(tmp_path):
 
     overview['sections'][-1]['start_segment_index'] = 10
     sidecar.write_text(json.dumps(overview), encoding='utf-8')
-    with pytest.raises(LinkReadError, match='字幕索引超出'):
+    with pytest.raises(LinkReadError, match='subtitle indexes in the article contents'):
         _prepared_reader(article)
 
 

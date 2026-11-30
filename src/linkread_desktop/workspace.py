@@ -44,12 +44,12 @@ def find_workspace(root: Path, key: str) -> Path | None:
     root = root.expanduser()
     matches = [path for path in root.iterdir() if path.name.endswith(suffix)] if root.is_dir() else []
     if len(matches) > 1:
-        raise LinkReadError(f"资料库内有多个目录对应 {key}，请先合并到一个目录")
+        raise LinkReadError(f"Several library folders match {key}. Merge them into one folder first")
     if not matches:
         return None
     folder = matches[0]
     if folder.is_symlink() or not folder.is_dir():
-        raise LinkReadError(f"视频目录不可用：{folder}")
+        raise LinkReadError(f"The video folder is unavailable: {folder}")
     return folder
 
 
@@ -64,10 +64,10 @@ def in_workspace(path: Path, document: TranscriptDocument) -> bool:
 
 def load_saved_transcript(target: Path, key: str) -> TranscriptDocument:
     if target.is_symlink() or not target.is_file():
-        raise LinkReadError(f"原始字幕路径不可用：{target}")
+        raise LinkReadError(f"The original subtitle path is unavailable: {target}")
     saved = load_transcript(target)
     if _source_key(saved) != key:
-        raise LinkReadError(f"已保存的字幕属于其他视频：{target}")
+        raise LinkReadError(f"The saved subtitles belong to a different video: {target}")
     return saved
 
 

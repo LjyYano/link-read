@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef } from "react"
 import { downloadSubtitles, normalizeGenerationFailure, type DownloadedSubtitles, type GenerationFailure } from "./api"
+import { tr } from "./language.ts"
 import { sourceCheckKey } from "./sourceReadinessState"
 import type { YoutubeCookieOptions } from "./youtubeCookies"
 
@@ -88,7 +89,7 @@ class SubtitleDownloadStore {
       if (this.revisions.get(key) !== revision) return
       if (sourceCheckKey(result.source) !== key) {
         const failure: GenerationFailure = {
-          message: "下载的字幕与当前链接不匹配，请重试。",
+          message: tr("The downloaded subtitles do not match the current link. Try again."),
           code: "source_mismatch",
           stage: "extract",
           retryable: true,

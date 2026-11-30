@@ -38,34 +38,34 @@ export function YoutubeCookiePermissionDialog({
   const isSafari = kind === "safari_full_disk_access"
 
   const title = isKeychain
-    ? tr("需要允许访问 macOS 钥匙串")
+    ? tr("macOS Keychain access required")
     : isSafari
-    ? tr("需要授权读取 Safari Cookie")
-    : tr("需要授权读取 {0} 的 Cookie", browserLabel)
+    ? tr("Permission required to read Safari cookies")
+    : tr("Permission required to read {0} cookies", browserLabel)
 
   const summary = isKeychain
-    ? tr("读取 {0} 的加密 Cookie 时，macOS 钥匙串拒绝了访问请求。重新测试时系统会再次弹出钥匙串密码窗口。", browserLabel)
+    ? tr("macOS Keychain denied access while decrypting {0}'s cookies. Retesting will trigger the macOS Keychain password prompt again.", browserLabel)
     : isSafari
-    ? tr("macOS 默认禁止其他应用访问 Safari 的容器目录，需要在系统设置中开启完全磁盘访问权限，或改用其他浏览器 / cookies.txt。")
-    : tr("macOS 限制应用直接读取 {0} 的本地 Cookie 数据，无法由应用内直接弹窗授权，需要在系统设置中手动开启权限。", browserLabel)
+    ? tr("macOS blocks other apps from reading Safari's container by default. Grant Full Disk Access in System Settings, or switch to another browser or cookies.txt.")
+    : tr("macOS prevents apps from reading {0}'s local cookie data without permission and does not allow apps to show an inline prompt. Enable access in System Settings.", browserLabel)
 
   const steps = isKeychain
     ? [
-        tr("点击下方「重新测试」，等待 macOS 弹出钥匙串访问请求窗口。"),
-        tr("输入你的 Mac 开机登录密码（非 Apple ID 密码）。"),
-        tr("点击「始终允许」（推荐）或「允许」，之后无需每次重复确认。"),
+        tr("Click Test again below and wait for the macOS Keychain access prompt."),
+        tr("Enter your Mac login password (not your Apple ID password)."),
+        tr("Click Always Allow (recommended) or Allow so you don't need to approve it every time."),
       ]
     : [
-        tr("点击下方「打开系统设置」，进入「隐私与安全性 → 完全磁盘访问权限」。"),
+        tr("Click Open System Settings below to open Privacy & Security → Full Disk Access."),
         isDev
-          ? tr("开启当前运行 dev.sh 的终端或 IDE（如 Terminal、iTerm、Cursor）开关；开启后需重启该终端。")
-          : tr("在列表中开启 LinkRead（若未出现可点左下角「+」从「应用程序」中添加），并在提示时重新打开应用。"),
-        tr("授权完成后，回到此处点击「重新测试」。"),
+          ? tr("Enable the switch for the terminal or IDE running dev.sh (such as Terminal, iTerm, or Cursor), then restart that terminal.")
+          : tr("Enable LinkRead in the list (or click + at the bottom left to add it from Applications), then reopen LinkRead if prompted."),
+        tr("After granting access, return here and click Test again."),
       ]
 
   const alternativeNote = isSafari
-    ? tr("不想修改系统权限？也可以改用 Chrome 等浏览器，或直接导入 cookies.txt 文件。")
-    : tr("不想修改系统权限？也可以改用导出的 cookies.txt 文件，无需磁盘或钥匙串授权。")
+    ? tr("Prefer not to change macOS permissions? Switch to Chrome or another browser, or import a cookies.txt file.")
+    : tr("Prefer not to change macOS permissions? Use an exported cookies.txt file instead—no disk or Keychain permission required.")
 
   async function handleOpenSettings() {
     if (openingSettings) return
@@ -117,7 +117,7 @@ export function YoutubeCookiePermissionDialog({
             <p className="article-dialog-subtitle">{summary}</p>
           </div>
         </div>
-        <button className="icon-button" type="button" aria-label={tr("关闭")} disabled={testing} onClick={onClose}>
+        <button className="icon-button" type="button" aria-label={tr("Close")} disabled={testing} onClick={onClose}>
           <X size={18} aria-hidden="true" />
         </button>
       </header>
@@ -133,7 +133,7 @@ export function YoutubeCookiePermissionDialog({
         <p className="permission-note">{alternativeNote}</p>
         {openedSettings && !openError && (
           <p className="permission-opened-hint" role="status">
-            {tr("已打开系统设置，授权完成后请点击「重新测试」。")}
+            {tr("System Settings opened. After granting permission, click Test again.")}
           </p>
         )}
         {openError && <p className="error-line" role="alert">{openError}</p>}
@@ -141,19 +141,19 @@ export function YoutubeCookiePermissionDialog({
       <footer className="cookie-permission-footer">
         <button type="button" className="text-button cookie-permission-alt" disabled={testing} onClick={onUseCookiesFile}>
           <FileText size={14} aria-hidden="true" />
-          {tr("改用 cookies.txt")}
+          {tr("Use cookies.txt")}
         </button>
         <div className="cookie-permission-actions">
           {isKeychain ? (
             <>
               <button type="button" className="secondary" disabled={testing} onClick={onClose}>
-                {tr("关闭")}
+                {tr("Close")}
               </button>
               <button type="button" className="primary" disabled={testing} onClick={onRetry}>
                 {testing
                   ? <LoaderCircle size={14} className="spin" aria-hidden="true" />
                   : <RotateCw size={14} aria-hidden="true" />}
-                {testing ? tr("读取中…") : tr("重新测试")}
+                {testing ? tr("Reading…") : tr("Test again")}
               </button>
             </>
           ) : (
@@ -162,14 +162,14 @@ export function YoutubeCookiePermissionDialog({
                 {testing
                   ? <LoaderCircle size={14} className="spin" aria-hidden="true" />
                   : <RotateCw size={14} aria-hidden="true" />}
-                {testing ? tr("读取中…") : tr("重新测试")}
+                {testing ? tr("Reading…") : tr("Test again")}
               </button>
               <button type="button" className="primary" disabled={openingSettings || testing}
                 onClick={() => void handleOpenSettings()}>
                 {openingSettings
                   ? <LoaderCircle size={14} className="spin" aria-hidden="true" />
                   : <ExternalLink size={14} aria-hidden="true" />}
-                {openingSettings ? tr("正在打开…") : tr("打开系统设置")}
+                {openingSettings ? tr("Opening…") : tr("Open System Settings")}
               </button>
             </>
           )}

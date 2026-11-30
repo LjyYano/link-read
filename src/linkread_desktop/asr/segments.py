@@ -29,10 +29,10 @@ def ffmpeg_binary(custom: str = "") -> str:
         if (not isinstance(custom, str) or len(custom) > 4096
                 or any(ord(char) < 32 or ord(char) == 127 for char in custom)
                 or not Path(custom).is_absolute()):
-            raise AsrError("FFmpeg 路径无效，请在设置中重新选择程序", code="configuration_invalid", stage="audio", action="setup")
+            raise AsrError("The FFmpeg path is invalid. Select the program again in Settings", code="configuration_invalid", stage="audio", action="setup")
         candidate = Path(custom)
         if not candidate.is_file() or not os.access(candidate, os.X_OK):
-            raise AsrError("所选 FFmpeg 不存在或没有执行权限，请在设置中重新选择程序", code="dependency_missing", stage="audio", action="setup")
+            raise AsrError("The selected FFmpeg is missing or not executable. Select the program again in Settings", code="dependency_missing", stage="audio", action="setup")
         return str(candidate.resolve())
     candidate = shutil.which("ffmpeg")
     if candidate:
@@ -40,7 +40,7 @@ def ffmpeg_binary(custom: str = "") -> str:
     for value in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
         if os.path.isfile(value) and os.access(value, os.X_OK):
             return value
-    raise AsrError("长音频分片需要 FFmpeg。请安装后重试，或在语音识别高级设置中选择整段转写",
+    raise AsrError("Splitting long audio needs FFmpeg. Install it and try again, or choose whole-file transcription in the advanced speech recognition settings",
                    code="dependency_missing", stage="audio", action="setup")
 
 
@@ -87,7 +87,7 @@ def _manifest_parts(folder: Path) -> list[AudioPart]:
             samples += frames
         return parts
     except (ValueError, TypeError, KeyError, OSError, wave.Error) as exc:
-        raise AsrError("音频分片缓存不完整或已被改动；已停止，避免将旧转写错误地关联到新音频") from exc
+        raise AsrError("The audio segment cache is incomplete or was modified. Processing stopped so an old transcription is not attached to new audio") from exc
 
 
 @error_operation("audio")
@@ -99,8 +99,8 @@ def split_audio(audio: Path, folder: Path, *, minutes: int, duration_ms: int, pr
     # PCM 16kHz mono s16 costs 32 kB/s. Bound local disk expansion before decoding.
     expected_bytes = duration_ms * 32
     if shutil.disk_usage(folder).free < expected_bytes * 1.2 + 20 * 1024 * 1024:
-        raise AsrError("磁盘剩余空间不足以进行音频分片，请清理空间后重试", code="storage_full")
-    report(progress, "audio_split", f"正在将音轨按约 {minutes} 分钟分片，不下载视频画面")
+        raise AsrError("Not enough free disk space to split the audio. Free some space and try again", code="storage_full")
+    report(progress, "audio_split", f"Splitting the audio track into about {minutes}-minute segments (no video is downloaded)")
     with TemporaryDirectory(prefix=".split-", dir=folder) as tmp:
         stage = Path(tmp)
         ffmpeg_env = {
@@ -116,16 +116,16 @@ def split_audio(audio: Path, folder: Path, *, minutes: int, duration_ms: int, pr
             ], check=True, env=ffmpeg_env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 timeout=max(120, min(1800, duration_ms // 1000)))
         except FileNotFoundError as exc:
-            raise AsrError("没有找到 FFmpeg，请安装后重试", code="dependency_missing", action="setup") from exc
+            raise AsrError("FFmpeg was not found. Install it and try again", code="dependency_missing", action="setup") from exc
         except (subprocess.SubprocessError, OSError) as exc:
-            raise AsrError("音频分片失败或超时；原音轨已保留，未提交收费转写") from exc
+            raise AsrError("Splitting the audio failed or timed out. The original audio track was kept, and no billed transcription was submitted") from exc
         entries = []
         samples = 0
         raw_parts = []
         for file in sorted(stage.glob("part-*.wav")):
             with wave.open(str(file), "rb") as wav:
                 if wav.getframerate() != RATE or wav.getnchannels() != 1 or wav.getsampwidth() != 2:
-                    raise AsrError("音频分片格式不受支持，未提交转写")
+                    raise AsrError("An audio segment format is unsupported. Nothing was submitted for transcription")
                 frames = wav.getnframes()
             if frames:
                 checksum = digest(file)
@@ -134,23 +134,23 @@ def split_audio(audio: Path, folder: Path, *, minutes: int, duration_ms: int, pr
                 raw_parts.append((file.name, start, end - start, checksum))
                 samples += frames
         if not entries:
-            raise AsrError("音频分片结果为空，未提交转写")
+            raise AsrError("An audio segment is empty. Nothing was submitted for transcription")
         write_text(stage / "manifest.json", json.dumps({"version": 1, "parts": entries}))
         stage.rename(target)
     parts = [AudioPart(target / name, start, duration, checksum) for name, start, duration, checksum in raw_parts]
-    report(progress, "audio_split_done", f"音频已分成 {len(parts)} 片，每片约 {minutes} 分钟")
+    report(progress, "audio_split_done", f"Audio split into {len(parts)} segments of about {minutes} minutes each")
     return parts
 
 
 def transcribe_parts(parts: list[AudioPart], config, *, progress=None, workers=2, cancel=None) -> list[TranscriptSegment]:
     total = len(parts)
-    report(progress, "asr_chunks_start", f"开始分片转写：{total} 片，最多同时处理 {min(workers, total)} 片", completed=0, total=total)
+    report(progress, "asr_chunks_start", f"Starting segment transcription: {total} segments, at most {min(workers, total)} at a time", completed=0, total=total)
 
     def process(index: int, part: AudioPart):
         result_file = part.path.with_suffix(".result.json")
         state_file = part.path.with_suffix(".task.json")
         if result_file.is_symlink() or state_file.is_symlink():
-            raise AsrError("分片转写缓存不可使用符号链接")
+            raise AsrError("The segment transcription cache cannot be a symbolic link")
         if result_file.is_file():
             try:
                 data = json.loads(result_file.read_text())
@@ -158,13 +158,13 @@ def transcribe_parts(parts: list[AudioPart], config, *, progress=None, workers=2
                     raise ValueError()
                 local = [TranscriptSegment.model_validate(row) for row in data["segments"]]
             except (ValueError, KeyError, TypeError) as exc:
-                raise AsrError("分片识别结果与音频不匹配，未重新提交以避免重复计费") from exc
-            report(progress, "asr_chunk_reuse", f"第 {index}/{total} 片已复用，无需再次转写")
+                raise AsrError("A segment recognition result does not match the audio. It was not resubmitted to avoid duplicate charges") from exc
+            report(progress, "asr_chunk_reuse", f"Segment {index}/{total} was reused and needs no new transcription")
         else:
             def feedback(event):
                 # A single chunk's asr_done/upload_done must not complete the entire lane.
-                report(progress, "asr_chunk_progress", f"第 {index}/{total} 片 · {event.message}")
-            report(progress, "asr_chunk_progress", f"正在处理第 {index}/{total} 片")
+                report(progress, "asr_chunk_progress", f"Segment {index}/{total} · {event.message}")
+            report(progress, "asr_chunk_progress", f"Processing segment {index}/{total}")
             client = BailianAsr(config)
             local = (
                 client.transcribe(part.path, state_file, progress=feedback, allow_empty=True, cancel=cancel)
@@ -177,7 +177,7 @@ def transcribe_parts(parts: list[AudioPart], config, *, progress=None, workers=2
         shifted = []
         for sentence in local:
             if sentence.start_ms > part.duration_ms + 1000 or (sentence.end_ms or 0) > part.duration_ms + 1000:
-                raise AsrError("分片识别返回超出音频范围的时间戳")
+                raise AsrError("A segment recognition result returned timestamps outside the audio")
             raw_start = min(sentence.start_ms, part.duration_ms)
             raw_end = min(sentence.end_ms, part.duration_ms) if sentence.end_ms is not None else None
             if raw_end is not None and raw_end < raw_start:
@@ -190,10 +190,10 @@ def transcribe_parts(parts: list[AudioPart], config, *, progress=None, workers=2
         return shifted
 
     def done(index, count):
-        report(progress, "asr_chunk_done", f"已完成 {count}/{total} 片（第 {index} 片完成）", completed=count, total=total)
+        report(progress, "asr_chunk_done", f"Completed {count}/{total} segments (segment {index} done)", completed=count, total=total)
     results = ordered_batches(parts, process, workers=workers, on_complete=done, cancel=cancel)
     sentences = sorted([item for result in results for item in result], key=lambda x: x.start_ms)
     if not sentences:
-        raise AsrError("音频分片全部完成，但未识别到可用语句")
-    report(progress, "asr_done", f"分片转写完成：{total} 片，{len(sentences)} 条语句", completed=total, total=total)
+        raise AsrError("All audio segments were processed, but no usable sentences were recognized")
+    report(progress, "asr_done", f"Segment transcription complete: {total} segments, {len(sentences)} sentences", completed=total, total=total)
     return sentences

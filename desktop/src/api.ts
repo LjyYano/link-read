@@ -1,4 +1,4 @@
-import { tr, locale, localizedDetail, translateDetail, type PageLanguage, type Locale } from "./language.ts"
+import { tr, locale, translateDetail, type PageLanguage, type Locale } from "./language.ts"
 import { Channel, invoke as invokeNative, type InvokeArgs } from "@tauri-apps/api/core"
 import type { Provider } from "./aiTools"
 import type { AsrOptions } from "./asrSettings"
@@ -8,9 +8,7 @@ import type { YoutubeCookieOptions } from "./youtubeCookies"
 
 function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
   return invokeNative<T>(command, args).catch(error => {
-    if (typeof error === "string" && locale() === "en") {
-      throw localizedDetail(error, "The operation could not be completed. Try again.")
-    }
+    if (typeof error === "string") throw translateDetail(error)
     throw error
   })
 }
@@ -119,11 +117,11 @@ export function normalizeGenerationFailure(error: unknown): GenerationFailure {
     const value = error as Partial<GenerationFailure>
     const action = ["retry", "settings", "setup", "source", "details"].includes(value.action ?? "")
       ? value.action! : "details"
-    return { message: translateDetail(String(value.message)), code: typeof value.code === "string" ? value.code : "unknown",
+    return { message: String(value.message), code: typeof value.code === "string" ? value.code : "unknown",
       stage: typeof value.stage === "string" ? value.stage : null, retryable: value.retryable === true, action }
   }
-  const message = translateDetail(String(error))
-  const cancelled = message === "已取消生成" || message === "Generation cancelled" || message === tr("已取消生成")
+  const message = String(error)
+  const cancelled = ["Generation cancelled", "Generation was cancelled", "已取消生成", "生成已取消"].includes(message)
   return { message, code: cancelled ? "cancelled" : "unknown", stage: null,
     retryable: true, action: "retry" }
 }
@@ -145,7 +143,7 @@ export type Duplicate = { key: string | null; article: Article | null }
 export type ToolStatus = { executable: string | null; keyAvailable: boolean }
 
 export { providerNames } from "./aiTools.ts"
-export const platformNames = { youtube: "YouTube", bilibili: "Bilibili", get apple_podcasts() { return tr("Apple 播客") }, get local() { return tr("本地字幕") } }
+export const platformNames = { youtube: "YouTube", bilibili: "Bilibili", get apple_podcasts() { return tr("Apple Podcasts") }, get local() { return tr("Local subtitles") } }
 
 export function generateArticle(
   source: string,
@@ -166,8 +164,8 @@ export function generateArticle(
 ) {
   const progress = new Channel<Progress>(onProgress)
   const credentialsRead = new Channel<null>(onCredentialsRead)
-  return invoke<Article>("generate", { source, provider, executable, progress, requestId, localFile, replace, baseUrl, model, asr,
-    resumePreview, pageLanguage, uiLanguage: locale(), credentialsRead,
+  return invokeNative<Article>("generate", { source, provider, executable, progress, requestId, localFile, replace, baseUrl, model, asr,
+    resumePreview, pageLanguage, credentialsRead,
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(youtubeCookies && youtubeCookies.mode !== "none" ? { youtubeCookies } : {}) })
 }
@@ -201,7 +199,7 @@ export const updateArticleDetails = (id: string, title: string | null, category:
 export const openVideo = (source: string) => invoke("open_video", { source })
 export const openExternal = (url: string) => invoke("open_external", { url })
 export const pickSubtitle = () => invoke<string | null>("pick_subtitle", { uiLanguage: locale() })
-export const readSubtitleClipboard = () => invoke<{ paths: string[]; text: string }>("read_subtitle_clipboard", { uiLanguage: locale() })
+export const readSubtitleClipboard = () => invoke<{ paths: string[]; text: string }>("read_subtitle_clipboard")
 export const resolveSubtitlePath = (path: string) => invoke<string>("resolve_subtitle_path", { path })
 export const savePastedSubtitle = (name: string, text: string) => invoke<string>("save_pasted_subtitle", { name, text })
 export const openArticle = (id: string) => invoke("open_article", { id })

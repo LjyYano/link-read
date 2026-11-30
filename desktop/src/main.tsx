@@ -21,7 +21,7 @@ import { mergeArticleMetadata } from "./coverSource"
 import { GenerationSettingsGate, taskSettingsForGeneration } from "./generationSettings"
 import { Home } from "./Home"
 import type { Job, TaskJob } from "./JobCard"
-import { languageKey, loadLanguageSettings, resolveLocale, setLocale, tr, type LanguageSettings } from "./language.ts"
+import { isInterfaceLanguage, isPageLanguage, languageKey, loadLanguageSettings, resolveLocale, setLocale, tr, type LanguageSettings } from "./language.ts"
 import { ArticleStateChanges, ArticleStateWrites, defaultShelfFilters, withArticleState, type ShelfFilters } from "./libraryState"
 import { MarkdownExportDialog } from "./MarkdownExportDialog"
 import { progressFromEvent } from "./progress"
@@ -102,11 +102,10 @@ function readLegacyLocalPreferences(): { value: Preferences; existed: boolean } 
 function normalizeLanguageEnvelope(raw: unknown): LanguageSettings | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
   const obj = raw as Record<string, unknown>
-  if (!["system", "zh-CN", "en"].includes(String(obj.interfaceLanguage))
-    || !["original", "zh-CN", "en"].includes(String(obj.pageLanguage))) return undefined
+  if (!isInterfaceLanguage(obj.interfaceLanguage) || !isPageLanguage(obj.pageLanguage)) return undefined
   return {
-    interfaceLanguage: obj.interfaceLanguage as LanguageSettings["interfaceLanguage"],
-    pageLanguage: obj.pageLanguage as LanguageSettings["pageLanguage"],
+    interfaceLanguage: obj.interfaceLanguage,
+    pageLanguage: obj.pageLanguage,
   }
 }
 
@@ -229,7 +228,7 @@ function App() {
             updates: updatePreferencesRef.current,
           })
         } catch {
-          const message = tr("无法保存语言设置，请重试。")
+          const message = tr("Could not save language settings. Try again.")
           setLanguageError(message)
           throw new Error(message)
         }
@@ -238,7 +237,7 @@ function App() {
         localStorage.setItem(languageKey, JSON.stringify(next))
       } catch {
         if (!isTauri()) {
-          const message = tr("无法保存语言设置，请重试。")
+          const message = tr("Could not save language settings. Try again.")
           setLanguageError(message)
           throw new Error(message)
         }
@@ -261,7 +260,7 @@ function App() {
             updates: updatePreferencesRef.current,
           })
         } catch {
-          const message = tr("无法保存外观设置，请重试。")
+          const message = tr("Could not save appearance settings. Try again.")
           setAppNotice(message)
           throw new Error(message)
         }
@@ -270,7 +269,7 @@ function App() {
         saveThemeMode(next)
       } catch {
         if (!isTauri()) {
-          const message = tr("无法保存外观设置，请重试。")
+          const message = tr("Could not save appearance settings. Try again.")
           setAppNotice(message)
           throw new Error(message)
         }
@@ -294,7 +293,7 @@ function App() {
             updates: updatePreferencesRef.current,
           })
         } catch {
-          const message = tr("无法保存阅读设置，请重试。")
+          const message = tr("Could not save reading settings. Try again.")
           setAppNotice(message)
           throw new Error(message)
         }
@@ -303,7 +302,7 @@ function App() {
         saveReadingPreferencesLocal(next)
       } catch {
         if (!isTauri()) {
-          const message = tr("无法保存阅读设置，请重试。")
+          const message = tr("Could not save reading settings. Try again.")
           setAppNotice(message)
           throw new Error(message)
         }
@@ -327,7 +326,7 @@ function App() {
             updates: next,
           })
         } catch {
-          const message = tr("无法保存更新设置，请重试。")
+          const message = tr("Could not save update settings. Try again.")
           setAppNotice(message)
           throw new Error(message)
         }
@@ -336,7 +335,7 @@ function App() {
         saveUpdatePreferencesLocal(next)
       } catch {
         if (!isTauri()) {
-          const message = tr("无法保存更新设置，请重试。")
+          const message = tr("Could not save update settings. Try again.")
           setAppNotice(message)
           throw new Error(message)
         }
@@ -589,7 +588,7 @@ function App() {
           }
         }
       } catch {
-        if (active) setAppNotice(tr("无法读取应用设置，已使用默认设置。"))
+        if (active) setAppNotice(tr("Could not read app preferences; using defaults."))
       } finally {
         if (active) setPreferencesReady(true)
       }
@@ -621,7 +620,7 @@ function App() {
       await getCurrentWindow().destroy()
     } catch {
       allowCloseRef.current = false
-      setAppNotice(tr("无法关闭窗口，请重试。"))
+      setAppNotice(tr("Could not close window. Try again."))
     }
   }
 
@@ -716,20 +715,20 @@ function App() {
     const tasks = current.flatMap(task => {
       if (task.job.status === "done") return []
       const input = inputs.get(task.id), time = times.get(task.id)
-      if (!input || !time) throw new Error(tr("任务输入记录缺失，无法保存队列"))
+      if (!input || !time) throw new Error(tr("Could not save queue because task input is missing"))
       return [taskSnapshot(task.id, input, task.job, time.createdAt, time.updatedAt)]
     })
     return parseTaskJournal({ version: 1, tasks })
   }
 
   async function persistJournal() {
-    if (!journalReady.current) throw new Error(tr("请先完成任务记录恢复"))
+    if (!journalReady.current) throw new Error(tr("Finish restoring tasks first"))
     const version = ++journalSaveVersion.current
     try {
       await journalWriter.current.write(journalSnapshot())
       if (version === journalSaveVersion.current) setJournalError("")
     } catch (failure) {
-      if (version === journalSaveVersion.current) setJournalError(tr("任务记录未能保存。") + String(failure))
+      if (version === journalSaveVersion.current) setJournalError(tr("Could not save task records. ") + String(failure))
       throw failure
     }
   }
@@ -759,7 +758,7 @@ function App() {
       // Restored tasks are display-only until the user explicitly chooses Continue.
       changeJobs(restored.map(({ id, job }) => ({ id, job })))
     } catch (failure) {
-      if (version === journalLoadVersion.current) setJournalError(tr("未能读取保存的任务。") + String(failure))
+      if (version === journalLoadVersion.current) setJournalError(tr("Could not load saved tasks. ") + String(failure))
     } finally {
       if (version === journalLoadVersion.current) setJournalLoading(false)
     }
@@ -788,11 +787,11 @@ function App() {
   function chooseLocal(paths: string[]) {
     cancelPendingPaste()
     if (paths.length !== 1) {
-      setInputError(tr("一次只能导入一个字幕文件"))
+      setInputError(tr("Import one subtitle file at a time"))
       return
     }
     if (!subtitleExtension.test(paths[0])) {
-      setInputError(tr("请选择 SRT、VTT 或 JSON 字幕文件"))
+      setInputError(tr("Choose an SRT, VTT, or JSON subtitle file"))
       return
     }
     cancelPendingStart()
@@ -1007,7 +1006,7 @@ function App() {
         paths = native.paths
         text = native.text || text
       }
-      if (paths.length > 1 || files.length > 1) throw new Error(tr("一次只能导入一个字幕文件"))
+      if (paths.length > 1 || files.length > 1) throw new Error(tr("Import one subtitle file at a time"))
       if (paths.length || (!files.length && pastedSubtitlePath(text))) {
         const path = await resolveSubtitlePath(paths[0] ?? text.trim())
         if (current()) chooseLocal([path])
@@ -1015,20 +1014,20 @@ function App() {
       }
       if (files.length) {
         const file = files[0]
-        if (!subtitleExtension.test(file.name)) throw new Error(tr("请选择 SRT、VTT 或 JSON 字幕文件"))
-        if (file.size > maxSubtitleBytes) throw new Error(tr("粘贴的字幕超过 16 MB"))
+        if (!subtitleExtension.test(file.name)) throw new Error(tr("Choose an SRT, VTT, or JSON subtitle file"))
+        if (file.size > maxSubtitleBytes) throw new Error(tr("Pasted subtitles exceed 16 MB"))
         const contents = await file.arrayBuffer()
         if (!current()) return
         try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(contents) }
-        catch { throw new Error(tr("无法读取字幕文件，请使用 UTF-8 编码。")) }
+        catch { throw new Error(tr("Could not read the subtitle file. Use UTF-8 encoding.")) }
         const path = await savePastedSubtitle(file.name, text)
         if (current()) chooseLocal([path])
         return
       }
-      if (text.length > maxSubtitleBytes) throw new Error(tr("粘贴的字幕超过 16 MB"))
+      if (text.length > maxSubtitleBytes) throw new Error(tr("Pasted subtitles exceed 16 MB"))
       const format = pastedSubtitleFormat(text)
       if (format) {
-        const path = await savePastedSubtitle(tr("粘贴的字幕") + "." + format, text)
+        const path = await savePastedSubtitle(tr("Pasted subtitles") + "." + format, text)
         if (current()) chooseLocal([path])
         return
       }
@@ -1036,7 +1035,7 @@ function App() {
       try { setLink(normalizeVideoLink(text)) }
       catch {
         if (/[\r\n]/.test(text.trim())) {
-          setInputError(tr("请粘贴受支持的链接，或带时间戳的字幕。"))
+          setInputError(tr("Paste a supported link or subtitles with timestamps."))
         } else if (!localPath) {
           setLink(source.slice(0, start) + text.trim() + source.slice(end))
         }
@@ -1059,7 +1058,7 @@ function App() {
 
   /** Capture source and settings on submission; run jobs one at a time. */
   function enqueueTask(spec: ActiveGeneration, replaceId?: string) {
-    if (!journalReady.current) throw new Error(tr("请先恢复任务记录，再开始生成"))
+    if (!journalReady.current) throw new Error(tr("Restore task records before starting generation"))
     const id = crypto.getRandomValues(new Uint32Array(4)).join("-")
     const inputs = new Map(taskInputs.current), times = new Map(taskTimes.current)
     if (replaceId) { inputs.delete(replaceId); times.delete(replaceId) }
@@ -1067,7 +1066,7 @@ function App() {
     times.set(id, { createdAt: Date.now(), updatedAt: Date.now() })
     const next: TaskJob[] = [
       ...jobsRef.current.filter(task => task.id !== replaceId),
-      { id, job: { ...spec.identity, previewId: spec.previewId, status: "queued", message: tr("等待前面任务完成") } },
+      { id, job: { ...spec.identity, previewId: spec.previewId, status: "queued", message: tr("Waiting for the previous task") } },
     ]
     // Refuse an oversized queue before mutating state; never silently discard older work.
     journalSnapshot(next, inputs, times)
@@ -1079,7 +1078,7 @@ function App() {
       id,
       beforeStart: async () => {
         try { await persistJournal() } catch (failure) {
-          throw { message: tr("任务尚未开始：无法保存恢复记录。") + String(failure),
+          throw { message: tr("Could not start because recovery information could not be saved. ") + String(failure),
             code: "task_journal", stage: null, retryable: true, action: "retry" }
         }
         releaseSettings = await settingsGate.current.admit(spec)
@@ -1088,8 +1087,8 @@ function App() {
         requestId.current = id
         updateTask(id, () => ({
           ...spec.identity, previewId: spec.previewId, status: "running", step: 0,
-          message: spec.previewId ? tr("正在检查已保存的字幕与处理结果…") : tr("正在读取字幕…"), percent: 0,
-          activity: recordProgress(undefined, { stage: "source", message: tr("正在检查已保存的处理结果"), completed: null, total: null }),
+          message: spec.previewId ? tr("Checking saved subtitles and work…") : tr("Reading subtitles…"), percent: 0,
+          activity: recordProgress(undefined, { stage: "source", message: tr("Checking saved work"), completed: null, total: null }),
         }))
       },
       run: () => generateArticle(spec.input, spec.provider, spec.executable,
@@ -1159,15 +1158,15 @@ function App() {
         if (!current()) return
         if (before === taskState()) { checked = result; break }
       }
-      if (!checked) { setInputError(tr("任务状态正在更新，请稍后再试。")); return }
+      if (!checked) { setInputError(tr("Tasks are updating. Try again shortly.")); return }
       // Finding saved work comes before model, ASR and source-readiness checks.
       // A protected/unavailable source can still have a perfectly readable archive.
       if (checked.article) { setInputError(""); await read(checked.article); return }
       const inQueue = matchingTask(checked.key)
       if (inQueue) { setInputError(""); openTasks(inQueue.id); return }
-      if (!journalReady.current) { setInputError(journalLoading ? tr("正在恢复任务记录，请稍候") : tr("请先重试读取保存的任务")); return }
+      if (!journalReady.current) { setInputError(journalLoading ? tr("Restoring task records…") : tr("Retry loading saved tasks first")); return }
       if (!localFile && !downloaded && sourceReadiness.blocked) {
-        setInputError(tr("此来源已确认暂不支持处理，请导入字幕、查看来源或重新检查。")); return
+        setInputError(tr("This source is unavailable. Import subtitles, view the source, or run the check again.")); return
       }
       const isYoutube = !localFile && sourcePlatform(input) === "youtube"
       const hasCookies = hasYoutubeCookiesConfigured(preferences.youtubeCookies)
@@ -1231,13 +1230,13 @@ function App() {
         ...taskInputs.current.get(id)?.identity,
         ...(current.status === "done" ? {} : current),
         status: "cancelled",
-        message: tr("已取消排队"),
+        message: tr("Removed from queue"),
       }))
       return
     }
     if (requestId.current !== id) return
     updateTask(id, job => job.status === "running"
-      ? { ...job, status: "cancelling", message: tr("正在取消…") } : job)
+      ? { ...job, status: "cancelling", message: tr("Cancelling…") } : job)
     try {
       await cancelGeneration(id)
     } catch (error) {
@@ -1250,14 +1249,14 @@ function App() {
 
   async function removeJob(id: string) {
     if (requestId.current === id || taskQueue.current.activeId === id) return
-    if (!journalReady.current) throw new Error(tr("请先恢复任务记录"))
+    if (!journalReady.current) throw new Error(tr("Restore task records first"))
     // Removing a failed/cancelled/interrupted task record preserves reusable
     // stage caches, previews and paid ASR results. Persist before mutating UI.
     try {
       await journalWriter.current.write(journalSnapshot(jobsRef.current.filter(task => task.id !== id)))
     } catch (failure) {
-      setJournalError(tr("任务记录未能保存。") + String(failure))
-      throw new Error(tr("移除未完成，任务记录已保留。") + String(failure))
+      setJournalError(tr("Could not save task records. ") + String(failure))
+      throw new Error(tr("Could not remove task. The saved records are still available. ") + String(failure))
     }
     if (requestId.current === id || taskQueue.current.activeId === id) return
     taskQueue.current.cancelWaiting(id)
@@ -1268,15 +1267,15 @@ function App() {
   }
 
   async function clearReviewed(ids: string[]) {
-    if (!journalReady.current) throw new Error(tr("请先恢复任务记录"))
+    if (!journalReady.current) throw new Error(tr("Restore task records first"))
     const eligible = new Set(reviewedTerminalTaskIds(jobsRef.current, reviewedTasksRef.current))
     const selected = new Set(ids.filter(id => eligible.has(id)))
     if (!selected.size) return
     try {
       await journalWriter.current.write(journalSnapshot(jobsRef.current.filter(task => !selected.has(task.id))))
     } catch (failure) {
-      setJournalError(tr("任务记录未能保存。") + String(failure))
-      throw new Error(tr("清理未完成，任务记录已保留。") + String(failure))
+      setJournalError(tr("Could not save task records. ") + String(failure))
+      throw new Error(tr("Could not clear tasks. The saved records are still available. ") + String(failure))
     }
     const stillEligible = new Set(reviewedTerminalTaskIds(jobsRef.current, reviewedTasksRef.current))
     const removed = new Set([...selected].filter(id => stillEligible.has(id)))
@@ -1332,21 +1331,21 @@ function App() {
 
   async function regenerate(selected: Article) {
     if (submitting.current) return
-    if (!journalReady.current) throw new Error(tr("请先在新建文章页面恢复保存的任务记录"))
-    if (toolWarning) throw new Error(toolWarning + tr("，请先打开设置"))
+    if (!journalReady.current) throw new Error(tr("Restore task records on the New Article page first"))
+    if (toolWarning) throw new Error(toolWarning + tr(". Open Settings to continue"))
     submitting.current = true
     try {
-      const title = selected.hasAnalysis === false ? tr("AI 整理") : tr("重新整理")
+      const title = selected.hasAnalysis === false ? tr("AI enrichment") : tr("Regenerate")
       const confirmed = await askConfirm({
         title,
-        message: tr("{0}《{1}》？\n使用 {2} 处理已保存的字幕，可能产生模型费用。新版本成功后才替换旧文章。",
+        message: tr("{0} “{1}”?\n{2} will process the saved subtitles. Model charges may apply. The existing article is replaced after success.",
           title, selected.title, providerNames[preferences.provider]),
         confirmLabel: title,
       })
       if (!confirmed) return
       const input = await articleTranscriptPath(selected.id)
       const duplicate = await checkDuplicate(input, true)
-      if (matchingTask(duplicate.key)) throw new Error(tr("该文章已在处理或排队，可在任务中心查看。"))
+      if (matchingTask(duplicate.key)) throw new Error(tr("This article is already queued or processing. Open the task center to see it."))
       enqueueTask({
         ...taskSettingsForGeneration(preferences, { isYoutube: false, pageLanguage: language.pageLanguage }),
         input, localFile: true,
@@ -1372,7 +1371,7 @@ function App() {
         ? !preferences.api.baseUrl || !preferences.api.model
           || (!currentTool.keyAvailable && !isLoopbackBaseUrl(preferences.api.baseUrl))
         : !currentTool.executable || (provider === "claude" && !currentTool.keyAvailable)
-      if (unavailable) throw { message: tr("请检查当前 AI 服务设置，再继续此任务。"), code: "settings", stage: null, retryable: true, action: "settings" }
+      if (unavailable) throw { message: tr("Check the current AI provider settings before continuing."), code: "settings", stage: null, retryable: true, action: "settings" }
       const previewId = previous.status === "done" ? original.previewId : previous.previewId ?? original.previewId
       const duplicate = await checkDuplicate(original.input, original.localFile, previewId)
       const inQueue = duplicate.key !== null && [...taskInputs.current.entries()].some(([key, input]) =>
@@ -1381,11 +1380,11 @@ function App() {
       const replace = duplicate.article !== null || inQueue
       if (replace) {
         const confirmedReplace = await askConfirm({
-          title: tr("重新生成并替换"),
+          title: tr("Regenerate and replace"),
           message: duplicate.article
-            ? tr("《{0}》已在书架中。是否重新生成并替换？\n旧文章会在新版本成功后被替换。", duplicate.article.title)
-            : tr("该内容已经在生成或排队。是否继续添加重新生成任务？\n新任务会排在后面，并替换前一个版本。"),
-          confirmLabel: tr("继续生成"),
+            ? tr("“{0}” is in your library. Regenerate and replace it?\nThe existing article is replaced after success.", duplicate.article.title)
+            : tr("This source already has an active or queued task. Queue another version?\nIt will replace the earlier version after success."),
+          confirmLabel: tr("Continue generation"),
         })
         if (!confirmedReplace) return
       }
@@ -1395,9 +1394,9 @@ function App() {
         && sourcePlatform(original.input) === "bilibili"
       if (!subtitleLogin && !original.localFile && !previewId && resumeNeedsAsrConfirmation(original.asr, nextSettings.asr)) {
         const confirmedAsr = await askConfirm({
-          title: tr("确认语音识别费用"),
-          message: tr("当前语音识别设置比此任务上次使用的范围更大，或服务/分片配置已改变。\n继续时只会在没有可读取字幕的情况下使用已启用的语音识别，可能产生新费用。是否继续？"),
-          confirmLabel: tr("继续处理"),
+          title: tr("Confirm transcription charges"),
+          message: tr("Transcription settings have changed. Sources without usable subtitles may incur additional charges. Continue?"),
+          confirmLabel: tr("Continue processing"),
         })
         if (!confirmedAsr) return
       }
@@ -1543,11 +1542,11 @@ function App() {
     : toolError
     || (preferences.provider === "api"
       ? (!preferences.api.baseUrl || !preferences.api.model
-        ? tr("请在设置中填写 API Base URL 和模型")
+        ? tr("Enter the API URL and model in Settings")
         : toolStatus && !toolStatus.keyAvailable && !isLoopbackBaseUrl(preferences.api.baseUrl)
-          ? tr("请在设置中保存 API Token") : undefined)
-      : toolStatus && !toolStatus.executable ? tr("未检测到 {0}", providerNames[preferences.provider])
-      : toolStatus && !toolStatus.keyAvailable ? tr("缺少 ANTHROPIC_API_KEY") : undefined)
+          ? tr("Save an API token in Settings") : undefined)
+      : toolStatus && !toolStatus.executable ? tr("{0} not found", providerNames[preferences.provider])
+      : toolStatus && !toolStatus.keyAvailable ? tr("ANTHROPIC_API_KEY is missing") : undefined)
 
   const shelfActions = {
     library, error: libraryError, onRead: read, onRefresh: refreshLibrary,
@@ -1767,9 +1766,9 @@ function App() {
       )}
       {closeConfirmOpen && (
         <ConfirmDialog
-          title={tr("退出 LinkRead")}
-          message={tr("当前仍有任务正在处理。\n退出后运行中的生成会中断，但已完成的阶段缓存会保留。确认关闭窗口？")}
-          confirmLabel={tr("仍要关闭")}
+          title={tr("Quit LinkRead")}
+          message={tr("Tasks are still running.\nIf you quit, running generations are interrupted, but completed stage caches are kept. Close the window anyway?")}
+          confirmLabel={tr("Close anyway")}
           danger
           onConfirm={async () => {
             setCloseConfirmOpen(false)
@@ -1782,8 +1781,8 @@ function App() {
         <div className="drop-overlay" role="status" aria-live="polite">
           <div className="drop-overlay-card">
             <FileUp size={28} strokeWidth={1.7} aria-hidden="true" />
-            <strong>{tr("松开以导入字幕文件")}</strong>
-            <span>{tr("支持 SRT、VTT、JSON 字幕格式")}</span>
+            <strong>{tr("Drop to import subtitle file")}</strong>
+            <span>{tr("Supports SRT, VTT, and JSON subtitle files")}</span>
           </div>
         </div>
       )}

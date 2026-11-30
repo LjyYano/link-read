@@ -35,7 +35,7 @@ def render_markdown(document: TranscriptDocument | NoteDocument, *,
     appendix is independent from whether analysis sections are included.
     """
     if content not in {"readable", "full"} or type(include_timestamped) is not bool:
-        raise ValueError("无效的 Markdown 导出选项")
+        raise ValueError("Invalid Markdown export options")
     note = document if isinstance(document, NoteDocument) else None
     document = note.transcript if note is not None else document
     if edition:

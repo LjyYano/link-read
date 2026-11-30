@@ -63,18 +63,18 @@ def extract(
             if subtitle_login and (asr is None or urlsplit(url).hostname not in _BILIBILI_DOMAINS):
                 raise
             if asr is None:
-                raise SubtitleUnavailableError("没有可获取的字幕；可在设置中开启语音识别，或导入字幕文件") from exc
+                raise SubtitleUnavailableError("No usable subtitles are available for this source. Import subtitles or enable speech recognition in Settings.") from exc
             metadata = exc.source if isinstance(exc.source, SourceInfo) else None
             requested_key = video_source_key(url)
             metadata_key = video_source_key(metadata.url or "") if metadata is not None else None
             if metadata is not None and requested_key and metadata_key != requested_key:
-                raise ExtractionError("已获取的来源信息与当前单集不匹配，未启动语音识别") from exc
+                raise ExtractionError("The retrieved source information does not match this episode. Speech recognition was not started") from exc
             audio_url = url
             if subtitle_login:
                 # Bind the audio request to the video and part that returned
                 # the flag, even if the original input was a short link.
                 if not metadata or not metadata.url or not metadata_key or not metadata_key.startswith("bilibili-"):
-                    raise ExtractionError("无法确认当前 B 站视频的分 P，未启动语音识别") from exc
+                    raise ExtractionError("Could not confirm the part of this Bilibili video. Speech recognition was not started") from exc
                 audio_url = metadata.url
             from .asr.pipeline import transcribe_video
             result = transcribe_video(audio_url, asr, cache_dir=asr_cache_dir or Path("library/.asr"),
@@ -82,7 +82,7 @@ def extract(
                                       cookies_file=cookies_file)
             if metadata is not None and metadata.description:
                 if not metadata_key or metadata_key != video_source_key(result.source.url or ""):
-                    raise ExtractionError("语音识别结果与已获取的单集信息不匹配，未合并简介")
+                    raise ExtractionError("The speech recognition result does not match the retrieved episode information. The description was not merged")
                 # RSS descriptions can be more complete than the audio download
                 # metadata. Do not replace ASR timestamps or other source fields.
                 result = result.model_copy(update={"source": result.source.model_copy(update={
@@ -94,33 +94,33 @@ def extract(
     if (cookies_from_browser is not None or cookies_file is not None) and (
         parsed.scheme != "https" or (parsed.hostname or "").lower() not in _YOUTUBE_DOMAINS
     ):
-        raise UnsupportedSourceError("Cookie 参数仅适用于 YouTube HTTPS 视频")
+        raise UnsupportedSourceError("Cookie options apply only to YouTube HTTPS videos")
     if parsed.scheme in {"http", "https"}:
         if parsed.scheme != "https":
-            raise UnsupportedSourceError("仅支持 HTTPS 链接")
+            raise UnsupportedSourceError("Only HTTPS links are supported")
         host = (parsed.hostname or "").lower()
         if host in APPLE_PODCAST_HOSTS:
             from .extractors.apple_podcasts import extract_apple_podcasts
             canonical = canonical_link(text)
-            report(progress, "source", "识别为 Apple Podcasts 单集")
+            report(progress, "source", "Recognized an Apple Podcasts episode")
             return with_fallback(lambda: extract_apple_podcasts(canonical, progress=progress), canonical)
         if host in _BILIBILI_DOMAINS:
-            report(progress, "source", "识别为 B 站视频")
+            report(progress, "source", "Recognized a Bilibili video")
             return with_fallback(lambda: extract_bilibili(text, progress=progress), text)
         if host in _YOUTUBE_DOMAINS:
             canonical = _canonical_youtube_url(text)
-            report(progress, "source", "识别为 YouTube 单个视频，已规范化链接")
+            report(progress, "source", "Recognized a single YouTube video; link normalized")
             auth_options = {}
             if cookies_from_browser is not None:
                 auth_options["cookies_from_browser"] = cookies_from_browser
             if cookies_file is not None:
                 auth_options["cookies_file"] = cookies_file
             return with_fallback(lambda: extract_youtube(canonical, progress=progress, **auth_options), canonical)
-        raise UnsupportedSourceError("当前支持 Bilibili、YouTube、Apple Podcasts 单集链接以及本地 SRT/VTT/JSON 文件")
+        raise UnsupportedSourceError("Currently supported: Bilibili, YouTube, and Apple Podcasts episode links, and local SRT/VTT/JSON files")
     if parsed.scheme and len(parsed.scheme) > 1:
-        raise UnsupportedSourceError("不支持的链接协议")
+        raise UnsupportedSourceError("Unsupported link protocol")
     path = Path(str(source)).expanduser()
     if not path.is_file():
-        raise UnsupportedSourceError(f"文件不存在：{path}")
-    report(progress, "source", f"识别为本地字幕：{path.name}")
+        raise UnsupportedSourceError(f"File does not exist: {path}")
+    report(progress, "source", f"Recognized a local subtitle file: {path.name}")
     return extract_local(path, progress=progress)

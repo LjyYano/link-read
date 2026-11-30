@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use tauri::Url;
 
-use crate::{AppResult, subtitle_file, translated};
+use crate::{AppResult, subtitle_file};
 
 pub const MAX_SUBTITLE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -49,13 +49,13 @@ pub fn resolve_path(value: &str) -> AppResult<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn read(language: Option<&str>) -> AppResult<ClipboardSubtitles> {
+pub fn read() -> AppResult<ClipboardSubtitles> {
     use objc2_app_kit::NSPasteboard;
-    read_pasteboard(&NSPasteboard::generalPasteboard(), language)
+    read_pasteboard(&NSPasteboard::generalPasteboard())
 }
 
 #[cfg(target_os = "macos")]
-fn read_pasteboard(board: &objc2_app_kit::NSPasteboard, language: Option<&str>) -> AppResult<ClipboardSubtitles> {
+fn read_pasteboard(board: &objc2_app_kit::NSPasteboard) -> AppResult<ClipboardSubtitles> {
     use objc2_app_kit::{NSPasteboardTypeFileURL, NSPasteboardTypeString};
 
     // Both are exported, immutable AppKit type identifiers. Read the board
@@ -65,8 +65,7 @@ fn read_pasteboard(board: &objc2_app_kit::NSPasteboard, language: Option<&str>) 
     if let Some(items) = board.pasteboardItems() {
         for item in items.iter() {
             if let Some(url) = item.stringForType(file_type) {
-                let path = file_path(&url.to_string()).ok_or_else(|| translated(language,
-                    "无法读取剪贴板中的字幕文件", "Could not read the subtitle file from the clipboard").to_owned())?;
+                let path = file_path(&url.to_string()).ok_or_else(|| "Could not read the subtitle file on the clipboard".to_owned())?;
                 paths.push(path);
                 if paths.len() == 2 { break; }
             }
@@ -77,23 +76,23 @@ fn read_pasteboard(board: &objc2_app_kit::NSPasteboard, language: Option<&str>) 
         Some(value) if value.length() <= MAX_SUBTITLE_BYTES => {
             let text = value.to_string();
             if text.len() > MAX_SUBTITLE_BYTES {
-                return Err(size_error(language));
+                return Err(size_error());
             }
             text
         }
-        Some(_) => return Err(size_error(language)),
+        Some(_) => return Err(size_error()),
         None => String::new(),
     };
     Ok(ClipboardSubtitles { paths, text })
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn read(_language: Option<&str>) -> AppResult<ClipboardSubtitles> {
+pub fn read() -> AppResult<ClipboardSubtitles> {
     Ok(ClipboardSubtitles::default())
 }
 
-pub fn size_error(language: Option<&str>) -> String {
-    translated(language, "粘贴的字幕超过 16 MB", "Pasted subtitles exceed 16 MB").to_owned()
+pub fn size_error() -> String {
+    "Pasted subtitles exceed 16 MB".to_owned()
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {
@@ -105,20 +104,19 @@ fn private_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-pub fn stage(data: &Path, name: &str, text: &str, language: Option<&str>) -> AppResult<(NamedTempFile, PathBuf)> {
-    if text.len() > MAX_SUBTITLE_BYTES { return Err(size_error(language)); }
+pub fn stage(data: &Path, name: &str, text: &str) -> AppResult<(NamedTempFile, PathBuf)> {
+    if text.len() > MAX_SUBTITLE_BYTES { return Err(size_error()); }
     let path = Path::new(name);
     let extension = path.extension().and_then(|value| value.to_str()).unwrap_or_default();
     if path.file_name() != Some(path.as_os_str()) || name.len() > 240
         || name.chars().any(|c| c.is_control() || c == '\\')
         || !matches!(extension.to_ascii_lowercase().as_str(), "srt" | "vtt" | "json")
     {
-        return Err(translated(language, "请选择 SRT、VTT 或 JSON 字幕文件",
-            "Choose an SRT, VTT, or JSON subtitle file").into());
+        return Err("Choose an SRT, VTT, or JSON subtitle file".into());
     }
     let folder = data.join("subtitle-imports");
     let archive = folder.join(format!("{:x}", Sha256::digest(text.as_bytes())));
-    let io_error = || translated(language, "无法保存粘贴的字幕", "Could not save the pasted subtitles").to_owned();
+    let io_error = || "Could not save the pasted subtitles".to_owned();
     private_dir(&folder).and_then(|()| private_dir(&archive)).map_err(|_| io_error())?;
     let mut temporary = tempfile::Builder::new().suffix(&format!(".{extension}"))
         .tempfile_in(&archive).map_err(|_| io_error())?;
@@ -134,7 +132,7 @@ mod tests {
     fn staged_files_keep_the_name_and_exact_bytes_for_validation() {
         let data = tempfile::tempdir().unwrap();
         let content = "\u{feff}WEBVTT\r\n\r\n00:00.000 --> 00:01.000\r\n字幕\r\n";
-        let (draft, destination) = stage(data.path(), "访谈 VTT.VTT", content, None).unwrap();
+        let (draft, destination) = stage(data.path(), "访谈 VTT.VTT", content).unwrap();
         assert_eq!(destination.file_name().unwrap(), "访谈 VTT.VTT");
         assert_eq!(draft.path().extension().unwrap(), "VTT");
         assert_eq!(fs::read(draft.path()).unwrap(), content.as_bytes());
@@ -142,7 +140,7 @@ mod tests {
         let temporary_path = draft.path().to_owned();
         drop(draft);
         assert!(!temporary_path.exists());
-        assert!(stage(data.path(), "../external.srt", content, None).is_err());
+        assert!(stage(data.path(), "../external.srt", content).is_err());
     }
 
     #[cfg(target_os = "macos")]
@@ -157,7 +155,7 @@ mod tests {
         board.clearContents();
         assert!(board.setString_forType(&NSString::from_str("file:///tmp/Interview%20A.srt"), file_type));
         assert!(board.setString_forType(&NSString::from_str("Interview A.srt"), text_type));
-        let paste = read_pasteboard(&board, None).unwrap();
+        let paste = read_pasteboard(&board).unwrap();
         assert_eq!(paste.paths, [PathBuf::from("/tmp/Interview A.srt")]);
         assert!(paste.text.is_empty());
         board.clearContents();
@@ -182,7 +180,7 @@ mod tests {
         let (file_type, text_type) = unsafe { (NSPasteboardTypeFileURL, NSPasteboardTypeString) };
         assert!(board.setString_forType(&reference, file_type));
         assert!(board.setString_forType(&NSString::from_str("英文字幕 P2.srt"), text_type));
-        let paste = read_pasteboard(&board, None).unwrap();
+        let paste = read_pasteboard(&board).unwrap();
         assert_eq!(paste.paths, [path.clone()]);
         assert_eq!(resolve_path(&reference_url).unwrap(), path);
         board.clearContents();

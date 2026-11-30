@@ -24,7 +24,7 @@ def published_article_marker(folder: Path) -> Path | None:
     manifest = folder / MANIFEST_FILENAME
     legacy = folder / LEGACY_ARTICLE_FILENAME
     if manifest.is_symlink() or legacy.is_symlink():
-        raise LinkReadError("找不到这篇已生成的文章")
+        raise LinkReadError("Could not find this generated article")
     if manifest.is_file():
         return manifest
     if legacy.is_file():
@@ -35,10 +35,10 @@ def published_article_marker(folder: Path) -> Path | None:
 def write_manifest(folder: Path, *, has_analysis: bool = True, published_at: int | None = None) -> Path:
     """Atomically publish a pure-JSON archive manifest."""
     if folder.is_symlink() or not folder.is_dir():
-        raise LinkReadError("文章归档目录不可用")
+        raise LinkReadError("The article archive folder is unavailable")
     target = folder / MANIFEST_FILENAME
     if target.is_symlink():
-        raise LinkReadError("文章清单路径不可用")
+        raise LinkReadError("The article manifest path is unavailable")
     payload = {
         "version": 1,
         "document_type": "linkread_manifest",

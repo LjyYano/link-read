@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from ..errors import LinkReadError, error_operation
+from ..errors import ConstraintError, LinkReadError, error_operation
 from ..models import TranscriptDocument, TranscriptSegment
 from ..progress import ProgressCallback, report
 from ..text_language import is_english_language, is_latin_heavy, looks_english_text
@@ -49,7 +49,7 @@ class TranscriptChunk:
 def split_chunks(segments: list[TranscriptSegment], *, max_chars: int = 4500) -> list[TranscriptChunk]:
     """Coverage-preserving splitter: never truncate, overlap or split a cue."""
     if max_chars < 1000 or max_chars > 50000:
-        raise LinkReadError("--max-chars 需要在 1000 到 50000 之间")
+        raise LinkReadError("--max-chars must be between 1000 and 50000")
     chunks = []
     # One opening bracket; each entry adds its JSON length plus a separator
     # (or the final closing bracket). This matches the compact prompt exactly.
@@ -134,14 +134,14 @@ def default_analysis_budget(segments: list[TranscriptSegment]) -> int:
     return 16000 if _latin_heavy(segments) else 9000
 
 
-class ChunkValidationError(ValueError):
+class ChunkValidationError(ConstraintError):
     """A fixed application-authored constraint message, safe to show in errors and retries."""
 
 
-def _chunk_validation_hint(exc: Exception) -> str:
+def _chunk_validation_hint(exc: Exception, *, for_prompt: bool = False) -> str:
     """Return a content-free constraint summary for a single corrective retry."""
     if isinstance(exc, ChunkValidationError):
-        return str(exc)
+        return exc.prompt_hint if for_prompt else str(exc)
     if isinstance(exc, ValidationError):
         parts = []
         for item in exc.errors()[:4]:
@@ -149,8 +149,12 @@ def _chunk_validation_hint(exc: Exception) -> str:
             kind = str(item.get("type", "invalid"))
             parts.append(f"{location} ({kind})")
         if parts:
-            return "字段不符合 Schema 或长度/类型约束：" + "；".join(parts)
-    return "返回结果不符合 JSON Schema、数量上限或字幕索引约束"
+            if for_prompt:
+                return "字段不符合 Schema 或长度/类型约束：" + "；".join(parts)
+            return "Fields do not match the schema or length/type constraints: " + "; ".join(parts)
+    if for_prompt:
+        return "返回结果不符合 JSON Schema、数量上限或字幕索引约束"
+    return "The response does not match the JSON Schema, count limits, or subtitle index constraints"
 
 
 def _retry_prompt(prompt: str, *, hint: str, english: bool) -> str:
@@ -182,11 +186,12 @@ def enrich(
     On any failure, raise instead of silently writing a partial or invented note.
     """
     if timeout_seconds < 10 or timeout_seconds > 7200:
-        raise LinkReadError("--timeout 需要在 10 到 7200 秒之间")
+        raise LinkReadError("--timeout must be between 10 and 7200 seconds")
     budget = default_analysis_budget(transcript.segments) if max_chars is None else max_chars
     chunks = split_chunks(transcript.segments, max_chars=budget)
     total = len(chunks)
-    report(progress, "ai_start", f"准备调用 {provider.name}：{total} 个字幕分块，并发 {min(workers, total)}",
+    report(progress, "ai_start",
+           f"Preparing to call {provider.name} (subtitle batches: {total}, concurrency: {min(workers, total)})",
            completed=0, total=total)
     summaries: list[str] = []
     takeaways: list[str] = []
@@ -194,18 +199,30 @@ def enrich(
     highlights: list[Highlight] = []
     keywords: list[str] = []
     def process_chunk(position: int, chunk: TranscriptChunk) -> tuple[ChunkInsights, list[Chapter], list[Highlight]]:
-        report(progress, "ai_chunk", f"已调度提炼批次 {position}/{len(chunks)}（{len(chunk.segments)} 条字幕）")
+        report(progress, "ai_chunk", f"Scheduled analysis batch {position}/{len(chunks)} ({len(chunk.segments)} subtitle lines)")
         max_index = len(chunk.segments) - 1
         def validate(payload):
             part = ChunkInsights.model_validate(payload)
             if len(part.chapters) > 4:
-                raise ChunkValidationError("chapters 超过上限（最多 4 项）")
+                raise ChunkValidationError(
+                    "chapters exceed the limit (at most 4 entries)",
+                    prompt_hint='chapters 超过上限（最多 4 项）',
+                )
             if len(part.takeaways) > 5:
-                raise ChunkValidationError("takeaways 超过上限（最多 5 条）")
+                raise ChunkValidationError(
+                    "takeaways exceed the limit (at most 5 entries)",
+                    prompt_hint='takeaways 超过上限（最多 5 条）',
+                )
             if len(part.keywords) > 8:
-                raise ChunkValidationError("keywords 超过上限（最多 8 个）")
+                raise ChunkValidationError(
+                    "keywords exceed the limit (at most 8 entries)",
+                    prompt_hint='keywords 超过上限（最多 8 个）',
+                )
             if len(part.highlights) > len(chunk.segments):
-                raise ChunkValidationError("highlights 数量超过当前分块字幕条数")
+                raise ChunkValidationError(
+                    "highlights count exceeds the number of subtitle lines in this batch",
+                    prompt_hint='highlights 数量超过当前分块字幕条数',
+                )
             # Validate the whole chunk before adding anything to aggregated lists.
             local_chapters: list[Chapter] = []
             prev_index = -1
@@ -213,11 +230,13 @@ def enrich(
                 idx = item.start_index
                 if idx < 0 or idx >= len(chunk.segments):
                     raise ChunkValidationError(
-                        f"第 {chapter_pos} 条 chapter 的 start_index={idx} 超出当前分块有效范围（0~{max_index}）"
+                        f"Chapter {chapter_pos} has start_index={idx}, outside the valid range for this batch (0-{max_index})",
+                        prompt_hint=f'第 {chapter_pos} 条 chapter 的 start_index={idx} 超出当前分块有效范围（0~{max_index}）',
                     )
                 if idx <= prev_index:
                     raise ChunkValidationError(
-                        f"第 {chapter_pos} 条 chapter 的 start_index={idx} 不满足严格递增（上一条为 {prev_index}）"
+                        f"Chapter {chapter_pos} has start_index={idx}, which is not strictly increasing (previous was {prev_index})",
+                        prompt_hint=f'第 {chapter_pos} 条 chapter 的 start_index={idx} 不满足严格递增（上一条为 {prev_index}）',
                     )
                 prev_index = idx
                 local_chapters.append(Chapter(
@@ -231,20 +250,24 @@ def enrich(
                 a, b = item.start_index, item.end_index
                 if a < 0 or b >= len(chunk.segments):
                     raise ChunkValidationError(
-                        f"第 {hl_pos} 条 highlight 的区间 [{a}, {b}] 超出当前分块有效范围（0~{max_index}）"
+                        f"Highlight {hl_pos} range [{a}, {b}] is outside the valid range for this batch (0-{max_index})",
+                        prompt_hint=f'第 {hl_pos} 条 highlight 的区间 [{a}, {b}] 超出当前分块有效范围（0~{max_index}）',
                     )
                 if a > b:
                     raise ChunkValidationError(
-                        f"第 {hl_pos} 条 highlight 的 start_index={a} 大于 end_index={b}"
+                        f"Highlight {hl_pos} has start_index={a} greater than end_index={b}",
+                        prompt_hint=f'第 {hl_pos} 条 highlight 的 start_index={a} 大于 end_index={b}',
                     )
                 if a <= previous_end:
                     raise ChunkValidationError(
-                        f"第 {hl_pos} 条 highlight 的区间 [{a}, {b}] 与上一条（结束于 {previous_end}）重叠或乱序"
+                        f"Highlight {hl_pos} range [{a}, {b}] overlaps or is out of order with the previous one (ending at {previous_end})",
+                        prompt_hint=f'第 {hl_pos} 条 highlight 的区间 [{a}, {b}] 与上一条（结束于 {previous_end}）重叠或乱序',
                     )
                 if b - a > MAX_HIGHLIGHT_SPAN:
                     raise ChunkValidationError(
-                        f"第 {hl_pos} 条 highlight 的区间 [{a}, {b}] 共 {b - a + 1} 句，"
-                        f"超过单条上限（最多 {MAX_HIGHLIGHT_CUES} 句连续字幕，end_index - start_index <= {MAX_HIGHLIGHT_SPAN}）"
+                        f"Highlight {hl_pos} range [{a}, {b}] spans {b - a + 1} lines, "
+                        f"exceeding the per-highlight limit (at most {MAX_HIGHLIGHT_CUES} consecutive subtitle lines, end_index - start_index <= {MAX_HIGHLIGHT_SPAN})",
+                        prompt_hint=f'第 {hl_pos} 条 highlight 的区间 [{a}, {b}] 共 {b - a + 1} 句，超过单条上限（最多 {MAX_HIGHLIGHT_CUES} 句连续字幕，end_index - start_index <= {MAX_HIGHLIGHT_SPAN}）',
                     )
                 previous_end = b
                 text = " ".join(seg.text for seg in chunk.segments[a:b + 1])
@@ -263,21 +286,22 @@ def enrich(
                 )
             except (ValidationError, ValueError) as first_error:
                 hint = _chunk_validation_hint(first_error)
-                report(progress, "ai_retry", f"第 {position}/{len(chunks)} 块未通过结构校验（{hint}），正在按约束重试一次")
+                report(progress, "ai_retry", f"Batch {position}/{len(chunks)}: Structure validation failed ({hint}); retrying once with the constraints")
+                prompt_hint = _chunk_validation_hint(first_error, for_prompt=True)
                 return validated_call(
-                    provider, _retry_prompt(prompt, hint=hint, english=english), CHUNK_SCHEMA, validate,
+                    provider, _retry_prompt(prompt, hint=prompt_hint, english=english), CHUNK_SCHEMA, validate,
                     timeout_seconds=timeout_seconds, cache_dir=cache_dir, stage="analysis", cancel=cancel,
                     cache_key_prompt=prompt,
                 )
         except (ValidationError, ValueError) as exc:
             reason = _chunk_validation_hint(exc)
             raise ProviderError(
-                f"第 {position}/{len(chunks)} 块 AI 返回内容不符合结构或字幕索引约束（{reason}）",
+                f"Batch {position}/{len(chunks)}: The AI response does not match the structure or subtitle index constraints ({reason})",
                 code="model_output_invalid", stage="analysis",
             ) from exc
 
     def chunk_complete(position: int, completed: int) -> None:
-        report(progress, "ai_done", f"第 {position}/{total} 块提炼完成", completed=completed, total=total)
+        report(progress, "ai_done", f"Batch {position}/{total}: Analysis complete", completed=completed, total=total)
 
     for part, local_chapters, local_highlights in ordered_batches(
         chunks, process_chunk, workers=workers, on_complete=chunk_complete, cancel=cancel,

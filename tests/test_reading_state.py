@@ -60,7 +60,7 @@ def test_invalid_state_is_not_silently_overwritten(tmp_path, payload):
     archive = make_archive(tmp_path)
     state = archive / ".reading-state.json"
     state.write_text(payload)
-    with pytest.raises(LinkReadError, match="阅读状态"):
+    with pytest.raises(LinkReadError, match="reading state"):
         patch_reading_state(archive, is_read=True)
     assert state.read_text() == payload
 
@@ -134,7 +134,6 @@ def test_empty_shownotes_refresh_is_a_normal_result(tmp_path, monkeypatch, capsy
     before = {path.name: path.read_bytes() for path in archive.iterdir()}
     source = SourceInfo(platform="youtube", title="Source", video_id="1-Fo8McCD9w",
                         description=description, description_format=description_format)
-    monkeypatch.setenv("LINKREAD_UI_LANGUAGE", "en")
     monkeypatch.setattr(desktop, "shownotes_metadata", lambda _: source)
     assert invoke(monkeypatch, capsys, tmp_path, "refresh-shownotes", archive.name) == (
         0, [{"type": "shownotes", "status": "empty"}],
@@ -159,17 +158,17 @@ def test_empty_shownotes_refresh_preserves_saved_notes_and_reader(tmp_path, monk
     assert invoke(monkeypatch, capsys, tmp_path, "reader", archive.name)[1][0]["revision"] == prepared_revision
 
 
-def test_shownotes_refresh_reports_source_errors_in_english(tmp_path, monkeypatch, capsys):
+def test_shownotes_refresh_reports_the_source_error_as_emitted(tmp_path, monkeypatch, capsys):
     archive = make_archive(tmp_path)
-    monkeypatch.setenv("LINKREAD_UI_LANGUAGE", "en")
+    message = "The YouTube description cannot be read right now. Check the network or try again later"
 
     def unavailable(_):
-        raise ExtractionError("暂时无法读取简介")
+        raise ExtractionError(message)
 
     monkeypatch.setattr(desktop, "shownotes_metadata", unavailable)
     status, events = invoke(monkeypatch, capsys, tmp_path, "refresh-shownotes", archive.name)
     assert status == 1 and events[0]["type"] == "error"
-    assert events[0]["message"] == "Could not read the description from the original source. Try again later."
+    assert events[0]["message"] == message
     assert not (archive / ".source-metadata.json").exists()
 
 
@@ -190,7 +189,7 @@ def test_reader_cache_symlink_is_not_followed(tmp_path):
     target = tmp_path / "outside.html"
     target.write_text("unchanged")
     (archive / ".reader.html").symlink_to(target)
-    with pytest.raises(LinkReadError, match="阅读缓存"):
+    with pytest.raises(LinkReadError, match="The reading cache path is unavailable"):
         desktop._prepared_reader(archive / "article.html")
     assert target.read_text() == "unchanged"
 
@@ -202,7 +201,7 @@ def test_oversized_refresh_preserves_existing_notes(tmp_path, monkeypatch):
     overlay.write_text(original)
     source = SourceInfo(platform="youtube", title="Source", video_id="1-Fo8McCD9w", description="字" * 800_000)
     monkeypatch.setattr(desktop, "shownotes_metadata", lambda _: source)
-    with pytest.raises(LinkReadError, match="过大"):
+    with pytest.raises(LinkReadError, match="too large"):
         desktop._refresh_shownotes(archive / "article.html")
     assert overlay.read_text() == original
 

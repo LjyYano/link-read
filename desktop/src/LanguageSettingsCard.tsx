@@ -1,5 +1,5 @@
 import { ChevronDown, Monitor, Moon, Sun } from "lucide-react"
-import { resolveLocale, tr, type InterfaceLanguage, type LanguageSettings, type PageLanguage } from "./language.ts"
+import { localeName, locales, pageLocales, resolveLocale, tr, type InterfaceLanguage, type LanguageSettings, type PageLanguage } from "./language.ts"
 import type { ThemeMode } from "./themeState"
 
 export function LanguageSettingsCard({ value, onChange, theme, onThemeChange, disabled = false, error, saveStatus }: {
@@ -11,15 +11,15 @@ export function LanguageSettingsCard({ value, onChange, theme, onThemeChange, di
   error: string
   saveStatus?: { text: string; saved: boolean }
 }) {
-  const system = resolveLocale("system") === "zh-CN" ? "简体中文" : "English"
+  const system = localeName(resolveLocale("system"))
   const themeOptions: ReadonlyArray<{ id: ThemeMode; label: string; icon: typeof Monitor }> = [
-    { id: "system", label: tr("跟随系统"), icon: Monitor },
-    { id: "light", label: tr("浅色"), icon: Sun },
-    { id: "dark", label: tr("深色"), icon: Moon },
+    { id: "system", label: tr("System default"), icon: Monitor },
+    { id: "light", label: tr("Light"), icon: Sun },
+    { id: "dark", label: tr("Dark"), icon: Moon },
   ]
   return <section className="settings-card" aria-labelledby="settings-language-heading">
     <header className="settings-card-header">
-      <h2 id="settings-language-heading">{tr("语言与外观")}</h2>
+      <h2 id="settings-language-heading">{tr("Language and appearance")}</h2>
       {saveStatus?.text && (
         <span className="settings-auto-save" role="status" data-state={saveStatus.saved ? "saved" : undefined}>
           {saveStatus.text}
@@ -28,7 +28,7 @@ export function LanguageSettingsCard({ value, onChange, theme, onThemeChange, di
     </header>
     <div className="settings-card-body">
       <div className="settings-field">
-        <span className="settings-label" id="settings-theme-label">{tr("界面外观")}</span>
+        <span className="settings-label" id="settings-theme-label">{tr("Appearance")}</span>
         <div className="settings-field-control">
           <div className="settings-segmented" role="radiogroup" aria-labelledby="settings-theme-label" id="settings-theme-mode">
             {themeOptions.map(option => {
@@ -47,25 +47,23 @@ export function LanguageSettingsCard({ value, onChange, theme, onThemeChange, di
         </div>
       </div>
       <label className="settings-field">
-        <span className="settings-label">{tr("界面语言")}</span>
+        <span className="settings-label">{tr("Interface language")}</span>
         <span className="settings-select settings-field-control">
           <select value={value.interfaceLanguage} disabled={disabled}
             onChange={event => onChange({ ...value, interfaceLanguage: event.target.value as InterfaceLanguage })}>
-            <option value="system">{tr("跟随系统（{0}）", system)}</option>
-            <option value="zh-CN" lang="zh-CN">简体中文</option>
-            <option value="en" lang="en">English</option>
+            <option value="system">{tr("System default ({0})", system)}</option>
+            {locales.map(code => <option key={code} value={code} lang={code}>{localeName(code)}</option>)}
           </select>
           <ChevronDown size={15} aria-hidden="true" />
         </span>
       </label>
       <label className="settings-field">
-        <span className="settings-label">{tr("生成网页语言")}</span>
+        <span className="settings-label">{tr("Generated page language")}</span>
         <span className="settings-select settings-field-control">
           <select value={value.pageLanguage} disabled={disabled}
             onChange={event => onChange({ ...value, pageLanguage: event.target.value as PageLanguage })}>
-            <option value="original">{tr("原字幕语言")}</option>
-            <option value="zh-CN" lang="zh-CN">简体中文</option>
-            <option value="en" lang="en">English</option>
+            <option value="original">{tr("Original subtitle language")}</option>
+            {pageLocales.map(code => <option key={code} value={code} lang={code}>{localeName(code)}</option>)}
           </select>
           <ChevronDown size={15} aria-hidden="true" />
         </span>

@@ -45,7 +45,7 @@ def load_document(path: Path) -> TranscriptDocument | NoteDocument:
             return NoteDocument.model_validate(value)
         return TranscriptDocument.model_validate(value)
     except (OSError, UnicodeError, ValidationError, ValueError) as exc:
-        raise ExtractionError(f"不是有效的 LinkRead TranscriptDocument / NoteDocument：{path.name}") from exc
+        raise ExtractionError(f"Not a valid LinkRead TranscriptDocument / NoteDocument: {path.name}") from exc
 
 
 def load_transcript(path: Path) -> TranscriptDocument:
@@ -53,7 +53,7 @@ def load_transcript(path: Path) -> TranscriptDocument:
     try:
         return TranscriptDocument.model_validate_json(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, ValidationError, ValueError) as exc:
-        raise ExtractionError(f"不是有效的 LinkRead TranscriptDocument v1.0：{path.name}") from exc
+        raise ExtractionError(f"Not a valid LinkRead TranscriptDocument v1.0: {path.name}") from exc
 
 
 def article_metadata(
@@ -71,7 +71,7 @@ def article_metadata(
     if tags is None:
         tags = catalog.tags if catalog else []
     if not isinstance(tags, list) or not all(isinstance(x, str) for x in tags):
-        raise ExtractionError(f"tags 必须是字符串数组：{source_file}")
+        raise ExtractionError(f"tags must be an array of strings: {source_file}")
     normalized_date, date_source = source_date(document, source_file)
     if catalog and catalog.date:
         normalized_date, date_source = catalog.date, catalog.date_source or "custom"
@@ -97,7 +97,7 @@ def article_metadata(
     }
     for key in ("title", "description", "category", "source"):
         if not isinstance(values[key], str):
-            raise ExtractionError(f"{key} 必须为字符串：{source_file}")
+            raise ExtractionError(f"Field {key} must be a string: {source_file}")
     return values
 
 
@@ -120,10 +120,10 @@ def _slug(relative: Path) -> str:
 def _document_files(source: Path) -> list[Path]:
     if source.is_file():
         if source.suffix.lower() != ".json":
-            raise ExtractionError("site 输入必须为 transcript.json 或包含它的目录")
+            raise ExtractionError("The site input must be transcript.json or a folder containing it")
         return [source]
     if not source.is_dir():
-        raise ExtractionError(f"文件或目录不存在：{source}")
+        raise ExtractionError(f"The file or folder does not exist: {source}")
     result = sorted(
         path for path in source.rglob("*.json")
         if not any(part.startswith(".") for part in path.relative_to(source).parts)
@@ -131,7 +131,7 @@ def _document_files(source: Path) -> list[Path]:
         and path.name not in {"article.json", EDITION_FILE} and not path.name.endswith(".article.json")
     )
     if not result:
-        raise ExtractionError(f"目录下没有 LinkRead 字幕 JSON：{source}")
+        raise ExtractionError(f"No LinkRead subtitle JSON found in the folder: {source}")
     return result
 
 

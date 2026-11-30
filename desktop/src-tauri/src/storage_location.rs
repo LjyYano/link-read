@@ -161,21 +161,21 @@ pub fn is_path_in_icloud_drive(path: &Path, icloud_root: Option<&Path>) -> bool 
 fn ensure_state_dir(data: &Path) -> AppResult<PathBuf> {
     let folder = data.join("state");
     if data.is_symlink() || folder.is_symlink() {
-        return Err("应用状态目录不可使用符号链接".into());
+        return Err("The app state folder cannot be a symbolic link".into());
     }
     match fs::symlink_metadata(&folder) {
         Ok(meta) if meta.file_type().is_dir() => Ok(folder),
-        Ok(_) => Err("应用状态目录路径无效".into()),
+        Ok(_) => Err("The app state folder path is invalid".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(&folder)
-                .map_err(|_| "无法创建应用状态目录".to_owned())?;
+                .map_err(|_| "Could not create the app state folder".to_owned())?;
             let _ = fs::set_permissions(&folder, fs::Permissions::from_mode(0o700));
             Ok(folder)
         }
-        Err(_) => Err("无法访问应用状态目录".into()),
+        Err(_) => Err("Could not access the app state folder".into()),
     }
 }
 
@@ -187,21 +187,21 @@ fn lock_storage_config(folder: &Path) -> AppResult<fs::File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(folder.join(".storage.lock"))
-        .map_err(|_| "无法锁定存储位置配置".to_owned())?;
+        .map_err(|_| "Could not lock the storage location configuration".to_owned())?;
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
             return Ok(file);
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
-            return Err("无法锁定存储位置配置".into());
+            return Err("Could not lock the storage location configuration".into());
         }
     }
 }
 
 fn validate_config(config: &StorageConfig) -> AppResult<()> {
     if config.version != 1 {
-        return Err("存储位置配置版本不受支持".into());
+        return Err("The storage location configuration version is not supported".into());
     }
     if let Some(path) = config.custom_path.as_deref() {
         if path.is_empty()
@@ -212,11 +212,11 @@ fn validate_config(config: &StorageConfig) -> AppResult<()> {
                 .components()
                 .any(|c| matches!(c, Component::ParentDir))
         {
-            return Err("自定义存储路径格式无效".into());
+            return Err("The custom storage path format is invalid".into());
         }
     }
     if config.mode == StorageMode::Custom && config.custom_path.is_none() {
-        return Err("请选择自定义资料库文件夹".into());
+        return Err("Choose a custom library folder".into());
     }
     Ok(())
 }
@@ -230,23 +230,23 @@ pub fn load_config(data: &Path) -> AppResult<StorageConfig> {
     {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(StorageConfig::default()),
-        Err(_) => return Err("无法读取存储位置配置".into()),
+        Err(_) => return Err("Could not read the storage location configuration".into()),
     };
     let meta = file
         .metadata()
-        .map_err(|_| "无法检查存储位置配置".to_owned())?;
+        .map_err(|_| "Could not inspect the storage location configuration".to_owned())?;
     if !meta.is_file() || meta.len() > CONFIG_LIMIT as u64 {
-        return Err("存储位置配置文件无效".into());
+        return Err("The storage location configuration file is invalid".into());
     }
     let mut bytes = Vec::new();
     file.take(CONFIG_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "无法读取存储位置配置".to_owned())?;
+        .map_err(|_| "Could not read the storage location configuration".to_owned())?;
     if bytes.len() > CONFIG_LIMIT {
-        return Err("存储位置配置文件过大".into());
+        return Err("The storage location configuration file is too large".into());
     }
     let config: StorageConfig =
-        serde_json::from_slice(&bytes).map_err(|_| "存储位置配置文件损坏".to_owned())?;
+        serde_json::from_slice(&bytes).map_err(|_| "The storage location configuration file is corrupted".to_owned())?;
     validate_config(&config)?;
     Ok(config)
 }
@@ -257,24 +257,24 @@ pub fn save_config(data: &Path, config: &StorageConfig) -> AppResult<()> {
     let _lock = lock_storage_config(&folder)?;
     let path = folder.join("storage.json");
     if path.is_symlink() {
-        return Err("存储位置配置文件不可使用符号链接".into());
+        return Err("The storage location configuration file cannot be a symbolic link".into());
     }
     let mut temp =
-        tempfile::NamedTempFile::new_in(&folder).map_err(|_| "无法保存存储位置配置".to_owned())?;
+        tempfile::NamedTempFile::new_in(&folder).map_err(|_| "Could not save the storage location configuration".to_owned())?;
     temp.as_file()
         .set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|_| "无法保护存储位置配置".to_owned())?;
+        .map_err(|_| "Could not protect the storage location configuration".to_owned())?;
     serde_json::to_writer_pretty(&mut temp, config)
         .and_then(|_| temp.write_all(b"\n").map_err(serde_json::Error::io))
-        .map_err(|_| "无法写入存储位置配置".to_owned())?;
+        .map_err(|_| "Could not write the storage location configuration".to_owned())?;
     temp.flush()
         .and_then(|_| temp.as_file().sync_all())
-        .map_err(|_| "无法同步存储位置配置".to_owned())?;
+        .map_err(|_| "Could not flush the storage location configuration".to_owned())?;
     temp.persist(&path)
-        .map_err(|_| "无法原子保存存储位置配置".to_owned())?;
+        .map_err(|_| "Could not atomically save the storage location configuration".to_owned())?;
     fs::File::open(&folder)
         .and_then(|dir| dir.sync_all())
-        .map_err(|_| "无法同步状态目录".to_owned())?;
+        .map_err(|_| "Could not flush the state folder".to_owned())?;
     Ok(())
 }
 
@@ -363,7 +363,7 @@ pub fn validate_target_path(
 ) -> AppResult<PathBuf> {
     let raw = target
         .to_str()
-        .ok_or_else(|| "所选文件夹路径包含无法识别的字符".to_owned())?;
+        .ok_or_else(|| "The selected folder path contains characters that cannot be represented".to_owned())?;
     if raw.is_empty()
         || raw.len() > 4096
         || raw.chars().any(char::is_control)
@@ -372,7 +372,7 @@ pub fn validate_target_path(
             .components()
             .any(|c| matches!(c, Component::ParentDir))
     {
-        return Err("请选择有效的本地文件夹绝对路径".into());
+        return Err("Choose a valid absolute path to a local folder".into());
     }
     let normalized = normalize_lexical(target);
     let default_library = normalize_lexical(&data.join("library"));
@@ -381,15 +381,15 @@ pub fn validate_target_path(
     // Reject symlinks on target or its parent if it doesn't exist yet.
     if let Ok(meta) = fs::symlink_metadata(&normalized) {
         if meta.file_type().is_symlink() {
-            return Err("保存位置不能使用符号链接，请选择真实文件夹".into());
+            return Err("The library location cannot be a symbolic link. Choose a real folder.".into());
         }
         if !meta.file_type().is_dir() {
-            return Err("所选路径不是文件夹，请重新选择".into());
+            return Err("The selected path is not a folder.".into());
         }
     } else if let Some(parent) = normalized.parent() {
         if let Ok(meta) = fs::symlink_metadata(parent) {
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err("所选文件夹的上级路径不可用".into());
+                return Err("The parent path of the selected folder is unavailable".into());
             }
         }
     }
@@ -401,12 +401,12 @@ pub fn validate_target_path(
         .any(|blocked| normalize_lexical(blocked) == normalized)
     {
         return Err(
-            "请不要直接选择系统目录、主目录、应用私有目录或 iCloud Drive 根目录，请新建或选择一个专用子文件夹（如 LinkRead）"
+            "Choose a dedicated subfolder (such as LinkRead) instead of a system directory, your home folder, the private app data folder, or the iCloud Drive root."
                 .into(),
         );
     }
     if normalized != default_library && normalized.starts_with(&normalized_data) {
-        return Err("请不要选择应用内部配置目录作为资料库位置".into());
+        return Err("Cannot use the internal application configuration directory as a library folder.".into());
     }
     Ok(normalized)
 }
@@ -423,7 +423,7 @@ pub fn resolve_target(
         StorageMode::Icloud => {
             let Some(path) = icloud_library_path_from(icloud_root) else {
                 return Err(
-                    "未检测到已启用的 iCloud Drive。请在 macOS「系统设置 → Apple 账户 → iCloud」中开启 iCloud 云盘后重试。"
+                    "iCloud Drive is not enabled on this Mac. Enable iCloud Drive in System Settings → Apple Account → iCloud and try again."
                         .into(),
                 );
             };
@@ -434,7 +434,7 @@ pub fn resolve_target(
             let raw = custom_path
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "请选择目标文件夹".to_owned())?;
+                .ok_or_else(|| "Choose the target folder".to_owned())?;
             let validated = validate_target_path(Path::new(raw), data, icloud_root)?;
             // If user explicitly picks the default library or standard iCloud folder,
             // normalize cleanly to the matching mode.
@@ -451,7 +451,7 @@ pub fn resolve_target(
             }
             let saved = validated
                 .to_str()
-                .ok_or_else(|| "所选文件夹路径包含无法识别的字符".to_owned())?
+                .ok_or_else(|| "The selected folder path contains characters that cannot be represented".to_owned())?
                 .to_owned();
             Ok((StorageMode::Custom, validated, Some(saved)))
         }
@@ -568,44 +568,44 @@ fn check_non_overlapping(current: &Path, target: &Path) -> AppResult<()> {
         return Ok(());
     }
     if a.starts_with(&b) || b.starts_with(&a) {
-        return Err("新的保存位置不能是当前资料库的子目录或上级目录，请选择独立文件夹".into());
+        return Err("The new location cannot be inside or above the current library folder. Choose a separate folder.".into());
     }
     Ok(())
 }
 
 fn verify_writable_dir(target: &Path, create: bool) -> AppResult<()> {
     if target.is_symlink() {
-        return Err("保存位置不能使用符号链接".into());
+        return Err("The library location cannot be a symbolic link".into());
     }
     match fs::symlink_metadata(target) {
         Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => return Err("所选路径不是文件夹".into()),
+        Ok(_) => return Err("The selected path is not a folder".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if create {
                 fs::create_dir_all(target)
-                    .map_err(|err| details("无法创建目标资料库文件夹", err))?;
+                    .map_err(|err| details("Could not create the target library folder", err))?;
             } else {
                 // Check nearest existing ancestor is a writable directory.
                 let mut ancestor = target.parent();
                 while let Some(dir) = ancestor {
                     if let Ok(meta) = fs::symlink_metadata(dir) {
                         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                            return Err("目标上级路径不可用".into());
+                            return Err("The target parent path is unavailable".into());
                         }
                         let probe = tempfile::NamedTempFile::new_in(dir)
-                            .map_err(|err| details("所选位置没有写入权限", err))?;
+                            .map_err(|err| details("The selected location is not writable.", err))?;
                         drop(probe);
                         return Ok(());
                     }
                     ancestor = dir.parent();
                 }
-                return Err("目标上级目录不存在".into());
+                return Err("The target parent folder does not exist".into());
             }
         }
-        Err(error) => return Err(details("无法访问所选文件夹", error)),
+        Err(error) => return Err(details("Could not access the selected folder", error)),
     }
     let probe =
-        tempfile::NamedTempFile::new_in(target).map_err(|err| details("所选文件夹没有写入权限", err))?;
+        tempfile::NamedTempFile::new_in(target).map_err(|err| details("The selected folder is not writable.", err))?;
     drop(probe);
     Ok(())
 }
@@ -713,13 +713,13 @@ fn collect_existing_target_articles(target: &Path) -> (HashSet<String>, HashSet<
 
 fn ensure_cache_dir(dir: &Path) -> AppResult<()> {
     if dir.is_symlink() {
-        return Err("本地缓存目录不可使用符号链接".into());
+        return Err("The local cache folder cannot be a symbolic link".into());
     }
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
-        .map_err(|error| details("无法创建本地缓存目录", error))?;
+        .map_err(|error| details("Could not create the local cache folder", error))?;
     Ok(())
 }
 
@@ -765,7 +765,7 @@ pub fn switch_library(
             .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
         {
             let entries = fs::read_dir(&current)
-                .map_err(|error| details("无法读取当前资料库目录", error))?;
+                .map_err(|error| details("Could not read the current library folder", error))?;
             let mut folders: Vec<(String, PathBuf)> = entries
                 .flatten()
                 .filter_map(|entry| {
@@ -800,12 +800,12 @@ pub fn switch_library(
                 }
                 if let Err(error) = copy_durable_article(&source_folder, &staging) {
                     let _ = fs::remove_dir_all(&staging);
-                    return Err(details("迁移文章文件失败，原有资料库未修改", error));
+                    return Err(details("Could not migrate article files; your existing library was not modified.", error));
                 }
                 let destination = target_path.join(&name);
                 if let Err(error) = fs::rename(&staging, &destination) {
                     let _ = fs::remove_dir_all(&staging);
-                    return Err(details("发布已迁移文章失败，原有资料库未修改", error));
+                    return Err(details("Could not publish migrated articles; your existing library was not modified.", error));
                 }
                 target_names.insert(name);
                 if let Some(key) = source_key {

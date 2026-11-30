@@ -60,7 +60,7 @@ def snapshot_id(document: TranscriptDocument) -> str:
 
 
 def _unavailable() -> LinkReadError:
-    return LinkReadError("找不到可读取的原文快照，请重新导入来源", code="preview_unavailable", action="source")
+    return LinkReadError("Could not find a readable original transcript snapshot. Import the source again", code="preview_unavailable", action="source")
 
 
 def _render_preview(library: Path, document: TranscriptDocument, *, reading: dict | None = None) -> str:
@@ -128,7 +128,7 @@ def load_preview(library: Path, preview_id: str, *, cache_dir: Path | None = Non
         raise _unavailable()
     document = load_transcript(path)
     if snapshot_id(document) != preview_id:
-        raise LinkReadError("原文快照已被改动，已停止读取", code="preview_mismatch", action="source")
+        raise LinkReadError("The original transcript snapshot was modified. Reading stopped", code="preview_mismatch", action="source")
     _read_manifest(folder, document)
     return folder, document
 
@@ -187,11 +187,11 @@ def resume_preview(library: Path, preview_id: str, *, source: str,
         # A changed input must never silently resume an older transcript.
         path = Path(source)
         if binding not in manifest["requests"]:
-            raise LinkReadError("原文快照与所选文件不匹配", code="preview_mismatch", action="source")
+            raise LinkReadError("The original transcript snapshot does not match the selected file", code="preview_mismatch", action="source")
         if path.exists() and (not path.is_file() or snapshot_id(extract_local(path)) != preview_id):
-            raise LinkReadError("字幕文件已变化，请重新导入，不能混用原文快照", code="preview_mismatch", action="source")
+            raise LinkReadError("The subtitle file changed. Import it again; snapshots cannot be mixed", code="preview_mismatch", action="source")
     else:
         key = video_source_key(binding["source"])
         if (key is not None and key != manifest["sourceKey"]) or (key is None and binding not in manifest["requests"]):
-            raise LinkReadError("原文快照与当前单集不匹配", code="preview_mismatch", action="source")
+            raise LinkReadError("The original transcript snapshot does not match this episode", code="preview_mismatch", action="source")
     return folder / "transcript.json"

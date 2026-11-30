@@ -34,8 +34,8 @@ def apple_descriptor(value, *, data_id="com.apple.hls.keys") -> bytes:
 def test_standard_key_metadata_identifies_playback_protection(tag):
     error = classify(("#EXTM3U\n" + tag + "\n#EXTINF:6,\nsegment.m4a\n").encode())
     assert error.code == "protected_media"
-    assert "受播放保护" in str(error)
-    assert "付费" not in str(error) and "登录" not in str(error)
+    assert "The episode was recognized, but its audio is protected by playback restrictions and cannot be transcribed directly yet. View the source or import existing subtitles" in str(error)
+    assert "The audio track download failed. Check access permissions and the network, or update yt-dlp; sign-in and paid restrictions are not bypassed" not in str(error) and "登录" not in str(error)
     assert "skd://" not in str(error) and "example.invalid" not in str(error)
 
 

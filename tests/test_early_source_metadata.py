@@ -35,7 +35,7 @@ def test_metadata_is_emitted_before_transcript_and_survives_later_failure(tmp_pa
 
 
 def test_early_source_metadata_does_not_publish_untrusted_links():
-    source = SourceInfo(platform="apple_podcasts", title="标题", video_id="1000801308527",
+    source = SourceInfo(platform="apple_podcasts", title="Title", video_id="1000801308527",
                         url="https://evil.example/cn/podcast/id1552904790?i=1000801308527",
                         thumbnail_url="https://evil.example/cover.jpg")
     metadata = desktop._source_info_metadata(source)

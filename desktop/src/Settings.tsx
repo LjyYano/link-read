@@ -14,7 +14,7 @@ import { CliModelPicker } from "./CliModelPicker"
 import { builtinCliCatalog, defaultCliModelSettings, defaultCliPreferences, type CliModelCatalog } from "./cliModels"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { ConnectionRevision } from "./connectionState"
-import { tr, type LanguageSettings } from "./language.ts"
+import { translateDetail, tr, type LanguageSettings } from "./language.ts"
 import { LanguageSettingsCard } from "./LanguageSettingsCard"
 import { refreshLiveCliCatalog, useLiveCliCatalog } from "./liveCliModels"
 import { ReadingSettingsCard } from "./ReadingSettingsCard"
@@ -143,7 +143,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   const currentCheck = provider === "api" ? undefined : toolChecks[provider]
   const toolInfo = provider === "api" ? undefined : visibleToolCheck(toolChecks, provider, toolPath)
   const toolError = currentCheck?.key === toolPath && currentCheck.failed
-    ? tr("暂时无法检查工具路径，请确认程序可用后重试。") : ""
+    ? tr("Could not check the tool path. Make sure the executable is available and retry.") : ""
   const pendingTarget = useRef(target)
   const currentDraft = useRef(draft)
   currentDraft.current = draft
@@ -349,7 +349,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       if (!preserveDraft) setDraft(current => ({ ...current, ...keys }))
     } catch {
       if (mounted.current && revision === keyLoadRevision.current) {
-        setLoadError(tr("无法读取已保存的密钥，请重试。读取成功前不会覆盖配置。"))
+        setLoadError(tr("Could not read the saved keys. Retry before saving changes."))
       }
     } finally {
       if (mounted.current && revision === keyLoadRevision.current) setLoading(false)
@@ -384,7 +384,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     setPickingTool(true)
     setError("")
     try {
-      const selected = await pickExecutable(tr("选择 {0} 可执行文件", providerNames[tool]))
+      const selected = await pickExecutable(tr("Choose {0} executable", providerNames[tool]))
       if (selected && mounted.current && !currentDisabled.current
         && toolPickRevision.current === rev && currentDraft.current === draftAtSelection
         && currentDraft.current.preferences.provider === tool) {
@@ -423,7 +423,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
 
   async function executeClearCredential(kind: "apiToken" | "asrToken") {
     if (disabled || savingNow.current || testing || asrTesting) return
-    const label = kind === "apiToken" ? tr("AI API 密钥") : tr("语音 API 密钥")
+    const label = kind === "apiToken" ? tr("AI API key") : tr("Speech API key")
     savingNow.current = true
     setSaving(true)
     setError("")
@@ -439,7 +439,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       setConfirmClearKind(undefined)
       if (kind === "apiToken") onTokenChanged()
     } catch {
-      const message = tr("删除{0}失败，原有密钥仍保留。请重试。", label)
+      const message = tr("Could not delete the {0}. The saved key is still available. Try again.", label)
       if (mounted.current) setError(message)
       throw new Error(message)
     } finally {
@@ -479,17 +479,17 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
 
   const canTestConnection = Boolean(draft.apiToken.trim()) || isLoopbackBaseUrl(api.baseUrl)
   const leaveNotices = [
-    ...(dirty ? [tr("有未保存的修改，离开后将放弃这些修改。")] : []),
-    ...(asrTesting ? [tr("语音测试仍在进行，离开不会取消已提交的云端测试。")] : []),
+    ...(dirty ? [tr("Leaving Settings will discard your unsaved changes.")] : []),
+    ...(asrTesting ? [tr("The speech test is still running in the cloud.")] : []),
   ]
-  const clearLabel = confirmClearKind === "apiToken" ? tr("AI API 密钥") : tr("语音 API 密钥")
+  const clearLabel = confirmClearKind === "apiToken" ? tr("AI API key") : tr("Speech API key")
 
   const tabs: ReadonlyArray<{ id: SettingsTarget; label: string; icon: typeof SlidersHorizontal }> = [
-    { id: "general", label: tr("通用"), icon: SlidersHorizontal },
-    { id: "reading", label: tr("阅读"), icon: BookOpenText },
-    { id: "ai", label: tr("AI 生成"), icon: Sparkles },
-    { id: "asr", label: tr("语音转写"), icon: AudioLines },
-    { id: "youtube", label: tr("YouTube 认证"), icon: KeyRound },
+    { id: "general", label: tr("General"), icon: SlidersHorizontal },
+    { id: "reading", label: tr("Reading"), icon: BookOpenText },
+    { id: "ai", label: tr("AI generation"), icon: Sparkles },
+    { id: "asr", label: tr("Speech recognition"), icon: AudioLines },
+    { id: "youtube", label: tr("YouTube cookies"), icon: KeyRound },
   ]
 
   async function applyInstantPreference(work: () => void | Promise<void>) {
@@ -558,8 +558,8 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
           </span>
           <div className="settings-action-buttons">
             <button className="primary" type="submit" disabled={disabled || testing || asrTesting || (!dirty && !settingsRecovery)}
-              aria-label={tr("保存设置")} title={tr("保存设置")}>
-              {saving && <LoaderCircle size={15} className="spin" aria-hidden="true" />}{saving ? tr("保存中…") : tr("保存设置")}
+              aria-label={tr("Save settings")} title={tr("Save settings")}>
+              {saving && <LoaderCircle size={15} className="spin" aria-hidden="true" />}{saving ? tr("Saving…") : tr("Save settings")}
             </button>
           </div>
         </div>
@@ -569,17 +569,17 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
 
   return <section className={`settings-page${unifiedHeader ? " settings-page-unified" : ""}`} aria-labelledby="settings-heading">
     {unifiedHeader ? (
-      <h1 id="settings-heading" className="sr-only">{tr("设置")}</h1>
+      <h1 id="settings-heading" className="sr-only">{tr("Settings")}</h1>
     ) : (
       <header className="settings-heading">
-        <button className="icon-button settings-back" type="button" aria-label={tr("返回")} title={tr("返回")} disabled={saving} onClick={onBack}>
+        <button className="icon-button settings-back" type="button" aria-label={tr("Back")} title={tr("Back")} disabled={saving} onClick={onBack}>
           <ChevronLeft size={18} strokeWidth={2.1} aria-hidden="true" />
         </button>
-        <h1 id="settings-heading">{tr("设置")}</h1>
+        <h1 id="settings-heading">{tr("Settings")}</h1>
       </header>
     )}
     <div className="settings-sidebar">
-      <div className="settings-tabs" role="tablist" aria-orientation="vertical" aria-label={tr("设置分类")} onKeyDown={event => {
+      <div className="settings-tabs" role="tablist" aria-orientation="vertical" aria-label={tr("Settings sections")} onKeyDown={event => {
         const nextTab = neighborSettingsTab(tabs.map(item => item.id), activeTab, event.key)
         if (!nextTab) return
         event.preventDefault()
@@ -614,10 +614,10 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       {loadError && <div className="settings-load-error" role="alert">
         <p>{loadError}</p>
         <button type="button" className="text-button" disabled={loading || saving}
-          onClick={() => void readKeys(preserveLoadDraft.current)}>{tr("重新读取")}</button>
+          onClick={() => void readKeys(preserveLoadDraft.current)}>{tr("Load again")}</button>
       </div>}
       {settingsRecovery && !saving && <p className="settings-error" role="alert">
-        {tr("上次未能完成设置保存。请核对服务地址和密钥，然后重新保存设置。")}
+        {tr("The last save did not finish. Check your service URLs and keys, then save Settings again.")}
       </p>}
       <div id="settings-panel-general" className="settings-panel-stack" role="tabpanel" aria-labelledby="settings-tab-general" hidden={activeTab !== "general"}>
         <LanguageSettingsCard
@@ -662,14 +662,14 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       <section className="settings-card" aria-labelledby="settings-ai-heading">
         <header className="settings-card-header">
           <div className="settings-card-title">
-            <h2 id="settings-ai-heading">{tr("AI 生成")}</h2>
-            <SettingsHelp label={tr("AI 工具说明")}>
-              {tr("本机工具（Codex、Claude Code 等）使用本机已安装并登录的程序，留空程序路径会自动查找。自定义 API 使用 OpenAI 兼容接口：地址填 API 根地址，模型填服务商提供的模型 ID，本机 localhost/127.0.0.1 服务可留空密钥。绿点只表示找到程序或配置齐全，不代表已登录。密钥保存在本机私有文件中。")}
+            <h2 id="settings-ai-heading">{tr("AI generation")}</h2>
+            <SettingsHelp label={tr("About AI providers")}>
+              {tr("Local tools (Codex, Claude Code and others) use programs installed and signed in on this Mac; leave the path empty to search automatically. Custom API uses an OpenAI-compatible endpoint: enter the API root URL and the model ID from your provider; local localhost/127.0.0.1 services need no key. A green dot only means the program was found or the configuration is complete, not that you are signed in. Keys are stored in a private file on this Mac.")}
             </SettingsHelp>
           </div>
         </header>
         <div className="ai-split">
-          <div className="ai-tool-list" id="provider" role="radiogroup" aria-label={tr("默认 AI 工具")} onKeyDown={onToolKeyDown}>
+          <div className="ai-tool-list" id="provider" role="radiogroup" aria-label={tr("Default AI provider")} onKeyDown={onToolKeyDown}>
             {aiTools.map(tool => {
               const name = providerNames[tool.id]
               // A dot only once there is an answer: a found program, or a complete API configuration.
@@ -700,39 +700,39 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
           <div className="ai-tool-detail" id={`ai-tool-panel-${provider}`}>
           {provider === "api" ? <>
             <label className="settings-field" htmlFor="api-url">
-              <span className="settings-label">{tr("API 地址")}</span>
-              <input id="api-url" type="url" aria-label={tr("API 地址")} value={api.baseUrl} disabled={disabled}
+              <span className="settings-label">{tr("API URL")}</span>
+              <input id="api-url" type="url" aria-label={tr("API URL")} value={api.baseUrl} disabled={disabled}
                 placeholder="https://api.example.com/v1" autoComplete="off" spellCheck={false}
                 onChange={event => update(current => ({ ...current, preferences: {
                   ...current.preferences, api: { ...current.preferences.api, baseUrl: event.target.value },
                 } }), true)} />
             </label>
             <label className="settings-field" htmlFor="api-model">
-              <span className="settings-label">{tr("模型")}</span>
-              <input id="api-model" type="text" aria-label={tr("API 模型名称")} value={api.model} disabled={disabled}
-                placeholder={tr("填写模型 ID")} autoComplete="off" spellCheck={false}
+              <span className="settings-label">{tr("Model")}</span>
+              <input id="api-model" type="text" aria-label={tr("API model name")} value={api.model} disabled={disabled}
+                placeholder={tr("Enter a model ID")} autoComplete="off" spellCheck={false}
                 onChange={event => update(current => ({ ...current, preferences: {
                   ...current.preferences, api: { ...current.preferences.api, model: event.target.value },
                 } }), true)} />
             </label>
-            <SettingsSecretField id="api-token" label={tr("API 密钥")} value={draft.apiToken} savedValue={baseline.apiToken}
+            <SettingsSecretField id="api-token" label={tr("API key")} value={draft.apiToken} savedValue={baseline.apiToken}
               onChange={apiToken => update(current => ({ ...current, apiToken }), true)}
               onClear={() => setConfirmClearKind("apiToken")} disabled={disabled} clearDisabled={testing || asrTesting} />
             <div className="settings-card-footer settings-connect-row">
               <button className={currentTestResult?.ok ? "secondary connection-ok" : "secondary"} type="button"
                 disabled={disabled || testing || !canTestConnection}
-                title={currentTestResult?.ok ? tr("重新测试当前配置") : tr("测试当前地址、模型和密钥")}
+                title={currentTestResult?.ok ? tr("Test current settings again") : tr("Test the current URL, model, and key")}
                 onClick={() => void tryConnection()}>
                 {testing ? <LoaderCircle size={15} className="spin" aria-hidden="true" />
                   : currentTestResult?.ok ? <span className="settings-green-dot" aria-hidden="true" /> : null}
-                {testing ? tr("连接中…") : currentTestResult?.ok ? tr("已连接") : tr("测试连接")}
+                {testing ? tr("Connecting…") : currentTestResult?.ok ? tr("Connected") : tr("Test connection")}
               </button>
             </div>
-            <span className="sr-only" role="status">{currentTestResult?.ok ? tr("已连接") : ""}</span>
-            {currentTestResult && !currentTestResult.ok && <p className="settings-test-error" role="alert">{currentTestResult.message}</p>}
+            <span className="sr-only" role="status">{currentTestResult?.ok ? tr("Connected") : ""}</span>
+            {currentTestResult && !currentTestResult.ok && <p className="settings-test-error" role="alert">{translateDetail(currentTestResult.message)}</p>}
           </> : <>
             <div className="settings-field">
-              <label className="settings-label" htmlFor={`${provider}-model`}>{tr("模型")}</label>
+              <label className="settings-label" htmlFor={`${provider}-model`}>{tr("Model")}</label>
               <div className="settings-field-control">
                 <CliModelPicker
                   id={`${provider}-model`}
@@ -757,30 +757,30 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
               </div>
             </div>
             <div className="settings-field">
-              <label className="settings-label" htmlFor={`${provider}-path`}>{tr("程序路径")}</label>
+              <label className="settings-label" htmlFor={`${provider}-path`}>{tr("Executable path")}</label>
               <div className="settings-field-control">
                 <div className="settings-path-row">
-                  <input id={`${provider}-path`} type="text" aria-label={tr("{0} 路径", providerNames[provider])} disabled={disabled}
-                    placeholder={toolInfo?.executable || tr("留空自动查找")} value={paths[provider] ?? ""} autoComplete="off" spellCheck={false}
+                  <input id={`${provider}-path`} type="text" aria-label={tr("{0} path", providerNames[provider])} disabled={disabled}
+                    placeholder={toolInfo?.executable || tr("Leave blank to find automatically")} value={paths[provider] ?? ""} autoComplete="off" spellCheck={false}
                     onChange={event => update(current => ({ ...current, preferences: {
                       ...current.preferences, paths: { ...current.preferences.paths, [provider]: event.target.value },
                     } }))} />
                   <button type="button" className="secondary" disabled={disabled || pickingTool}
                     onClick={() => void chooseExecutable(provider)}>
-                    <FolderOpen size={15} aria-hidden="true" /> {tr("选择…")}
+                    <FolderOpen size={15} aria-hidden="true" /> {tr("Browse…")}
                   </button>
                 </div>
               </div>
             </div>
             <div className="settings-tool-status" role="status">
-              {toolInfo?.executable ? <span className="settings-recognized" title={tr("仅表示已找到可执行文件，不代表已登录")}>
-                <span className="settings-green-dot" aria-hidden="true" />{tr("已检测到")} {providerNames[provider]}
-              </span> : toolError || (toolInfo ? tr("未检测到 {0}，请填写程序路径", providerNames[provider]) : tr("正在查找本机工具…"))}
+              {toolInfo?.executable ? <span className="settings-recognized" title={tr("The executable is available. Verify sign-in separately.")}>
+                <span className="settings-green-dot" aria-hidden="true" />{tr("Detected")} {providerNames[provider]}
+              </span> : toolError || (toolInfo ? tr("{0} was not found. Enter its executable path.", providerNames[provider]) : tr("Finding local tools…"))}
               {provider === "claude" && toolInfo?.executable && !toolInfo.keyAvailable &&
-                <p id="claude-auth-status" tabIndex={-1}>{tr("请为本机 Claude Code 配置 ANTHROPIC_API_KEY。")}</p>}
+                <p id="claude-auth-status" tabIndex={-1}>{tr("Configure ANTHROPIC_API_KEY for Claude Code.")}</p>}
               {provider !== "codex" && provider !== "claude" &&
                 <p id={`${provider}-note`} className="settings-tool-note">
-                  {tr("将使用本机 {0} 的登录状态。", providerNames[provider])}
+                  {tr("Uses the {0} sign-in on this Mac.", providerNames[provider])}
                   {toolNote && <><br />{tr(toolNote)}</>}
                 </p>}
             </div>
@@ -807,9 +807,9 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     </form>
     {confirmClearKind && (
       <ConfirmDialog
-        title={tr("删除已保存密钥")}
-        message={tr("立即删除本机保存的{0}？\n取消设置不会恢复已删除的密钥。", clearLabel)}
-        confirmLabel={tr("删除密钥")}
+        title={tr("Delete saved key")}
+        message={tr("Delete the saved {0} now?\nThis takes effect immediately.", clearLabel)}
+        confirmLabel={tr("Delete key")}
         danger
         onConfirm={() => executeClearCredential(confirmClearKind)}
         onCancel={() => setConfirmClearKind(undefined)}
@@ -817,9 +817,9 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     )}
     {pendingLeaveAction && (
       <ConfirmDialog
-        title={tr("离开设置")}
-        message={leaveNotices.join("\n") + tr("\n仍要离开设置？")}
-        confirmLabel={tr("放弃并离开")}
+        title={tr("Leave Settings")}
+        message={leaveNotices.join("\n") + tr("\nLeave Settings anyway?")}
+        confirmLabel={tr("Discard and leave")}
         danger={dirty}
         onConfirm={() => {
           const next = pendingLeaveAction

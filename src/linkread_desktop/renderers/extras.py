@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ..errors import LinkReadError
+from ..errors import ConstraintError, LinkReadError
 from ..models import TranscriptDocument
 from ..quotes import QuoteCards
 from ..storage import write_text
@@ -40,7 +40,7 @@ class ReadingOverview(BaseModel):
     @model_validator(mode="after")
     def validate_section_order(self) -> "ReadingOverview":
         if any(a.start_segment_index >= b.start_segment_index for a, b in zip(self.sections, self.sections[1:])):
-            raise ValueError("章节起点需要按字幕顺序递增")
+            raise ValueError("Chapter start points must increase in subtitle order")
         return self
 
 
@@ -97,7 +97,7 @@ class MindmapLinks(BaseModel):
     @model_validator(mode="after")
     def unique_paths(self) -> "MindmapLinks":
         if len({link.path for link in self.links}) != len(self.links):
-            raise ValueError("思维导图来源索引不能重复")
+            raise ValueError("Mindmap source indexes must not repeat")
         return self
 
     def verified(self, markdown: str, document: TranscriptDocument) -> dict[str, int]:
@@ -128,13 +128,22 @@ def validate_mindmap(markdown: str) -> None:
             continue
         heading = _HEADING.fullmatch(line.strip())
         if not heading:
-            raise ValueError("思维导图只支持 Markdown 标题")
+            raise ConstraintError(
+                "The mindmap supports Markdown headings only",
+                prompt_hint='思维导图只支持 Markdown 标题',
+            )
         depth, label = len(heading[1]), heading[2]
         if depth > (depths[-1] if depths else 0) + 1 or len(label) > 100:
-            raise ValueError("标题层级不能跳级，每个节点最多 100 字")
+            raise ConstraintError(
+                "Heading levels cannot skip a level, and each node can have at most 100 characters",
+                prompt_hint='标题层级不能跳级，每个节点最多 100 字',
+            )
         depths.append(depth)
     if len(depths) < 2 or depths[0] != 1 or depths.count(1) != 1:
-        raise ValueError("思维导图需要一个根节点和至少一个分支")
+        raise ConstraintError(
+            "The mindmap needs one root node and at least one branch",
+            prompt_hint='思维导图需要一个根节点和至少一个分支',
+        )
 
 
 def is_extra_json(path: Path) -> bool:
@@ -156,7 +165,7 @@ def load_reading_overview(source: Path) -> ReadingOverview | None:
     try:
         return ReadingOverview.model_validate_json(reading_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        raise LinkReadError(f"文章摘要与目录文件无效：{reading_path}（{exc}）") from exc
+        raise LinkReadError(f"The article summary and contents file {reading_path} is invalid: {exc}") from exc
 
 
 def load_extras(source: Path) -> ArticleExtras:
@@ -173,17 +182,17 @@ def load_extras(source: Path) -> ArticleExtras:
             mindmap = mindmap_path.read_text(encoding="utf-8-sig")
             validate_mindmap(mindmap)
         except (OSError, ValueError) as exc:
-            raise LinkReadError(f"思维导图文件无效：{mindmap_path.name}") from exc
+            raise LinkReadError(f"The mindmap file is invalid: {mindmap_path.name}") from exc
     if quotes_path:
         try:
             quotes = QuoteCards.model_validate_json(quotes_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
-            raise LinkReadError(f"金句文件无效：{quotes_path.name}") from exc
+            raise LinkReadError(f"The quotes file is invalid: {quotes_path.name}") from exc
     if reading_path:
         try:
             reading = ReadingOverview.model_validate_json(reading_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
-            raise LinkReadError(f"文章摘要与目录文件无效：{reading_path.name}") from exc
+            raise LinkReadError(f"The article summary and contents file is invalid: {reading_path.name}") from exc
     if links_path:
         try:
             links = MindmapLinks.model_validate_json(links_path.read_text(encoding="utf-8-sig"))
@@ -208,4 +217,4 @@ def save_missing_extras(source: Path, previous: ArticleExtras, completed: Articl
             write_text(target, content, replace=False)
         except FileExistsError:
             if not target.is_file():
-                raise LinkReadError(f"文章数据路径不可用：{target}") from None
+                raise LinkReadError(f"The article data path is unavailable: {target}") from None

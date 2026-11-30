@@ -35,7 +35,7 @@ mod platform {
     }
 
     fn status_message(code: i32) -> String {
-        format!("macOS 钥匙串操作失败（OSStatus {code}）")
+        format!("The macOS Keychain operation failed (OSStatus {code})")
     }
 
     fn find(item: *mut *mut c_void, length: *mut u32, data: *mut *mut c_void) -> i32 {
@@ -79,7 +79,7 @@ mod platform {
         }
         String::from_utf8(bytes)
             .map(Some)
-            .map_err(|_| "钥匙串中的 Token 不是有效 UTF-8".to_owned())
+            .map_err(|_| "The token in the Keychain is not valid UTF-8".to_owned())
     }
 
     pub fn delete() -> Result<(), String> {
@@ -105,9 +105,9 @@ pub use platform::{delete, load};
 
 #[cfg(not(target_os = "macos"))]
 pub fn load() -> Result<Option<String>, String> {
-    Err("API Token 仅支持 macOS 钥匙串".into())
+    Err("The API token supports only the macOS Keychain".into())
 }
 #[cfg(not(target_os = "macos"))]
 pub fn delete() -> Result<(), String> {
-    Err("API Token 仅支持 macOS 钥匙串".into())
+    Err("The API token supports only the macOS Keychain".into())
 }

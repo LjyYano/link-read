@@ -11,7 +11,7 @@ use tauri::http;
 
 use crate::{
     reader,
-    types::{preview_id, translated, AppResult},
+    types::{preview_id, AppResult},
     Locations,
 };
 
@@ -28,16 +28,16 @@ pub fn article_file(library: &Path, id: &str) -> AppResult<PathBuf> {
         || !matches!(components.next(), Some(Component::Normal(name)) if name == id)
         || components.next().is_some()
     {
-        return Err("无效的文章编号".into());
+        return Err("Invalid article ID".into());
     }
     let folder = library.join(id);
     if library.is_symlink() || !library.is_dir() || folder.is_symlink() || !folder.is_dir() {
-        return Err("找不到这篇已生成的文章".into());
+        return Err("Could not find this generated article".into());
     }
     let manifest = folder.join("manifest.json");
     let legacy = folder.join("article.html");
     if manifest.is_symlink() || legacy.is_symlink() {
-        return Err("找不到这篇已生成的文章".into());
+        return Err("Could not find this generated article".into());
     }
     if manifest.is_file() {
         return Ok(manifest);
@@ -45,7 +45,7 @@ pub fn article_file(library: &Path, id: &str) -> AppResult<PathBuf> {
     if legacy.is_file() {
         return Ok(legacy);
     }
-    Err("找不到这篇已生成的文章".into())
+    Err("Could not find this generated article".into())
 }
 
 pub fn reader_cache_dir(cache_dir: &Path, id: &str) -> PathBuf {
@@ -69,7 +69,7 @@ pub fn rendered_article_file_with_cache(
         let folder = reader_cache_dir(cache, id);
         let cached = folder.join("reader.html");
         if cache.is_symlink() || readers_root.is_symlink() || folder.is_symlink() || cached.is_symlink() {
-            return Err("阅读缓存路径不可用".into());
+            return Err("The reading cache path is unavailable".into());
         }
         if cached.is_file() {
             return Ok(cached);
@@ -77,19 +77,19 @@ pub fn rendered_article_file_with_cache(
     }
     let rendered = marker.with_file_name(".reader.html");
     if rendered.is_symlink() {
-        return Err("阅读缓存路径不可用".into());
+        return Err("The reading cache path is unavailable".into());
     }
     if rendered.is_file() {
         return Ok(rendered);
     }
     let legacy = marker.with_file_name("article.html");
     if legacy.is_symlink() {
-        return Err("找不到这篇已生成的文章".into());
+        return Err("Could not find this generated article".into());
     }
     if legacy.is_file() {
         return Ok(legacy);
     }
-    Err("找不到这篇已生成的文章".into())
+    Err("Could not find this generated article".into())
 }
 
 pub fn transcript_preview_file_with_cache(
@@ -115,7 +115,7 @@ pub fn transcript_preview_file_with_cache(
     let folder = root.join(id);
     let file = folder.join("preview.html");
     if root.is_symlink() || folder.is_symlink() || file.is_symlink() || !file.is_file() {
-        return Err("找不到已保存的原文预览".into());
+        return Err("Could not find the saved transcript preview".into());
     }
     Ok(file)
 }
@@ -123,7 +123,7 @@ pub fn transcript_preview_file_with_cache(
 pub fn saved_transcript_file(library: &Path, id: &str) -> AppResult<PathBuf> {
     let path = article_file(library, id)?.with_file_name("transcript.json");
     if path.is_symlink() || !path.is_file() {
-        return Err("找不到这篇文章的原始字幕，请重新导入文件".into());
+        return Err("Could not find this article's original subtitles. Import the file again".into());
     }
     Ok(path)
 }
@@ -229,18 +229,17 @@ pub fn preview_response(locations: &Locations, uri: &http::Uri) -> http::Respons
         });
     let (status, html) = match html {
         Some(html) => (http::StatusCode::OK, preview_document(html)),
-        None => (
-            http::StatusCode::NOT_FOUND,
-            format!(
-                "<!doctype html><html lang={}><meta charset=utf-8><p>{}</p>",
-                locations.language(),
-                translated(
-                    Some(locations.language()),
-                    "无法读取这篇文章，请刷新书架。",
-                    "Could not read this article. Reload the library and try again."
-                )
-            ),
-        ),
+        None => {
+            let language = locations.language();
+            let message = crate::i18n::tr(
+                Some(&language),
+                "Could not read this article. Refresh the shelf.",
+            );
+            (
+                http::StatusCode::NOT_FOUND,
+                format!("<!doctype html><html lang={language}><meta charset=utf-8><p>{message}</p>"),
+            )
+        }
     };
     http::Response::builder()
         .status(status)

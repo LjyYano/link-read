@@ -83,7 +83,7 @@ def public_url(value: str, *, resolve: bool = True) -> str:
         authority = f"[{host}]" if ":" in host else host
         return urlunsplit((parsed.scheme, authority, parsed.path or "/", parsed.query, ""))
     except (ValueError, UnicodeError, OSError) as exc:
-        raise ExtractionError("播客资源地址无效、无法解析或不是公开网络地址") from exc
+        raise ExtractionError("The podcast resource URL is invalid, cannot be resolved, or is not a public network address") from exc
 
 
 @contextmanager
@@ -96,7 +96,7 @@ def public_response(session, url: str, *, accept: str,
             url = public_url(url)
             remaining = deadline - time.monotonic() if deadline is not None else None
             if remaining is not None and remaining <= 0:
-                raise ExtractionError("播客信息请求超时，请稍后重试")
+                raise ExtractionError("The podcast information request timed out. Try again later")
             request_timeout = tuple(min(value, remaining) for value in timeout) if remaining is not None else timeout
             response = session.get(url, headers={"User-Agent": USER_AGENT, "Accept": accept},
                                    timeout=request_timeout, stream=True, allow_redirects=False,
@@ -104,19 +104,19 @@ def public_response(session, url: str, *, accept: str,
             if response.status_code not in _REDIRECTS:
                 response.raise_for_status()
                 if response.status_code == 206 or response.headers.get("Content-Range"):
-                    raise ExtractionError("播客资源只返回了部分内容，已停止读取以避免遗漏")
+                    raise ExtractionError("The podcast resource returned only partial content. Reading stopped to avoid missing any")
                 yield response
                 return
             target = response.headers.get("Location")
             response.close()
             response = None
             if not target:
-                raise ExtractionError("播客资源返回了无效的跳转")
+                raise ExtractionError("The podcast resource returned an invalid redirect")
             url = urljoin(url, target)
-        raise ExtractionError("播客资源跳转次数过多")
+        raise ExtractionError("The podcast resource redirected too many times")
     except requests.RequestException as exc:
         # Signed enclosure URLs and provider error pages are not user-facing logs.
-        raise ExtractionError("播客资源请求失败，请检查网络或该单集的公开访问权限") from exc
+        raise ExtractionError("The podcast resource request failed. Check the network or the episode's public access permissions") from exc
     finally:
         if response is not None:
             response.close()
@@ -127,25 +127,25 @@ def chunks(response, *, max_bytes: int, max_seconds: float = 90):
     if length:
         try:
             if int(length) > max_bytes:
-                raise ExtractionError("播客资源超过下载大小上限")
+                raise ExtractionError("The podcast resource exceeds the download size limit")
         except ValueError as exc:
-            raise ExtractionError("播客资源大小信息无效") from exc
+            raise ExtractionError("The podcast resource size information is invalid") from exc
     started = time.monotonic()
     count = 0
     for chunk in response.iter_content(chunk_size=64 * 1024):
         count += len(chunk)
         if count > max_bytes:
-            raise ExtractionError("播客资源超过下载大小上限")
+            raise ExtractionError("The podcast resource exceeds the download size limit")
         if time.monotonic() - started > max_seconds:
-            raise ExtractionError("播客资源下载超时，请稍后重试")
+            raise ExtractionError("The podcast resource download timed out. Try again later")
         if chunk:
             yield chunk
     if not count:
-        raise ExtractionError("播客资源返回空内容，请稍后重试")
+        raise ExtractionError("The podcast resource returned empty content. Try again later")
     # requests checks incomplete wire bodies itself. Also check identity bodies
     # here, including test/custom transports; compressed length is wire length.
     if length and not response.headers.get("Content-Encoding") and count != int(length):
-        raise ExtractionError("播客资源下载不完整，请重试")
+        raise ExtractionError("The podcast resource download was incomplete. Try again")
 
 
 def get_bytes(session, url: str, *, max_bytes: int, accept: str,
@@ -154,5 +154,5 @@ def get_bytes(session, url: str, *, max_bytes: int, accept: str,
     with public_response(session, url, accept=accept, timeout=timeout, deadline=deadline) as response:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ExtractionError("播客信息请求超时，请稍后重试")
+            raise ExtractionError("The podcast information request timed out. Try again later")
         return b"".join(chunks(response, max_bytes=max_bytes, max_seconds=remaining))

@@ -149,9 +149,9 @@ export function Home({
               {dragging ? <FileUp size={20} /> : selectedFile ? <Captions size={20} /> : <Link2 size={20} />}
             </span>
             <div className="home-input-content">
-              <input ref={inputRef} aria-label={selectedFile ? tr("选中的字幕文件") : tr("视频或播客链接")} type="text" inputMode={selectedFile ? "text" : "url"}
+              <input ref={inputRef} aria-label={selectedFile ? tr("Selected subtitle file") : tr("Video or podcast link")} type="text" inputMode={selectedFile ? "text" : "url"}
                 readOnly={Boolean(selectedFile)} autoComplete="off" spellCheck={false} value={selectedFile || source}
-                title={selectedFile || undefined} placeholder={tr("粘贴视频或播客链接")}
+                title={selectedFile || undefined} placeholder={tr("Paste a video or podcast link")}
                 onChange={event => setSource(event.target.value)}
                 onPaste={event => {
                   event.preventDefault()
@@ -166,19 +166,19 @@ export function Home({
                   const { selectionStart, selectionEnd } = event.currentTarget
                   onPaste({ clipboard: null, start: selectionStart ?? source.length, end: selectionEnd ?? source.length })
                 }} />
-              {dragging && <span className="home-drop-hint" role="status">{tr("松开以导入字幕文件")}</span>}
+              {dragging && <span className="home-drop-hint" role="status">{tr("Drop to import subtitle file")}</span>}
             </div>
             {(selectedFile || source) && <button className="icon-button home-inline-button" type="button"
-              title={selectedFile ? tr("移除字幕文件") : tr("清空链接")} aria-label={selectedFile ? tr("移除字幕文件") : tr("清空链接")}
+              title={selectedFile ? tr("Remove subtitle file") : tr("Clear link")} aria-label={selectedFile ? tr("Remove subtitle file") : tr("Clear link")}
               onClick={() => { onClear(); inputRef.current?.focus() }}><X size={16} /></button>}
           </div>
           <div className="home-input-actions">
             <div ref={importRef} className="home-import" onMouseEnter={showImportHint}
               onMouseLeave={event => { if (!event.currentTarget.querySelector(":focus-visible")) hideImportHint() }}
               onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) hideImportHint() }}>
-              <button className="icon-button home-inline-button" type="button" aria-label={tr("导入字幕")} onFocus={showImportHint}
+              <button className="icon-button home-inline-button" type="button" aria-label={tr("Import subtitles")} onFocus={showImportHint}
                 onClick={() => { setHint(undefined); onPick() }}><FileUp size={18} aria-hidden="true" /></button>
-              {hint === "import" && <span className="home-import-tooltip" aria-hidden="true">{tr("导入字幕")}</span>}
+              {hint === "import" && <span className="home-import-tooltip" aria-hidden="true">{tr("Import subtitles")}</span>}
             </div>
             <div ref={helpRef} className="home-help"
               onMouseEnter={() => setHint(current => current === "pinned-help" ? current : "help")}
@@ -192,7 +192,7 @@ export function Home({
                   setHint(current => current === "import" ? current : undefined)
                 }
               }}>
-              <button className="icon-button home-inline-button" type="button" aria-label={tr("查看支持的来源")}
+              <button className="icon-button home-inline-button" type="button" aria-label={tr("Supported sources")}
                 aria-expanded={helpOpen} aria-controls={helpOpen ? "home-help-content" : undefined}
                 onClick={event => {
                   event.currentTarget.focus({ preventScroll: true })
@@ -201,39 +201,39 @@ export function Home({
                 <CircleHelp size={19} aria-hidden="true" />
               </button>
               {helpOpen && <div id="home-help-content" className="home-help-popover" role="note">
-                {tr("支持 YouTube、B 站视频和 Apple 播客单集。")}
-                <span>{tr("可粘贴、选择或拖入 SRT、VTT、JSON 字幕。无字幕时可在设置中开启语音识别。")}</span>
+                {tr("Supports YouTube, Bilibili videos, and individual Apple Podcasts episodes.")}
+                <span>{tr("Paste, choose, or drop SRT, VTT, or JSON subtitles. Speech recognition is available in Settings.")}</span>
               </div>}
             </div>
             <button className="primary home-primary" type="submit" disabled={submitDisabled}
               onClick={event => event.currentTarget.focus({ preventScroll: true })}>
-              {existingArticle ? tr("打开文章") : existingTask ? tr("查看任务") : sourceBlocked ? tr("暂不支持此来源") : sourceNeedsYoutubeCookies ? tr("配置 YouTube 认证") : sourceNeedsAsr ? tr("设置语音识别") : configureAI ? tr("配置 AI 工具") : busy ? tr("加入队列") : tr("生成文章")}
+              {existingArticle ? tr("Open article") : existingTask ? tr("View task") : sourceBlocked ? tr("Unsupported source") : sourceNeedsYoutubeCookies ? tr("Configure YouTube cookies") : sourceNeedsAsr ? tr("Set up transcription") : configureAI ? tr("Set up AI") : busy ? tr("Add to queue") : tr("Generate article")}
             </button>
           </div>
         </div>
-        {existingArticle && <div className="source-preview existing-source-preview" aria-label={tr("已有文章")}>
+        {existingArticle && <div className="source-preview existing-source-preview" aria-label={tr("Existing article")}>
           <Cover {...existingArticle} />
           <div className="source-preview-info"><strong>{existingArticle.title}</strong><SourceDetails {...existingArticle} />
-            <span className="existing-source-status"><Check size={13} />{tr("已在书架中")}{existingTask ? tr(" · 正在更新") : ""}</span></div>
+            <span className="existing-source-status"><Check size={13} />{tr("In library")}{existingTask ? tr(" · Updating") : ""}</span></div>
           {existingTask && <button className="text-button" type="button" onClick={event => {
             event.currentTarget.focus({ preventScroll: true }); (onViewExistingTask ?? onTasks)()
-          }}>{tr("查看任务")}</button>}
+          }}>{tr("View task")}</button>}
           <ArticleActions article={existingArticle} onDelete={onDelete} onRegenerate={onRegenerate} onEdit={onEdit} onExportMarkdown={onExportMarkdown} />
         </div>}
         {!existingArticle && !selectedFile && (linkPreview.status !== "idle" || (!existing && Boolean(sourceReadiness))) && (
-          <div className="source-card" aria-label={tr("来源预览与状态")}>
-            {linkPreview.status === "loading" && <div className="source-preview preview-loading" role="status" aria-label={tr("正在识别链接")}>
+          <div className="source-card" aria-label={tr("Source preview and status")}>
+            {linkPreview.status === "loading" && <div className="source-preview preview-loading" role="status" aria-label={tr("Identifying link")}>
               <span className="preview-cover preview-pending-cover" data-platform={podcastPreview ? "apple_podcasts" : undefined} aria-hidden="true">
                 {podcastPreview ? <Podcast size={28} strokeWidth={1.5} /> : <Link2 size={25} strokeWidth={1.6} />}
               </span>
               <div className="source-preview-info preview-loading-info">
-                <strong>{podcastPreview ? tr("Apple 播客单集") : tr("正在识别来源")}</strong>
+                <strong>{podcastPreview ? tr("Apple Podcasts episode") : tr("Identifying source")}</strong>
                 <span className="preview-status"><LoaderCircle className="spin" size={13} aria-hidden="true" />
-                  {linkPreview.slow ? tr("获取信息较慢，仍在等待标题与封面") : tr("正在获取标题与封面…")}
+                  {linkPreview.slow ? tr("Still waiting for title and cover") : tr("Loading title and cover…")}
                 </span>
               </div>
             </div>}
-            {linkPreview.status === "ready" && <div className="source-preview" aria-label={tr("来源预览")}>
+            {linkPreview.status === "ready" && <div className="source-preview" aria-label={tr("Source preview")}>
               <Cover {...linkPreview.metadata} />
               <div className="source-preview-info">
                 <strong>{linkPreview.metadata.title}</strong>
@@ -241,8 +241,8 @@ export function Home({
               </div>
             </div>}
             {linkPreview.status === "error" && <div className="preview-unavailable" role="status">
-              <span>{linkPreview.timedOut ? tr("来源预览等待超时") : tr("暂未获取到标题与封面")}</span>
-              <button className="text-button" type="button" onClick={linkPreview.retry}><RotateCw size={12} aria-hidden="true" />{tr("重试预览")}</button>
+              <span>{linkPreview.timedOut ? tr("Source preview timed out") : tr("Title and cover unavailable")}</span>
+              <button className="text-button" type="button" onClick={linkPreview.retry}><RotateCw size={12} aria-hidden="true" />{tr("Retry preview")}</button>
             </div>}
             {!existing && sourceReadiness}
           </div>
@@ -250,25 +250,25 @@ export function Home({
         {inputError && <p className="home-tool-warning" role="alert"><CircleAlert size={15} /><span>{inputError}</span></p>}
         {showSetupBanner && <div className="home-setup-banner" role="status">
           <CircleAlert size={15} aria-hidden="true" />
-          <span>{toolWarning} · {tr("完成 AI 工具配置后即可开始生成文章")}</span>
-          <button className="secondary" type="button" onClick={() => onSettings("ai")}>{tr("前往设置")} <ArrowUpRight size={13} /></button>
+          <span>{toolWarning} · {tr("Configure an AI provider to start generating articles")}</span>
+          <button className="secondary" type="button" onClick={() => onSettings("ai")}>{tr("Open Settings")} <ArrowUpRight size={13} /></button>
         </div>}
         {!showSetupBanner && preferencesReady && !existing && toolWarning && !inputError && <div className="home-tool-warning" role="status">
           <CircleAlert size={15} /><span>{toolWarning}</span>
-          {!configureAI && <button className="text-button" type="button" onClick={() => onSettings("ai")}>{tr("检查设置")} <ArrowUpRight size={13} /></button>}
+          {!configureAI && <button className="text-button" type="button" onClick={() => onSettings("ai")}>{tr("Check settings")} <ArrowUpRight size={13} /></button>}
         </div>}
       </form>
-      {journalLoading && <p className="task-journal-notice" role="status"><LoaderCircle size={14} className="spin" />{tr("正在恢复任务记录…")}</p>}
+      {journalLoading && <p className="task-journal-notice" role="status"><LoaderCircle size={14} className="spin" />{tr("Restoring tasks…")}</p>}
       {journalError && <div className="task-journal-notice task-journal-error" role="alert">
         <CircleAlert size={15} /><span>{journalError}</span>
-        {onRetryJournal && <button type="button" className="text-button" onClick={onRetryJournal}>{tr("重试保存或加载")}</button>}
+        {onRetryJournal && <button type="button" className="text-button" onClick={onRetryJournal}>{tr("Retry saving or loading")}</button>}
       </div>}
-      {currentJobs.length > 0 && <section className="home-tasks" aria-label={tr("生成任务")}>
+      {currentJobs.length > 0 && <section className="home-tasks" aria-label={tr("Generation tasks")}>
         {latestUnreviewedError && !activeJobs.length && onDismissTaskFailure && (
           <div className="home-inline-failure-bar" role="status">
-            <span>{tr("上次生成未能完成")}</span>
+            <span>{tr("Previous generation did not finish")}</span>
             <button type="button" className="text-button" onClick={() => onDismissTaskFailure(latestUnreviewedError.id)}>
-              {tr("收起")}
+              {tr("Collapse")}
             </button>
           </div>
         )}
@@ -282,18 +282,18 @@ export function Home({
       {(taskSummary.queued > 0 || taskSummary.attention > 0) && <div className="home-task-summary" data-unread={taskSummary.unread > 0} role="status">
         {taskSummary.unread > 0 ? <CircleAlert size={15} aria-hidden="true" /> : <CirclePause size={15} aria-hidden="true" />}
         <span>{[
-          taskSummary.queued > 0 ? tr("{0} 个任务排队中", taskSummary.queued) : "",
-          taskSummary.unread > 0 ? tr("{0} 个任务需要查看", taskSummary.unread)
-            : taskSummary.attention > 0 ? tr("{0} 条已保留记录", taskSummary.attention) : "",
+          taskSummary.queued > 0 ? tr("{0} queued", taskSummary.queued) : "",
+          taskSummary.unread > 0 ? tr("{0} need review", taskSummary.unread)
+            : taskSummary.attention > 0 ? tr("{0} saved tasks", taskSummary.attention) : "",
         ].filter(Boolean).join(" · ")}</span>
         <button type="button" className="text-button" onClick={event => {
           event.currentTarget.focus({ preventScroll: true }); onTasks()
-        }}>{tr("查看任务")}<ArrowRight size={13} aria-hidden="true" /></button>
+        }}>{tr("View task")}<ArrowRight size={13} aria-hidden="true" /></button>
       </div>}
-      {resume && <section className="continue-reading" aria-label={tr("继续阅读")}>
+      {resume && <section className="continue-reading" aria-label={tr("Continue reading")}>
         <button type="button" className="continue-reading-link" onClick={() => onRead(resume.article)}>
           <span className="continue-reading-cover"><Cover {...resume.article} /></span>
-          <span className="continue-reading-copy"><small>{tr("继续阅读")}</small>
+          <span className="continue-reading-copy"><small>{tr("Continue reading")}</small>
             <strong title={resume.article.title}>{resume.article.title}</strong>
           </span>
           <span className="continue-reading-action" aria-hidden="true"><ArrowRight size={18} /></span>
@@ -301,14 +301,14 @@ export function Home({
       </section>}
       <section aria-labelledby="home-recent-title" className="home-recent">
         <div className="home-section-title">
-          <h2 id="home-recent-title">{tr("最近文章")}</h2>
-          <button className="text-button" type="button" onClick={onLibrary}>{tr("查看书架")} <ArrowRight size={15} /></button>
+          <h2 id="home-recent-title">{tr("Recent articles")}</h2>
+          <button className="text-button" type="button" onClick={onLibrary}>{tr("View library")} <ArrowRight size={15} /></button>
         </div>
         {recent.length > 0 ? <ul className="recent-grid">
           {recent.map(article => <ArticleCard key={article.id} article={article}
             onRead={onRead} onDelete={onDelete} onRegenerate={onRegenerate} onStateChange={onStateChange} onEdit={onEdit} onExportMarkdown={onExportMarkdown} />)}
         </ul> : library && !error && totalArticles === 0 && !resume && <div className="shelf-state home-empty" role="status">
-          <BookOpen size={22} strokeWidth={1.5} /><span>{tr("还没有文章，粘贴链接开始阅读")}</span>
+          <BookOpen size={22} strokeWidth={1.5} /><span>{tr("Paste a link to add your first article")}</span>
         </div>}
         <LibraryState library={library} error={error} onRefresh={onRefresh} />
       </section>

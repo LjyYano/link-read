@@ -52,7 +52,7 @@ def test_youtube_extracts_with_priority_and_no_audio(monkeypatch):
 def test_youtube_no_subtitle(monkeypatch):
     FakeYoutubeDL.info = {"id": VIDEO_ID, "title": "Video", "subtitles": {}, "automatic_captions": {}}
     monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYoutubeDL))
-    with pytest.raises(SubtitleUnavailableError, match="ASR"):
+    with pytest.raises(SubtitleUnavailableError, match="speech recognition"):
         extract_youtube(URL)
 
 

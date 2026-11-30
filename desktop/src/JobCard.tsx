@@ -34,8 +34,8 @@ export type Job = (
 
 export type TaskJob = { id: string; job: Job }
 
-const platformLabel = { youtube: "YouTube", bilibili: "B 站", apple_podcasts: "Apple 播客", local: "本地字幕" } as const
-const stages = ["提取字幕", "AI 提炼", "校对与整理", "生成文章"]
+const platformLabel = { youtube: "YouTube", bilibili: "Bilibili", apple_podcasts: "Apple Podcasts", local: "Local subtitles" } as const
+const stages = ["Extract subtitles", "Analyze with AI", "Edit and organize", "Generate article"]
 
 export function PlatformIcon({ platform }: { platform?: Article["platform"] }) {
   if (platform === "youtube") {
@@ -95,7 +95,7 @@ export function Cover({ platform, thumbnailUrl, localCover, title, sourceUrl, wi
     <span ref={cover} className="shelf-cover" data-platform={coverPlatform}
       data-cover-tone={text.tone} data-cover-loaded={Boolean(showCover && loaded === resolved)} aria-hidden="true">
       <span className="cover-typography">
-        <span className="cover-kicker">LINKREAD / {platform === "local" ? tr("字幕笔记") : platform === "apple_podcasts" ? tr("播客笔记") : tr("阅读笔记")}</span>
+        <span className="cover-kicker">LINKREAD / {platform === "local" ? tr("Subtitle notes") : platform === "apple_podcasts" ? tr("Podcast notes") : tr("Reading notes")}</span>
         <span className="cover-title" data-compact={text.compact}>{text.label}</span>
         <span className="cover-rule" />
       </span>
@@ -172,18 +172,18 @@ export function JobRow({ job, queuePosition, onCancel, onRetry, onRemove, onSett
   const outstanding = activeLanes(activity)
   const elapsed = activity ? elapsedLabel(Math.max(0, now - activity.startedAt)) : "00:00"
   const quietSeconds = activity ? Math.max(0, Math.floor((now - activity.lastEventAt) / 1000)) : 0
-  const caption = queued ? tr("排队中{0}", queuePosition ? tr(" · 前方 {0} 个任务", queuePosition) : "")
-    : job.status === "cancelling" ? tr("正在取消…")
-    : active ? progressCaption(activity, tr(stages[job.step] ?? "正在处理"))
-    : job.status === "interrupted" ? tr("任务已保留，等待继续")
-    : job.status === "cancelled" ? tr("已取消") : subtitleLoginRequired ? tr("字幕需要登录查看")
-    : unsupportedAudio ? tr("暂不支持此音源") : tr("生成失败")
-  const waitingLabel = job.status === "cancelling" ? tr("等待任务退出")
-    : outstanding.some(item => item.label === tr("提取字幕")) ? tr("等待字幕平台响应")
-    : outstanding.some(item => item.label === tr("生成阅读页")) ? tr("等待文件写入")
-    : tr("等待模型返回")
-  const title = job.title || (job.platform === "apple_podcasts" ? tr("播客单集")
-    : job.platform === "local" ? tr("字幕文件") : job.platform ? tr("{0} 视频", tr(platformLabel[job.platform])) : tr("新文章"))
+  const caption = queued ? tr("Queued{0}", queuePosition ? tr(" · {0} ahead", queuePosition) : "")
+    : job.status === "cancelling" ? tr("Cancelling…")
+    : active ? progressCaption(activity, tr(stages[job.step] ?? "Processing…"))
+    : job.status === "interrupted" ? tr("Ready to resume")
+    : job.status === "cancelled" ? tr("Cancelled") : subtitleLoginRequired ? tr("Sign-in required for subtitles")
+    : unsupportedAudio ? tr("Unsupported audio source") : tr("Generation failed")
+  const waitingLabel = job.status === "cancelling" ? tr("Waiting for task to exit")
+    : outstanding.some(item => item.label === tr("Extract subtitles")) ? tr("Waiting for subtitle service")
+    : outstanding.some(item => item.label === tr("Render reading page")) ? tr("Waiting for files to save")
+    : tr("Waiting for model response")
+  const title = job.title || (job.platform === "apple_podcasts" ? tr("Podcast episode")
+    : job.platform === "local" ? tr("Subtitle file") : job.platform ? tr("{0} video", tr(platformLabel[job.platform])) : tr("Untitled article"))
   const lastMessage = localizedDetail(progressDetail(activity, job.message), caption)
   const jobMessage = localizedDetail(job.message, caption)
   const firstErrorLine = jobMessage.split("\n")[0] ?? ""
@@ -195,14 +195,14 @@ export function JobRow({ job, queuePosition, onCancel, onRetry, onRemove, onSett
     : youtubeCookieIssue || youtubeNeedsCookies ? "youtube"
     : offerAsr ? "asr"
     : job.status === "error" ? job.failure?.action ?? "retry" : "retry"
-  const recoveryLabel = job.status === "interrupted" ? tr("继续")
-    : recoveryAction === "youtube" ? tr("配置 YouTube 认证")
-    : recoveryAction === "asr" ? tr("设置语音识别")
-    : recoveryAction === "settings" ? tr("检查模型设置")
-    : recoveryAction === "setup" ? tr("检查运行环境")
-    : recoveryAction === "source" && job.sourceUrl ? tr("查看来源")
-    : recoveryAction === "details" || recoveryAction === "source" ? tr("查看详情")
-    : job.previewId ? tr("重试未完成部分") : tr("重试")
+  const recoveryLabel = job.status === "interrupted" ? tr("Continue")
+    : recoveryAction === "youtube" ? tr("Configure YouTube cookies")
+    : recoveryAction === "asr" ? tr("Set up transcription")
+    : recoveryAction === "settings" ? tr("Check model settings")
+    : recoveryAction === "setup" ? tr("Check environment")
+    : recoveryAction === "source" && job.sourceUrl ? tr("View source")
+    : recoveryAction === "details" || recoveryAction === "source" ? tr("View details")
+    : job.previewId ? tr("Retry unfinished work") : tr("Retry")
   function recover() {
     if (recoveryAction === "youtube") { onSettings("youtube"); return }
     if (recoveryAction === "asr" || (recoveryAction === "setup" && job.status === "error" && job.failure?.stage === "asr")) {
@@ -238,14 +238,14 @@ export function JobRow({ job, queuePosition, onCancel, onRetry, onRemove, onSett
         </div>
         <div className="task-card-actions">
           {active || queued ? (
-            <button className="icon-button" type="button" aria-label={queued ? tr("取消排队") : tr("取消生成")}
-              title={queued ? tr("取消排队") : tr("取消生成")} disabled={job.status === "cancelling"} onClick={onCancel}>
+            <button className="icon-button" type="button" aria-label={queued ? tr("Cancel queued task") : tr("Cancel generation")}
+              title={queued ? tr("Cancel queued task") : tr("Cancel generation")} disabled={job.status === "cancelling"} onClick={onCancel}>
               <X size={17} />
             </button>
           ) : <>
             <button className="secondary" type="button" disabled={removing} onClick={recover}>{recoveryLabel}</button>
-            {recoveryAction !== "retry" && !unsupportedAudio && <button className="text-button" type="button" disabled={removing} onClick={onRetry}>{tr("重试")}</button>}
-            <button className="icon-button" type="button" disabled={removing} title={tr("移除任务记录")} aria-label={tr("移除任务记录")}
+            {recoveryAction !== "retry" && !unsupportedAudio && <button className="text-button" type="button" disabled={removing} onClick={onRetry}>{tr("Retry")}</button>}
+            <button className="icon-button" type="button" disabled={removing} title={tr("Remove task record")} aria-label={tr("Remove task record")}
               onClick={() => { if (!removing) setConfirmRemoveOpen(true) }}>
               <Trash2 size={16} />
             </button>
@@ -260,24 +260,24 @@ export function JobRow({ job, queuePosition, onCancel, onRetry, onRemove, onSett
             {job.status === "interrupted" && <CirclePause size={14} aria-hidden="true" />}
             {caption}
           </span>
-          {active && <span className="task-elapsed" title={tr("已用时，不是剩余时间")}>{tr("已用时")} {elapsed}</span>}
+          {active && <span className="task-elapsed" title={tr("Elapsed time")}>{tr("Elapsed")} {elapsed}</span>}
         </div>
         {active && <>
           <div className="task-meter" data-running={job.status === "running"}>
             <progress className="shelf-progress" value={percent} max={100}
-              aria-label={tr("整体流程进度（按阶段估算，不代表剩余时间）")} />
+              aria-label={tr("Progress by stage")} />
             <span className="task-meter-motion" style={{ width: `${percent}%` }} aria-hidden="true"><span className="task-meter-sweep" /></span>
           </div>
           <p className="task-detail-line">
-            {requestStatus ?? (quietSeconds >= 20 ? tr("{0} · {1} 秒未收到新结果", waitingLabel, quietSeconds) : lastMessage)}
+            {requestStatus ?? (quietSeconds >= 20 ? tr("{0} · No new result for {1}s", waitingLabel, quietSeconds) : lastMessage)}
           </p>
         </>}
-        {queued && <p className="task-detail-line">{tr("前一任务结束后自动开始，可继续添加链接。")}</p>}
+        {queued && <p className="task-detail-line">{tr("Starts when the previous task finishes. You can keep adding links.")}</p>}
         {job.status === "interrupted" && <p className="task-detail-line">{jobMessage}</p>}
         {job.status === "error" && <p className="task-error-summary">{firstErrorLine}</p>}
         {actionError && <p className="task-error-summary" role="alert">{actionError}</p>}
         {(activity || hasExtraErrorDetail) && <details className="task-details" ref={details}>
-          <summary>{job.status === "error" ? tr("查看错误详情") : tr("查看处理详情")}</summary>
+          <summary>{job.status === "error" ? tr("View error details") : tr("View processing details")}</summary>
           {hasExtraErrorDetail && <pre className="task-error-detail">{jobMessage}</pre>}
           {activity && <>
             <ol className="task-stage-list">
@@ -293,13 +293,13 @@ export function JobRow({ job, queuePosition, onCancel, onRetry, onRemove, onSett
                 <span>{lane.statusLabel}</span>
               </li>)}
             </ol>
-            {activity.history.length > 0 && <ol className="task-event-list" aria-label={tr("最近处理记录")}>
+            {activity.history.length > 0 && <ol className="task-event-list" aria-label={tr("Recent tasks")}>
               {activity.history.map((line, index) => {
                 const stageTag = showEventStageTags ? laneLabelFor(line.stage) : undefined
                 return <li key={`${line.at}-${index}`}>
                   <time>{elapsedLabel(line.at - activity.startedAt)}</time>
                   {stageTag && <span className="task-event-stage">{stageTag}</span>}
-                  <span>{localizedDetail(line.message, tr("正在处理"))}</span>
+                  <span>{localizedDetail(line.message, tr("Processing…"))}</span>
                 </li>
               })}
             </ol>}
@@ -308,9 +308,9 @@ export function JobRow({ job, queuePosition, onCancel, onRetry, onRemove, onSett
       </div>
       {confirmRemoveOpen && (
         <ConfirmDialog
-          title={tr("移除任务记录")}
-          message={tr("确认移除任务记录「{0}」？\n仅移除此任务记录，已保存的字幕与可复用的阶段缓存会保留。", title)}
-          confirmLabel={tr("移除任务记录")}
+          title={tr("Remove task record")}
+          message={tr("Remove task record “{0}”?\nOnly this task record is removed. Saved subtitles and reusable stage caches are kept.", title)}
+          confirmLabel={tr("Remove task record")}
           danger
           onConfirm={confirmRemove}
           onCancel={() => setConfirmRemoveOpen(false)}

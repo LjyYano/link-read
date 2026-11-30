@@ -89,7 +89,7 @@ def reject_hls_audio(content: bytes) -> None:
             raise ValueError
     except (ValueError, UnicodeError) as exc:
         raise ExtractionError(
-            "音源未返回有效的 HLS 清单，无法确认可转写的音频；请查看来源或稍后重试",
+            "The audio source returned no valid HLS manifest, so transcribable audio cannot be confirmed. View the source or try again later",
             code="audio_manifest_invalid", retryable=False, action="source",
         ) from exc
     protected = False
@@ -110,11 +110,11 @@ def reject_hls_audio(content: bytes) -> None:
                 break
     if protected:
         raise ExtractionError(
-            "已识别该单集，但音频受播放保护，暂不支持直接转写；可查看来源或导入已有字幕",
+            "The episode was recognized, but its audio is protected by playback restrictions and cannot be transcribed directly yet. View the source or import existing subtitles",
             code="protected_media", retryable=False, action="source",
         )
     raise ExtractionError(
-        "已识别该单集，但音源是流式播放清单，暂不支持直接转写；可查看来源或导入已有字幕",
+        "The episode was recognized, but its audio is a streaming playlist, which cannot be transcribed directly yet. View the source or import existing subtitles",
         code="unsupported_audio_stream", retryable=False, action="source",
     )
 

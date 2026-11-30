@@ -14,7 +14,7 @@ R = TypeVar("R")
 
 def _check_cancelled(cancel: Event | None) -> None:
     if cancel is not None and cancel.is_set():
-        raise LinkReadError("生成已取消", code="cancelled")
+        raise LinkReadError("Generation was cancelled", code="cancelled")
 
 
 def ordered_batches(
@@ -24,7 +24,7 @@ def ordered_batches(
 ) -> list[R]:
     """Keep at most workers calls in flight and stop scheduling on failure."""
     if not 1 <= workers <= 4:
-        raise LinkReadError("--jobs 需要在 1 到 4 之间")
+        raise LinkReadError("--jobs must be between 1 and 4")
     _check_cancelled(cancel)
     if workers == 1:
         results_in_order = []

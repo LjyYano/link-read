@@ -76,7 +76,7 @@ def test_title_collisions_and_bilibili_parts_get_distinct_directories(tmp_path, 
 
 
 def test_missing_local_file_is_readable_error():
-    with pytest.raises(UnsupportedSourceError, match="文件不存在"):
+    with pytest.raises(UnsupportedSourceError, match="File does not exist"):
         extract("/not-a-file.srt")
 
 

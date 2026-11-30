@@ -210,7 +210,7 @@ def test_linked_cover_without_a_saved_platform_keeps_the_video_shape(tmp_path, m
 
 def test_linked_source_rejects_an_unknown_platform():
     linked = {"url": VIDEO, "title": "原视频", "thumbnailUrl": ARTWORK, "platform": "evil"}
-    with pytest.raises(LinkReadError, match="已关联的来源信息无效"):
+    with pytest.raises(LinkReadError, match="The linked source information is invalid"):
         linked_source_value(linked)
 
 

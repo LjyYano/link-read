@@ -41,7 +41,7 @@ def test_network_error_never_triggers_paid_asr(monkeypatch, tmp_path):
 def test_disabled_asr_never_downloads(monkeypatch):
     def missing(*a, **k): raise SubtitleUnavailableError("no subtitles")
     monkeypatch.setattr("linkread_desktop.pipeline.extract_bilibili", missing)
-    with pytest.raises(SubtitleUnavailableError, match="开启语音识别"): extract(BURL)
+    with pytest.raises(SubtitleUnavailableError, match="No usable subtitles are available for this source. Import subtitles or enable speech recognition in Settings."): extract(BURL)
 
 
 def test_no_subtitles_uses_explicit_asr_configuration(monkeypatch, tmp_path):
@@ -116,7 +116,7 @@ def test_retry_resumes_task_without_upload_or_new_paid_submission(tmp_path, monk
 
 def test_ambiguous_submission_is_not_automatically_recharged(tmp_path):
     state=tmp_path/"task.json";state.write_text('{"submitting":true}')
-    with pytest.raises(AsrError,match="重复计费"): BailianAsr(CONFIG).transcribe(tmp_path/"none",state)
+    with pytest.raises(AsrError,match="duplicate charges"): BailianAsr(CONFIG).transcribe(tmp_path/"none",state)
 
 
 def test_successful_transcription_reuses_cache_and_cleans_audio(tmp_path, monkeypatch):
@@ -262,7 +262,7 @@ def test_signed_in_session_without_media_downloads_public_audio_without_cookies(
 ])
 def test_other_signed_in_download_errors_never_fall_back_to_public_audio(audio_downloader, tmp_path, signed_in_error):
     audio_downloader.signed_in_error = signed_in_error
-    with pytest.raises(AsrError, match="音轨下载失败") as failure:
+    with pytest.raises(AsrError, match="The audio track download failed") as failure:
         download_audio(URL, tmp_path, CONFIG, auth_options=EDGE_COOKIES)
     assert failure.value.code == "asr_failed"
     assert len(AudioYoutubeDL.created) == 1
@@ -280,11 +280,11 @@ def test_no_audio_in_either_session_reports_unavailable_without_downloading(audi
     assert not list(tmp_path.iterdir())
 
 
-def test_english_retry_progress_and_unavailable_error_have_their_own_messages(monkeypatch):
-    from linkread_desktop.messages import localize_event
-
-    monkeypatch.setenv("LINKREAD_UI_LANGUAGE", "en")
-    progress = localize_event("progress", {"stage": "audio_retry", "message": "原始消息"})
-    assert "cookies" in progress["message"].lower()
-    error = localize_event("error", {"code": "audio_unavailable", "message": "原始消息"})
-    assert "audio track" in error["message"].lower()
+def test_audio_retry_and_unavailable_messages_name_the_cause(audio_downloader, tmp_path):
+    audio_downloader.public_audio = False
+    events = []
+    with pytest.raises(AsrError, match="The source did not offer a downloadable audio track") as failure:
+        download_audio(URL, tmp_path, CONFIG, progress=events.append, auth_options=EDGE_COOKIES)
+    assert failure.value.code == "audio_unavailable"
+    assert [event.message for event in events if event.stage == "audio_retry"] == [
+        "The signed-in session offered no audio. Retrying without YouTube cookies"]

@@ -71,7 +71,7 @@ def test_make_provider_rejects_unknown_tools_by_listing_the_registry():
     from linkread_desktop.ai.provider import ProviderError, make_provider
     with pytest.raises(ProviderError) as caught:
         make_provider("nope")
-    assert "、".join(tools.tool_ids()) in str(caught.value)
+    assert ", ".join(tools.tool_ids()) in str(caught.value)
 
 
 def test_registry_ships_inside_the_frozen_sidecar():

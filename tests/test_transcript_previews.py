@@ -75,7 +75,7 @@ def test_missing_local_input_can_resume_from_bound_snapshot(tmp_path, monkeypatc
 def test_resume_rejects_wrong_source_and_changed_original(tmp_path):
     raw = make_transcript()
     preview_id = save_preview(tmp_path, raw, source=raw.source.url, local_file=False)
-    with pytest.raises(LinkReadError, match="不匹配"):
+    with pytest.raises(LinkReadError, match="does not match"):
         resume_preview(tmp_path, preview_id, source="https://youtu.be/N4jBc7_ThnE", local_file=False)
     original = tmp_path / "subtitles.json"
     original.write_text(raw.model_dump_json())
@@ -83,9 +83,9 @@ def test_resume_rejects_wrong_source_and_changed_original(tmp_path):
     changed = raw.model_copy(deep=True)
     changed.segments[0].text += " changed"
     original.write_text(changed.model_dump_json())
-    with pytest.raises(LinkReadError, match="已变化"):
+    with pytest.raises(LinkReadError, match="The subtitle file changed"):
         resume_preview(tmp_path, preview_id, source=str(original), local_file=True)
-    with pytest.raises(LinkReadError, match="不匹配"):
+    with pytest.raises(LinkReadError, match="does not match"):
         resume_preview(tmp_path, preview_id, source=str(tmp_path / "other.json"), local_file=True)
 
 
@@ -119,7 +119,7 @@ def test_snapshot_integrity_and_prepared_html_are_revalidated(tmp_path):
     changed = raw.model_copy(deep=True)
     changed.segments[0].text += "tampered"
     (folder / "transcript.json").write_text(changed.model_dump_json())
-    with pytest.raises(LinkReadError, match="已被改动"):
+    with pytest.raises(LinkReadError, match="was modified"):
         prepare_preview(tmp_path, preview_id)
 
 
@@ -167,7 +167,7 @@ def test_staging_identity_tampering_is_rejected_before_generation(tmp_path, monk
     stage = desktop._generation_stage(tmp_path, "youtube-1-Fo8McCD9w", provider_identity(provider), None)
     (stage / "identity.json").write_text('{"version":1,"sourceKey":"other-source"}')
     monkeypatch.setattr(desktop, "generate_article", lambda *_a, **_k: pytest.fail("unverified stage must not call AI"))
-    with pytest.raises(LinkReadError, match="不匹配"):
+    with pytest.raises(LinkReadError, match="does not match"):
         desktop._generate_with_replacement(raw.source.url, tmp_path, lambda _event: None,
                                             local_file=False, replace=True, provider=provider)
 

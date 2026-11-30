@@ -18,10 +18,10 @@ _TAGS = re.compile(r"</?[a-zA-Z][a-zA-Z0-9._-]*(?:\s[^>]*)?>")
 def _milliseconds(value: str) -> int:
     match = _TIMESTAMP.fullmatch(value.strip())
     if not match:
-        raise ExtractionError(f"无效的字幕时间戳：{value!r}")
+        raise ExtractionError(f"Invalid subtitle timestamp: {value!r}")
     hours, minutes, seconds, fraction = match.groups()
     if int(seconds) >= 60 or (hours is not None and int(minutes) >= 60):
-        raise ExtractionError(f"无效的字幕时间戳：{value!r}")
+        raise ExtractionError(f"Invalid subtitle timestamp: {value!r}")
     return ((int(hours or 0) * 60 + int(minutes)) * 60 + int(seconds)) * 1000 + int((fraction or "0").ljust(3, "0"))
 
 
@@ -94,7 +94,7 @@ def parse_srt_vtt(content: str, *, rolling: bool = False) -> list[TranscriptSegm
         start_ms = _milliseconds(left)
         end_ms = _milliseconds(end_token)
         if end_ms < start_ms:
-            raise ExtractionError(f"字幕结束时间早于开始时间：{left.strip()!r} --> {end_token!r}")
+            raise ExtractionError(f"Subtitle end time is earlier than its start time: {left.strip()!r} --> {end_token!r}")
         text = _text(" ".join(raw_lines))
         if not text:
             continue
@@ -154,7 +154,7 @@ def parse_srt_vtt(content: str, *, rolling: bool = False) -> list[TranscriptSegm
             previous_start, previous_end, previous_short = start_ms, end_ms, is_short
         cues.append(TranscriptSegment(start_ms=start_ms, end_ms=end_ms, text=text))
     if not cues:
-        raise SubtitleUnavailableError("字幕文件没有可识别的时间戳和内容")
+        raise SubtitleUnavailableError("The subtitle file has no recognizable timestamps and content")
     return sorted(cues, key=lambda item: item.start_ms)
 
 
@@ -163,9 +163,9 @@ def parse_bilibili_json(content: str) -> list[TranscriptSegment]:
     try:
         data = json.loads(content)
     except json.JSONDecodeError as exc:
-        raise ExtractionError("B 站字幕 JSON 格式错误") from exc
+        raise ExtractionError("The Bilibili subtitle JSON is malformed") from exc
     if not isinstance(data, dict) or not isinstance(data.get("body"), list):
-        raise ExtractionError("不是有效的 B 站字幕 JSON（缺少 body 数组）")
+        raise ExtractionError("Not a valid Bilibili subtitle JSON (missing body array)")
     segments = []
     for cue in data["body"]:
         try:
@@ -193,7 +193,7 @@ def parse_bilibili_json(content: str) -> list[TranscriptSegment]:
                 )
             )
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise ExtractionError("B 站字幕包含无效的时间戳或内容") from exc
+            raise ExtractionError("The Bilibili subtitles contain an invalid timestamp or content") from exc
     if not segments:
-        raise SubtitleUnavailableError("B 站字幕为空")
+        raise SubtitleUnavailableError("The Bilibili subtitles are empty")
     return sorted(segments, key=lambda item: item.start_ms)

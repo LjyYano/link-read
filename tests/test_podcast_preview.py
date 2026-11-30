@@ -63,7 +63,7 @@ def test_preview_wall_clock_budget_includes_stalled_dns(monkeypatch):
     session = Session(Response(page_payload()))
     before = time.monotonic()
     try:
-        with pytest.raises(ExtractionError,match="预览暂时超时"):
+        with pytest.raises(ExtractionError,match="The podcast preview timed out. Retry the preview or start generating directly"):
             apple.preview_episode(URL,session=session)
         assert started.is_set() and not session.calls
         assert time.monotonic()-before < 0.5
@@ -81,7 +81,7 @@ def test_preview_wall_clock_budget_includes_slow_body(monkeypatch):
     monkeypatch.setattr(apple,"_PREVIEW_SECONDS",0.04)
     before = time.monotonic()
     try:
-        with pytest.raises(ExtractionError,match="预览暂时超时"):
+        with pytest.raises(ExtractionError,match="The podcast preview timed out. Retry the preview or start generating directly"):
             apple.preview_episode(URL,session=Session(SlowBody()))
         assert time.monotonic()-before < 0.5
     finally:
@@ -97,6 +97,6 @@ def test_redirects_share_one_deadline_instead_of_restarting_budget(monkeypatch):
             clock[0] += 9
             return response
     session = DelayedRedirect(Response(status=302,headers={"Location":URL+"&next=1"}))
-    with pytest.raises(ExtractionError,match="超时"):
+    with pytest.raises(ExtractionError,match="timed out"):
         http.get_bytes(session,URL,max_bytes=1000,accept="text/html",timeout=(3,5),max_seconds=8)
     assert len(session.calls) == 1

@@ -47,7 +47,7 @@ def test_rephrasing_is_explained_and_source_remains_unchanged():
     events = []
     result = polish_reading(original, Rewrite(), progress=events.append)
     assert any(event.stage == 'polish_verify' for event in events)
-    assert any('改动了文字' in event.message for event in events if event.stage == 'polish_retry')
-    assert any('沿用原字幕' in event.message for event in events if event.stage == 'polish_warning')
+    assert any('changed the wording' in event.message for event in events if event.stage == 'polish_retry')
+    assert any('Kept the original subtitles' in event.message for event in events if event.stage == 'polish_warning')
     assert lexical_content(''.join(p.text for p in result.analysis.reading_paragraphs)) == lexical_content(
         ''.join(segment.text for segment in original.transcript.segments))

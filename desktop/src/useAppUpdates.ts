@@ -314,7 +314,7 @@ export function useAppUpdates({
         setStatus({
           kind: "ready",
           release,
-          error: tr("无法保存任务记录。请处理后再安装更新。"),
+          error: tr("Could not save the task history. Resolve the save error before installing the update."),
         })
       }
       return

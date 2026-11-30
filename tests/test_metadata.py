@@ -47,12 +47,12 @@ def test_short_link_never_follows_untrusted_redirect():
 
 def test_short_link_refuses_cross_platform_redirect_and_missing_location():
     yt = Client([Response(status=302, location="https://www.youtube.com/watch?v=1-Fo8McCD9w")])
-    with pytest.raises(UnsupportedSourceError, match="非 B 站域名"):
+    with pytest.raises(UnsupportedSourceError, match="The Bilibili short link redirected to a non-Bilibili domain and was blocked"):
         canonical_video_url("https://b23.tv/xyz", yt)
     assert len(yt.calls) == 1
 
     empty = Client([Response(status=302, location="")])
-    with pytest.raises(ExtractionError, match="跳转"):
+    with pytest.raises(ExtractionError, match="redirect"):
         canonical_video_url("https://b23.tv/xyz", empty)
     assert len(empty.calls) == 1
 
@@ -63,5 +63,5 @@ def test_thumbnail_is_allowlisted(url):
 
 
 def test_invalid_metadata_is_readable_error():
-    with pytest.raises(ExtractionError, match="仍可直接"):
+    with pytest.raises(ExtractionError, match="Video information is not available yet. You can still start generating right away"):
         video_metadata("https://youtu.be/1-Fo8McCD9w", session=Client([Response({})]))

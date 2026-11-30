@@ -73,8 +73,8 @@ function StorageSwitchDialog({
   }
 
   const title = inspection.isIcloudTarget
-    ? tr("切换到 iCloud Drive")
-    : tr("更改资料库保存位置")
+    ? tr("Switch to iCloud Drive")
+    : tr("Change library location")
 
   const targetDisplay = displayLibraryPath(inspection.targetPath)
   const currentDisplay = displayLibraryPath(inspection.currentPath)
@@ -110,28 +110,28 @@ function StorageSwitchDialog({
           <h2 id={`${id}-title`}>{title}</h2>
           <p className="article-dialog-subtitle">
             {inspection.isIcloudTarget
-              ? tr("文章归档与阅读进度将保存在 iCloud Drive，由 macOS 自动同步到同一 Apple 账户的其他 Mac。")
-              : tr("更改后，新文章和阅读进度将保存在目标文件夹。")}
+              ? tr("Article archives and reading positions will be saved in iCloud Drive and synced automatically by macOS.")
+              : tr("After switching, articles and reading positions will be read from and saved to the target folder.")}
           </p>
         </div>
       </header>
       <div className="article-dialog-body">
         <div className="storage-switch-summary">
           <div className="storage-switch-row">
-            <span className="storage-switch-key">{tr("当前位置")}</span>
+            <span className="storage-switch-key">{tr("Current")}</span>
             <span className="storage-switch-val" title={inspection.currentPath}>
               {currentDisplay}
-              <small>{tr("（{0} 篇文章）", inspection.currentArticleCount)}</small>
+              <small>{tr(" ({0} articles)", inspection.currentArticleCount)}</small>
             </span>
           </div>
           <div className="storage-switch-row">
-            <span className="storage-switch-key">{tr("目标位置")}</span>
+            <span className="storage-switch-key">{tr("Target")}</span>
             <span className="storage-switch-val" title={inspection.targetPath}>
               {targetDisplay}
               <small>
                 {inspection.targetExists
-                  ? tr("（已有 {0} 篇文章）", inspection.targetArticleCount)
-                  : tr("（将自动创建文件夹）")}
+                  ? tr(" ({0} existing articles)", inspection.targetArticleCount)
+                  : tr(" (folder will be created)")}
               </small>
             </span>
           </div>
@@ -139,13 +139,13 @@ function StorageSwitchDialog({
 
         {inspection.targetOtherEntries > 0 && (
           <p className="storage-switch-note">
-            {tr("目标文件夹中已有 {0} 项其他文件或文件夹。LinkRead 只会读写自己的文章目录，不会改动其他文件。", inspection.targetOtherEntries)}
+            {tr("The target folder already contains {0} other items. LinkRead only manages its own article folders and leaves other files untouched.", inspection.targetOtherEntries)}
           </p>
         )}
 
         {offerMigration ? (
           <fieldset className="export-content-options" disabled={pending}>
-            <legend>{tr("现有数据处理方式")}</legend>
+            <legend>{tr("Existing library data")}</legend>
             <label>
               <input
                 type="radio"
@@ -154,11 +154,11 @@ function StorageSwitchDialog({
                 onChange={() => setMigrate(true)}
               />
               <span>
-                <strong>{tr("迁移已有文章和阅读进度并切换（推荐）")}</strong>
+                <strong>{tr("Migrate existing articles and reading progress (recommended)")}</strong>
                 <small>
                   {inspection.targetArticleCount > 0
-                    ? tr("将当前 {0} 篇文章合并复制到新位置（跳过目标已有同源文章），同时合并阅读进度。原目录文件会保留作为备份。", inspection.currentArticleCount)
-                    : tr("将当前 {0} 篇文章和阅读进度复制到新位置，确认完成后再切换。原目录文件会保留作为备份。", inspection.currentArticleCount)}
+                    ? tr("Copies your {0} current articles into the new location (skipping duplicates already there) and merges reading positions. The old folder is kept as a backup.", inspection.currentArticleCount)
+                    : tr("Copies your {0} current articles and reading positions into the new location before switching. The old folder is kept as a backup.", inspection.currentArticleCount)}
                 </small>
               </span>
             </label>
@@ -170,11 +170,11 @@ function StorageSwitchDialog({
                 onChange={() => setMigrate(false)}
               />
               <span>
-                <strong>{tr("仅切换位置，不迁移现有数据")}</strong>
+                <strong>{tr("Switch only, without migrating")}</strong>
                 <small>
                   {inspection.targetArticleCount > 0
-                    ? tr("直接加载目标位置已有的 {0} 篇文章，适合接入另一台 Mac 已同步的 iCloud 资料库。", inspection.targetArticleCount)
-                    : tr("直接切换到目标位置，原有位置的文件保持不动。")}
+                    ? tr("Opens the {0} articles already in the target folder—ideal for connecting to an existing iCloud library from another Mac.", inspection.targetArticleCount)
+                    : tr("Switches directly to the target folder while leaving files in the previous folder untouched.")}
                 </small>
               </span>
             </label>
@@ -182,8 +182,8 @@ function StorageSwitchDialog({
         ) : (
           <p className="storage-switch-note">
             {inspection.targetArticleCount > 0
-              ? tr("目标位置已有 {0} 篇文章，切换后将立即加载这些文章与阅读进度。", inspection.targetArticleCount)
-              : tr("当前位置暂无文章，切换后新生成的文章将保存在目标位置。")}
+              ? tr("The target folder already contains {0} articles and will load immediately after switching.", inspection.targetArticleCount)
+              : tr("The current library has no articles yet. Newly generated articles will be saved in the target folder.")}
           </p>
         )}
 
@@ -191,7 +191,7 @@ function StorageSwitchDialog({
       </div>
       <footer>
         <button type="button" className="secondary" disabled={pending} onClick={onCancel}>
-          {tr("取消")}
+          {tr("Cancel")}
         </button>
         <button
           ref={confirmButton}
@@ -202,8 +202,8 @@ function StorageSwitchDialog({
         >
           {pending && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
           {pending
-            ? (offerMigration && migrate ? tr("正在迁移…") : tr("正在切换…"))
-            : (offerMigration && migrate ? tr("迁移并切换") : tr("确认切换"))}
+            ? (offerMigration && migrate ? tr("Migrating…") : tr("Switching…"))
+            : (offerMigration && migrate ? tr("Migrate & switch") : tr("Switch location"))}
         </button>
       </footer>
     </dialog>
@@ -283,7 +283,7 @@ export function StorageSettingsCard({
       const inspection = await inspectLibraryTarget(mode, chosenPath)
       if (!mounted.current || actionRevision.current !== rev) return
       if (inspection.sameLocation) {
-        setNotice(tr("当前已在使用该保存位置。"))
+        setNotice(tr("Already using this library location."))
         return
       }
       setPendingSwitch({ inspection, customPath: chosenPath })
@@ -318,9 +318,9 @@ export function StorageSettingsCard({
       if (!mounted.current || actionRevision.current !== rev) return
       setStatus(fresh)
       if (result.pendingPlaceholders > 0) {
-        setNotice(tr("已请求从 iCloud 下载资料，仍有 {0} 个文件正在同步中，请稍后刷新。", result.pendingPlaceholders))
+        setNotice(tr("Requested iCloud download; {0} files are still syncing. Refresh shortly.", result.pendingPlaceholders))
       } else {
-        setNotice(tr("已刷新 iCloud Drive 资料库（共 {0} 篇文章）。", fresh.articleCount))
+        setNotice(tr("Refreshed iCloud Drive library ({0} articles).", fresh.articleCount))
       }
     } catch (failure) {
       if (mounted.current && actionRevision.current === rev) {
@@ -351,11 +351,11 @@ export function StorageSettingsCard({
     <section className="settings-card" aria-labelledby="settings-storage-heading">
       <header className="settings-card-header">
         <div className="settings-card-title">
-          <h2 id="settings-storage-heading">{tr("存储与同步")}</h2>
-          <SettingsHelp label={tr("存储与同步说明")}>
-            <p>{tr("文章归档（原始字幕、AI 笔记、封面、已读与收藏、编辑详情）及阅读进度保存在所选位置。")}</p>
-            <p>{tr("选择「iCloud Drive」后，资料库保存在 iCloud Drive/LinkRead，由 macOS 自动同步到登录同一 Apple 账户的其他 Mac。")}</p>
-            <p>{tr("API 密钥、YouTube 认证、任务队列、语音与阅读渲染缓存始终仅保存在本机私有目录，不会上传或同步。")}</p>
+          <h2 id="settings-storage-heading">{tr("Storage & Sync")}</h2>
+          <SettingsHelp label={tr("About storage and sync")}>
+            <p>{tr("Article archives (transcripts, AI notes, covers, read/starred flags, custom details) and reading positions are stored at this location.")}</p>
+            <p>{tr("Choosing iCloud Drive stores the library in iCloud Drive/LinkRead and syncs automatically across Macs signed into the same Apple Account.")}</p>
+            <p>{tr("API keys, YouTube cookies, task queue, speech cache, and rendered reader HTML always remain strictly local in the private app data folder.")}</p>
           </SettingsHelp>
         </div>
         {badge && (
@@ -371,7 +371,7 @@ export function StorageSettingsCard({
       </header>
       <div className="settings-card-body">
         <div className="settings-field">
-          <span className="settings-label" id="settings-storage-mode-label">{tr("保存位置")}</span>
+          <span className="settings-label" id="settings-storage-mode-label">{tr("Library location")}</span>
           <div className="settings-field-control">
             <div
               className="settings-segmented storage-mode-segmented"
@@ -408,35 +408,35 @@ export function StorageSettingsCard({
             </div>
             {status && !status.icloudAvailable && (
               <small className="settings-field-hint">
-                {tr("未检测到已启用的 iCloud Drive。可在 macOS「系统设置 → Apple 账户 → iCloud」中开启 iCloud 云盘。")}
+                {tr("iCloud Drive is not enabled on this Mac. Turn it on in System Settings → Apple Account → iCloud.")}
               </small>
             )}
             {status?.envOverride && (
               <small className="settings-field-hint">
-                {tr("当前启动环境设置了 LINKREAD_DESKTOP_LIBRARY，已优先使用该路径；取消环境变量后可在界面中更改。")}
+                {tr("LINKREAD_DESKTOP_LIBRARY is set in the launch environment and takes precedence. Unset it to change locations here.")}
               </small>
             )}
             {busy && !status?.envOverride && (
               <small className="settings-field-hint">
-                {tr("当前有生成任务进行中，请等待任务结束或取消后再更改保存位置。")}
+                {tr("Wait for active generation tasks to finish or cancel them before changing the library location.")}
               </small>
             )}
           </div>
         </div>
 
         <div className="settings-field settings-field-static">
-          <span className="settings-label">{tr("当前路径")}</span>
+          <span className="settings-label">{tr("Current path")}</span>
           <div className="settings-field-control storage-path-control">
             {loading ? (
               <span className="storage-path-loading">
                 <LoaderCircle size={14} className="spin" aria-hidden="true" />
-                {tr("正在读取存储位置…")}
+                {tr("Loading library location…")}
               </span>
             ) : status ? (
               <>
                 <div className="storage-path-value" title={status.activePath}>
                   <span className="storage-path-text">{displayLibraryPath(status.activePath)}</span>
-                  <span className="storage-article-count">{tr("共 {0} 篇文章", status.articleCount)}</span>
+                  <span className="storage-article-count">{tr("{0} articles", status.articleCount)}</span>
                 </div>
                 <div className="storage-path-actions">
                   <button
@@ -446,7 +446,7 @@ export function StorageSettingsCard({
                     onClick={() => void handleOpenFolder()}
                   >
                     <FolderOpen size={14} aria-hidden="true" />
-                    {tr("在访达打开")}
+                    {tr("Open in Finder")}
                   </button>
                   {status.mode === "custom" && !status.envOverride && (
                     <button
@@ -456,7 +456,7 @@ export function StorageSettingsCard({
                       onClick={() => void requestSwitch("custom")}
                     >
                       {inspecting && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
-                      {tr("更改文件夹…")}
+                      {tr("Change folder…")}
                     </button>
                   )}
                   {status.isInIcloudDrive && (
@@ -467,7 +467,7 @@ export function StorageSettingsCard({
                       onClick={() => void handleSyncNow()}
                     >
                       <RefreshCw size={14} className={syncing ? "spin" : undefined} aria-hidden="true" />
-                      {syncing ? tr("同步中…") : tr("立即同步")}
+                      {syncing ? tr("Syncing…") : tr("Sync now")}
                     </button>
                   )}
                 </div>

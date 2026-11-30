@@ -82,15 +82,15 @@ export function ArticleDetailsDialog({ article, onSaved, onClose }: {
             <div className="article-original" id={id + "-source-link-hint"}>
               <span>{tr("Uses the source cover and title. A custom display title takes priority.")}</span>
             </div>
-            {cover && brokenCover !== cover && <img className="article-source-cover" src={cover} alt={tr("来源封面")}
+            {cover && brokenCover !== cover && <img className="article-source-cover" src={cover} alt={tr("Source cover")}
               referrerPolicy="no-referrer" onError={() => setBrokenCover(cover)} />}
             {preview.status === "loading" && <div className="article-source-feedback" role="status">
               <LoaderCircle className="spin" size={13} aria-hidden="true" />
-              {tr(preview.slow ? "获取信息较慢，仍在等待标题与封面" : "正在获取标题与封面…")}
+              {tr(preview.slow ? "Still waiting for title and cover" : "Loading title and cover…")}
             </div>}
             {preview.status === "error" && <div className="article-source-feedback">
-              <span role="status">{tr(preview.timedOut ? "来源预览等待超时" : "暂未获取到标题与封面")}</span>
-              <button className="text-button" type="button" disabled={saving} onClick={preview.retry}>{tr("重试预览")}</button>
+              <span role="status">{tr(preview.timedOut ? "Source preview timed out" : "Title and cover unavailable")}</span>
+              <button className="text-button" type="button" disabled={saving} onClick={preview.retry}>{tr("Retry preview")}</button>
             </div>}
           </>}
           <label className="article-dialog-field" htmlFor={id + "-display-title"}>{tr("Display title")}

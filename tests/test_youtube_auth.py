@@ -79,14 +79,14 @@ def test_cookie_file_explicitly_forwarded(tmp_path):
 
 
 def test_rejects_missing_or_unsupported_cookies(tmp_path):
-    with pytest.raises(ExtractionError, match="只能选择一种"):
+    with pytest.raises(ExtractionError, match="Use only one of --cookies-from-browser and --cookies"):
         extract_youtube(
             "https://www.youtube.com/watch?v=1-Fo8McCD9w",
             cookies_file=tmp_path / "missing.txt", cookies_from_browser="chrome",
         )
-    with pytest.raises(ExtractionError, match="不支持该浏览器"):
+    with pytest.raises(ExtractionError, match="That browser is not supported; choose chrome, edge, firefox, safari, brave, etc."):
         extract_youtube("https://www.youtube.com/watch?v=1-Fo8McCD9w", cookies_from_browser="unsupported")
-    with pytest.raises(ExtractionError, match="Cookie 文件不存在"):
+    with pytest.raises(ExtractionError, match="The cookie file is missing or unreadable; check the --cookies path"):
         extract_youtube("https://www.youtube.com/watch?v=1-Fo8McCD9w", cookies_file=tmp_path / "missing.txt")
     assert FakeYoutubeDL.options == []
 
@@ -97,11 +97,11 @@ def test_youtube_antibot_diagnostic_does_not_dump_raw_error_or_start_asr(capsys,
     FakeYoutubeDL.fail_auth = True
     monkeypatch.setattr("linkread_desktop.asr.pipeline.transcribe_video",
                         lambda *args, **kwargs: pytest.fail("Login verification must not trigger ASR"))
-    with pytest.raises(ExtractionError, match="反机器人风控") as ex:
+    with pytest.raises(ExtractionError, match="YouTube requires sign-in verification before this video can be accessed. Configure YouTube cookies in Settings, open the original video, or import a subtitle file.") as ex:
         extract("https://www.youtube.com/watch?v=1-Fo8McCD9w", asr=AsrConfig())
     assert ex.value.code == "youtube_verification_required"
     assert ex.value.action == "settings"
-    assert "--cookies-from-browser chrome" in str(ex.value)
+    assert "Configure YouTube cookies in Settings" in str(ex.value)
     assert "Sign in to confirm" not in str(ex.value)
     assert capsys.readouterr().err == ""
 
@@ -131,7 +131,7 @@ def test_youtube_cookie_error_classifications_and_no_false_positive(monkeypatch,
     with pytest.raises(ExtractionError) as ex:
         extract_youtube("https://www.youtube.com/watch?v=1-Fo8McCD9w", cookies_from_browser="safari")
     assert ex.value.code == "youtube_cookies_safari_permission"
-    assert "完全磁盘访问权限" in str(ex.value)
+    assert "Full Disk Access" in str(ex.value)
 
     class MissingChromeYoutubeDL(FakeYoutubeDL):
         def extract_info(self, url, download=False):
@@ -206,11 +206,11 @@ def test_pipeline_forwards_auth_explicitly(monkeypatch, tmp_path):
     assert captured["progress"] is None
     assert "cookies_file" not in captured
 
-    with pytest.raises(UnsupportedSourceError, match="仅适用于 YouTube"):
+    with pytest.raises(UnsupportedSourceError, match="Cookie options apply only to YouTube HTTPS videos"):
         extract("https://www.bilibili.com/video/BV1rxqmBhE91", cookies_from_browser="firefox")
     local = tmp_path / "test.srt"
     local.write_text("1\n00:00:00,000 --> 00:00:01,000\nhello\n")
-    with pytest.raises(UnsupportedSourceError, match="仅适用于 YouTube"):
+    with pytest.raises(UnsupportedSourceError, match="Cookie options apply only to YouTube HTTPS videos"):
         extract(str(local), cookies_file=tmp_path / "anything.txt")
 
 
@@ -366,7 +366,7 @@ def test_keychain_denial_during_cookie_test_not_misclassified_as_empty(monkeypat
     assert ex.value.code == "youtube_cookies_keychain_denied"
     assert ex.value.action == "settings"
     assert "Microsoft Edge" in str(ex.value)
-    assert "钥匙串" in str(ex.value)
+    assert "Keychain" in str(ex.value)
 
     class KeychainExceptionYoutubeDL(FakeYoutubeDL):
         @property
@@ -380,23 +380,13 @@ def test_keychain_denial_during_cookie_test_not_misclassified_as_empty(monkeypat
     assert ex.value.action == "settings"
 
 
-def test_english_permission_denied_message_mentions_disk_and_keychain(monkeypatch):
-    from linkread_desktop.messages import localize_event
+def test_permission_denied_message_mentions_disk_and_keychain():
+    from linkread_desktop.extractors.youtube import _cookie_keychain_error, _cookie_permission_error
 
-    monkeypatch.setenv("LINKREAD_UI_LANGUAGE", "en")
-    disk = localize_event("error", {
-        "code": "youtube_cookies_permission_denied",
-        "message": "raw error",
-    })
-    assert "Full Disk Access" in disk["message"]
-
-    for kind, extra in (("error", {}), ("source_check", {"status": "unknown"})):
-        keychain = localize_event(kind, {
-            "code": "youtube_cookies_keychain_denied",
-            "message": "raw error",
-            **extra,
-        })
-        assert "Keychain" in keychain["message"]
+    denied = _cookie_permission_error("safari")
+    assert denied.code == "youtube_cookies_permission_denied"
+    assert "Full Disk Access" in str(denied)
+    assert "Keychain" in str(_cookie_keychain_error("edge"))
 
 
 def test_unencrypted_youtube_cookie_does_not_mask_keychain_denial(monkeypatch):
@@ -516,15 +506,10 @@ def test_extract_youtube_distinguishes_configured_cookie_failures(monkeypatch):
         assert ex.value.action == "settings"
 
 
-def test_english_expired_cookie_message_in_error_and_source_check(monkeypatch):
-    from linkread_desktop.messages import localize_event
+def test_expired_cookie_message_names_the_possible_causes():
+    from linkread_desktop.extractors.youtube import _cookie_expired_error
 
-    monkeypatch.setenv("LINKREAD_UI_LANGUAGE", "en")
-    for kind, extra in (("error", {}), ("source_check", {"status": "unknown"})):
-        localized = localize_event(kind, {
-            "code": "youtube_cookies_expired",
-            "message": "raw error",
-            **extra,
-        })
-        assert "YouTube rejected the configured cookies" in localized["message"]
-        assert "proxy/network" in localized["message"]
+    expired = _cookie_expired_error()
+    assert expired.code == "youtube_cookies_expired"
+    assert "YouTube rejected the configured cookies" in str(expired)
+    assert "proxy/network" in str(expired)

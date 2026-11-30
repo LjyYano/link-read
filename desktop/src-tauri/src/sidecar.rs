@@ -9,10 +9,7 @@ use std::{
     path::{Path, PathBuf},
     pin::pin,
     process::{ExitStatus, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex, MutexGuard, RwLock,
-    },
+    sync::{Mutex, MutexGuard, RwLock},
     task::Poll,
     time::{Duration, Instant},
 };
@@ -48,7 +45,7 @@ pub struct Locations {
     library: RwLock<PathBuf>,
     pub default_library: PathBuf,
     pub env_override: Option<PathBuf>,
-    pub english: AtomicBool,
+    language: Mutex<String>,
 }
 
 impl Locations {
@@ -63,7 +60,7 @@ impl Locations {
             library: RwLock::new(library),
             default_library,
             env_override,
-            english: AtomicBool::new(false),
+            language: Mutex::new("en".into()),
         }
     }
 
@@ -95,12 +92,12 @@ impl Locations {
             == crate::storage_location::normalize_lexical(&self.default_library)
     }
 
-    pub fn language(&self) -> &'static str {
-        if self.english.load(Ordering::Relaxed) {
-            "en"
-        } else {
-            "zh-CN"
-        }
+    pub fn language(&self) -> String {
+        lock_unpoisoned(&self.language).clone()
+    }
+
+    pub fn set_language(&self, language: String) {
+        *lock_unpoisoned(&self.language) = language;
     }
 }
 
@@ -211,16 +208,16 @@ impl Generation {
     pub fn begin_storage_change(&self) -> AppResult<StorageChangeGuard<'_>> {
         let mut state = lock_unpoisoned(&self.0);
         if state.active.is_some() {
-            return Err("正在生成文章，请等待当前任务结束或取消后再更改保存位置".into());
+            return Err("Articles are generating. Wait for the current tasks to finish or cancel them before changing the library location.".into());
         }
         if state.updating {
-            return Err("LinkRead 正在安装更新，请稍后再更改保存位置".into());
+            return Err("LinkRead is installing an update. Try changing the library location afterwards.".into());
         }
         if state.storage_changing {
-            return Err("正在切换保存位置，请稍候".into());
+            return Err("A library location switch is already in progress.".into());
         }
         if state.exiting {
-            return Err("应用正在退出".into());
+            return Err("The app is quitting".into());
         }
         state.storage_changing = true;
         Ok(StorageChangeGuard { generation: self })
@@ -249,22 +246,22 @@ impl Generation {
         {
             state.cancelled_requests.remove(index);
             remember_request(&mut state.finished_requests, request_id);
-            return Err("已取消生成".into());
+            return Err("Generation cancelled".into());
         }
         if state.finished_requests.iter().any(|id| id == request_id) {
-            return Err("此生成任务已结束，请重新生成".into());
+            return Err("This generation task already finished. Start a new generation.".into());
         }
         if state.active.is_some() {
-            return Err("已有文章正在生成".into());
+            return Err("An article is already being generated".into());
         }
         if state.exiting {
-            return Err("已取消生成".into());
+            return Err("Generation cancelled".into());
         }
         if state.updating {
-            return Err("LinkRead 正在安装更新，请重启后再试".into());
+            return Err("LinkRead is installing an update. Restart the app and try again.".into());
         }
         if state.storage_changing {
-            return Err("正在切换保存位置，请稍后再开始生成".into());
+            return Err("Switching library location. Try generating again in a moment.".into());
         }
         state.active = Some(ActiveProcess {
             request_id: request_id.to_owned(),
@@ -287,15 +284,15 @@ impl Generation {
             .active
             .as_mut()
             .filter(|active| active.request_id == request_id)
-            .ok_or_else(|| "找不到正在启动的生成任务".to_owned())?;
+            .ok_or_else(|| "Could not find the generation task being started".to_owned())?;
         if active.cancel_deadline.is_some() {
-            return Err("已取消生成".into());
+            return Err("Generation cancelled".into());
         }
         command.as_std_mut().process_group(0);
         let mut child = command
             .kill_on_drop(true)
             .spawn()
-            .map_err(|error| details("无法启动 LinkRead 核心", error))?;
+            .map_err(|error| details("Could not start the LinkRead core", error))?;
         let stdin = child.stdin.take();
         let (notice, cancelled) = oneshot::channel();
         active.pid = child.id().map(|pid| pid as i32);
@@ -438,7 +435,7 @@ impl Generation {
 
 fn validate_request_id(request_id: &str) -> AppResult<()> {
     if request_id.is_empty() || request_id.len() > 128 {
-        return Err("无效的生成任务标识".into());
+        return Err("Invalid generation request ID".into());
     }
     Ok(())
 }
@@ -485,7 +482,7 @@ fn stop_process(active: &mut ActiveProcess, grace: Duration) -> AppResult<()> {
     if active.cancel_deadline.is_none() {
         if let Some(pid) = active.pid {
             signal_process_group(pid, libc::SIGTERM)
-                .map_err(|error| details("无法取消生成，请重试", error))?;
+                .map_err(|error| details("Could not cancel generation. Try again.", error))?;
         }
         mark_cancelled(active, grace);
     }
@@ -580,7 +577,7 @@ pub fn sidecar(locations: &Locations) -> AppResult<Command> {
             .map_or_else(|| root.join(".venv/bin/python"), PathBuf::from);
         if !executable_file(&python) {
             return Err(
-                "找不到 LinkRead 的 Python 环境，请创建仓库的 .venv 或配置 LINKREAD_PYTHON".into(),
+                "The LinkRead Python environment was not found. Create the repository's .venv or configure LINKREAD_PYTHON".into(),
             );
         }
         let mut command = std::process::Command::new(python);
@@ -589,9 +586,9 @@ pub fn sidecar(locations: &Locations) -> AppResult<Command> {
             .env("PYTHONPATH", root.join("src"));
         command
     } else {
-        let exe = env::current_exe().map_err(|error| details("找不到 LinkRead 应用路径", error))?;
+        let exe = env::current_exe().map_err(|error| details("Could not find the LinkRead app path", error))?;
         let Some(path) = release_sidecar_path(&exe) else {
-            return Err("应用缺少内置的 LinkRead 核心，请使用完整的 LinkRead.app".into());
+            return Err("The app is missing its bundled LinkRead core. Use the full LinkRead.app".into());
         };
         let mut command = std::process::Command::new(path);
         command.env_remove("PYTHONPATH").env_remove("PYTHONHOME");
@@ -613,7 +610,6 @@ pub fn sidecar(locations: &Locations) -> AppResult<Command> {
         .env_remove("LINKREAD_API_TOKEN")
         .env_remove("LINKREAD_ASR_TOKEN")
         .env("PYTHONUTF8", "1")
-        .env("LINKREAD_UI_LANGUAGE", locations.language())
         .env("LINKREAD_WATCH_PARENT", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -784,16 +780,16 @@ pub async fn query_command_tracked<T: DeserializeOwned>(
         .await
         .map_err(|error| match error {
             QueryOutputError::Timeout => timeout_message.to_owned(),
-            QueryOutputError::Oversized => "无法读取资料库（输出超过上限）".to_owned(),
-            QueryOutputError::Start(inner) => details("无法启动 LinkRead 核心", inner),
+            QueryOutputError::Oversized => "Could not read the library (its output exceeded the limit)".to_owned(),
+            QueryOutputError::Start(inner) => details("Could not start the LinkRead core", inner),
         })?;
     if !status.success() {
         if let Ok(SidecarEvent::Error { message, .. }) = serde_json::from_slice(&stdout) {
             return Err(message);
         }
-        return Err("LinkRead 核心提前退出，请重试".into());
+        return Err("The LinkRead core exited early. Try again.".into());
     }
-    let response = serde_json::from_slice(&stdout).map_err(|error| details("无法读取资料库", error))?;
+    let response = serde_json::from_slice(&stdout).map_err(|error| details("Could not read the library", error))?;
     guard.disarm();
     Ok(response)
 }
@@ -808,8 +804,8 @@ pub async fn run_youtube_cookie_test(
         .await
         .map_err(|error| match error {
             QueryOutputError::Timeout => timeout_message.to_owned(),
-            QueryOutputError::Oversized => "无法读取资料库（输出超过上限）".to_owned(),
-            QueryOutputError::Start(inner) => details("无法启动 LinkRead 核心", inner),
+            QueryOutputError::Oversized => "Could not read the library (its output exceeded the limit)".to_owned(),
+            QueryOutputError::Start(inner) => details("Could not start the LinkRead core", inner),
         })?;
     if !status.success() {
         if let Ok(SidecarEvent::Error { message, code, .. }) = serde_json::from_slice(&stdout) {
@@ -821,10 +817,10 @@ pub async fn run_youtube_cookie_test(
                 is_dev: cfg!(debug_assertions),
             });
         }
-        return Err("LinkRead 核心提前退出，请重试".into());
+        return Err("The LinkRead core exited early. Try again.".into());
     }
     let check: crate::types::ApiConnectionCheck =
-        serde_json::from_slice(&stdout).map_err(|error| details("无法读取资料库", error))?;
+        serde_json::from_slice(&stdout).map_err(|error| details("Could not read the library", error))?;
     guard.disarm();
     Ok(crate::types::YoutubeCookieTestResult {
         ok: check.ok,
@@ -850,9 +846,9 @@ pub async fn query_command_detailed<T: DeserializeOwned>(
                 retryable: true,
                 action: "retry".into(),
             },
-            QueryOutputError::Oversized => GenerationFailure::core("无法读取字幕结果（输出超过上限）".into()),
+            QueryOutputError::Oversized => GenerationFailure::core("Could not read the subtitle result (its output exceeded the limit)".into()),
             QueryOutputError::Start(inner) => {
-                GenerationFailure::core(details("无法启动 LinkRead 核心", inner))
+                GenerationFailure::core(details("Could not start the LinkRead core", inner))
             }
         })?;
     if !status.success() {
@@ -872,10 +868,10 @@ pub async fn query_command_detailed<T: DeserializeOwned>(
                 action: action.unwrap_or_else(|| "source".into()),
             });
         }
-        return Err(GenerationFailure::core("LinkRead 核心提前退出，请重试".into()));
+        return Err(GenerationFailure::core("The LinkRead core exited early. Try again.".into()));
     }
     let response = serde_json::from_slice(&stdout)
-        .map_err(|error| GenerationFailure::core(details("无法读取字幕结果", error)))?;
+        .map_err(|error| GenerationFailure::core(details("Could not read the subtitle result", error)))?;
     guard.disarm();
     Ok(response)
 }
@@ -937,7 +933,7 @@ pub fn configure_generation_with_resume(
     };
     let tool = tool_path(provider, executable);
     if !provider.is_api() && !executable.trim().is_empty() && tool.is_none() {
-        return Err("指定的 AI 可执行文件无法运行，请在设置中检查路径".into());
+        return Err("The selected AI executable cannot run. Check its path in Settings".into());
     }
     let mut paths = command_paths();
     command.args(["generate", "--provider", provider.id()]);
@@ -987,13 +983,13 @@ pub fn configure_generation_with_resume(
         let (parsed_base, loopback) = validated_api_base_url(base)?;
         let model = model.unwrap_or("").trim();
         if model.is_empty() || model.len() > 256 || model.chars().any(char::is_control) {
-            return Err("请在设置中填写模型名称".into());
+            return Err("Enter the model name in Settings first".into());
         }
         let token = credentials::load(&locations.data)?;
         let resolved_token = match token {
             Some(value) => value,
             None if loopback => String::new(),
-            None => return Err("请先在设置中填写 API Token".into()),
+            None => return Err("Enter the API token in Settings first".into()),
         };
         command.args(["--base-url", parsed_base.as_str(), "--model", model]);
         if !resolved_token.is_empty() {
@@ -1002,13 +998,13 @@ pub fn configure_generation_with_resume(
     } else {
         if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
             if !crate::cli_models::valid_cli_model(model) {
-                return Err("请在设置中填写有效的模型名称".into());
+                return Err("Enter a valid model name in Settings".into());
             }
             command.args(["--model", model]);
         }
         if let Some(effort) = reasoning_effort.map(str::trim).filter(|e| !e.is_empty()) {
             if !crate::cli_models::valid_reasoning_effort(provider, effort) {
-                return Err("不支持的思考深度设置，请在设置中重新选择".into());
+                return Err("Unsupported effort level. Select another one in Settings".into());
             }
             command.args(["--reasoning-effort", effort]);
         }
@@ -1023,7 +1019,7 @@ pub fn configure_generation_with_resume(
         command.arg("--executable").arg(path);
     }
     let path =
-        env::join_paths(paths).map_err(|error| details("无法配置 AI 工具的搜索路径", error))?;
+        env::join_paths(paths).map_err(|error| details("Could not configure the AI tool search paths", error))?;
     command.arg("--").arg(source.as_str()).env("PATH", path);
     Ok(command)
 }
@@ -1052,7 +1048,7 @@ pub fn generation_command(
                 .map_err(|e| GenerationFailure::context(e, "source", "source"))?;
         } else if !Path::new(source).is_absolute() {
             return Err(GenerationFailure::context(
-                "原字幕路径无效".into(),
+                "The original subtitle path is invalid".into(),
                 "source",
                 "source",
             ));
@@ -1132,10 +1128,10 @@ pub async fn run_generation(
     }
     let article = result?;
     if !status
-        .map_err(|error| GenerationFailure::core(details("无法读取 LinkRead 的退出状态", error)))?
+        .map_err(|error| GenerationFailure::core(details("Could not read the LinkRead exit status", error)))?
         .success()
     {
-        return Err(GenerationFailure::core("LinkRead 核心异常退出，请重试".into()));
+        return Err(GenerationFailure::core("The LinkRead core exited unexpectedly. Try again.".into()));
     }
     Ok(article)
 }
@@ -1147,7 +1143,7 @@ async fn generation_result(
     let stdout = child.stdout.take().expect("piped stdout");
     let mut lines = BufReader::new(stdout).lines();
     let mut result = Err(GenerationFailure::core(
-        "LinkRead 核心提前退出，请重试".to_owned(),
+        "The LinkRead core exited early. Try again.".to_owned(),
     ));
     loop {
         match lines.next_line().await {
@@ -1172,12 +1168,12 @@ async fn generation_result(
                 }
                 Ok(SidecarEvent::Completed { article }) => result = Ok(article),
                 Err(error) => {
-                    result = Err(GenerationFailure::core(details("无法读取生成事件", error)))
+                    result = Err(GenerationFailure::core(details("Could not read generation events", error)))
                 }
             },
             Ok(None) => return result,
             Err(error) => {
-                return Err(GenerationFailure::core(details("无法读取 LinkRead 的输出", error)))
+                return Err(GenerationFailure::core(details("Could not read the LinkRead output", error)))
             }
         }
     }

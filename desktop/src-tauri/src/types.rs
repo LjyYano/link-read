@@ -16,15 +16,7 @@ use crate::{
 pub type AppResult<T> = Result<T, String>;
 
 pub fn details(message: &str, error: impl std::fmt::Display) -> String {
-    format!("{message}（{error}）")
-}
-
-pub fn translated<'a>(language: Option<&str>, chinese: &'a str, english: &'a str) -> &'a str {
-    if language == Some("en") {
-        english
-    } else {
-        chinese
-    }
+    format!("{message} ({error})")
 }
 
 #[derive(Deserialize, Serialize)]
@@ -155,7 +147,7 @@ impl GenerationFailure {
         }
     }
     pub fn cancelled() -> Self {
-        Self::context("已取消生成".into(), "cancelled", "retry")
+        Self::context("Generation cancelled".into(), "cancelled", "retry")
     }
 }
 
@@ -211,7 +203,7 @@ impl Provider {
         crate::tools::REGISTRY
             .get(id)
             .map(|spec| Self(spec.id.clone()))
-            .ok_or_else(|| format!("未知的 AI 工具：{id}"))
+            .ok_or_else(|| format!("Unknown AI tool: {id}"))
     }
 
     pub fn id(&self) -> &str {
@@ -309,9 +301,9 @@ fn default_chunk_minutes() -> u32 {
 impl AsrOptions {
     pub fn validate(&self) -> AppResult<Url> {
         if !environment::valid_custom_path(&self.ffmpeg_path) {
-            return Err("FFmpeg 路径无效，请在设置中重新选择程序".into());
+            return Err("The FFmpeg path is invalid. Select the program again in Settings".into());
         }
-        let url = Url::parse(self.base_url.trim()).map_err(|_| "ASR 接口地址无效".to_owned())?;
+        let url = Url::parse(self.base_url.trim()).map_err(|_| "The speech API endpoint is invalid".to_owned())?;
         let host = url.host_str().unwrap_or("");
         if url.scheme() != "https"
             || !url.username().is_empty()
@@ -327,7 +319,7 @@ impl AsrOptions {
             || self.model != "paraformer-v2"
             || !(1..=720).contains(&self.max_minutes)
         {
-            return Err("请配置百炼原生 /api/v1 接口及 paraformer-v2 模型".into());
+            return Err("Configure the native Model Studio /api/v1 endpoint with the paraformer-v2 model".into());
         }
         Ok(url)
     }
@@ -350,10 +342,10 @@ impl AsrOptions {
         // different saved key. Other callers may omit it to use saved settings.
         let token = match draft {
             Some(value) => value,
-            None => self.token(locations)?.ok_or("请填写语音 API 密钥")?,
+            None => self.token(locations)?.ok_or("Enter the speech API key")?,
         };
         if token.trim().is_empty() || token.len() > 8192 || token.chars().any(char::is_control) {
-            return Err("请填写有效的语音 API 密钥".into());
+            return Err("Enter a valid speech API key".into());
         }
         Ok(token)
     }
@@ -400,7 +392,7 @@ pub fn youtube_cookie_args(
         "browser" => {
             let browser = options.browser.trim().to_ascii_lowercase();
             if !YOUTUBE_COOKIE_BROWSERS.contains(&browser.as_str()) {
-                return Err("不支持所选浏览器，请选择 Chrome、Safari、Edge、Firefox 或 Brave 等".into());
+                return Err("That browser is not supported. Use Chrome, Safari, Edge, Firefox, Brave, or another supported browser".into());
             }
             Ok(vec!["--cookies-from-browser".into(), browser])
         }
@@ -414,11 +406,11 @@ pub fn youtube_cookie_args(
                 || target.is_symlink()
                 || !target.is_file()
             {
-                return Err("YouTube Cookie 文件不存在或不可读取，请在设置中重新选择".into());
+                return Err("The cookies.txt file is missing or unreadable. Select it again in Settings".into());
             }
             Ok(vec!["--cookies".into(), path.to_owned()])
         }
-        _ => Err("YouTube Cookie 认证模式无效".into()),
+        _ => Err("The YouTube cookies mode is invalid".into()),
     }
 }
 
@@ -482,9 +474,9 @@ pub enum SubtitleExportFormat {
 pub fn validated_api_base_url(base: &str) -> AppResult<(Url, bool)> {
     let value = base.trim();
     if value.chars().any(char::is_control) {
-        return Err("API Base URL 需要 HTTPS（本机 localhost 可用 HTTP），不要包含账号或查询参数".into());
+        return Err("The API base URL needs HTTPS (localhost may use HTTP) and must not include credentials or query parameters".into());
     }
-    let url = Url::parse(value).map_err(|_| "请输入有效的 API Base URL".to_owned())?;
+    let url = Url::parse(value).map_err(|_| "Enter a valid API base URL".to_owned())?;
     let host = url.host();
     let loopback = matches!(
         host,
@@ -498,7 +490,7 @@ pub fn validated_api_base_url(base: &str) -> AppResult<(Url, bool)> {
         || url.fragment().is_some()
         || url.path().trim_end_matches('/').ends_with("/chat/completions")
     {
-        return Err("API Base URL 需要 HTTPS（本机 localhost 可用 HTTP），不要包含账号或查询参数".into());
+        return Err("The API base URL needs HTTPS (localhost may use HTTP) and must not include credentials or query parameters".into());
     }
     Ok((url, loopback))
 }
@@ -518,7 +510,7 @@ pub fn subtitle_file(source: &Path) -> AppResult<()> {
             )
         });
     if !source.is_absolute() || !source.is_file() || !supported {
-        return Err("请选择可读取的 SRT、VTT 或 LinkRead JSON 字幕文件".into());
+        return Err("Choose a readable SRT, VTT, or LinkRead JSON subtitle file.".into());
     }
     Ok(())
 }
@@ -529,13 +521,13 @@ pub fn preview_id(id: &str) -> AppResult<()> {
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     {
-        return Err("原文预览编号无效".into());
+        return Err("Invalid transcript preview ID".into());
     }
     Ok(())
 }
 
 pub fn external_url(value: &str) -> AppResult<Url> {
-    let url = Url::parse(value).map_err(|_| "链接格式无效".to_owned())?;
+    let url = Url::parse(value).map_err(|_| "The link format is invalid".to_owned())?;
     if value.len() > 8192
         || value.chars().any(char::is_control)
         || !matches!(url.scheme(), "http" | "https")
@@ -543,7 +535,7 @@ pub fn external_url(value: &str) -> AppResult<Url> {
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err("仅支持打开 HTTP 或 HTTPS 网页链接".into());
+        return Err("Only HTTP or HTTPS web links can be opened".into());
     }
     Ok(url)
 }

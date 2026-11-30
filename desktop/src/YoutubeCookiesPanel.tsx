@@ -1,4 +1,4 @@
-import { tr } from "./language.ts"
+import { translateDetail, tr } from "./language.ts"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ChevronDown, ExternalLink, FolderOpen, LoaderCircle, ShieldAlert, X } from "lucide-react"
 import { openPrivacySettings, pickCookiesFile, testYoutubeCookies, type YoutubeCookieTestResult } from "./api"
@@ -54,7 +54,7 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
   const permissionKind = currentResult && !currentResult.ok
     ? resolveYoutubeCookiePermissionKind(currentResult.code)
     : null
-  const browserLabel = youtubeBrowsers.find(item => item.id === value.browser)?.label ?? tr("所选浏览器")
+  const browserLabel = youtubeBrowsers.find(item => item.id === value.browser)?.label ?? tr("the selected browser")
   const canTest = !disabled && !testing && (
     value.mode === "browser" || (value.mode === "file" && Boolean(value.filePath.trim()))
   )
@@ -129,21 +129,21 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
   return <section className="settings-card" aria-labelledby="youtube-cookies-heading">
     <header className="settings-card-header">
       <div className="settings-card-title">
-        <h2 id="youtube-cookies-heading">{tr("YouTube 认证")}</h2>
-        <SettingsHelp label={tr("YouTube 认证说明")}>
-          <p>{tr("默认不使用任何浏览器会话。仅当 YouTube 要求登录验证或触发反机器人风控时，可在此显式启用 Cookie 认证。")}</p>
-          <p>{tr("应用不会保存、上传或打印 Cookie 内容；程序仅在下载 YouTube 字幕时按你的选择读取认证信息。")}</p>
+        <h2 id="youtube-cookies-heading">{tr("YouTube cookies")}</h2>
+        <SettingsHelp label={tr("About YouTube cookies")}>
+          <p>{tr("Browser sessions are never read by default. Enable YouTube cookies here only if YouTube asks for sign-in or bot verification.")}</p>
+          <p>{tr("LinkRead never stores, uploads, or logs cookie values. It reads your selected browser or file only when fetching YouTube subtitles.")}</p>
         </SettingsHelp>
       </div>
     </header>
     <div className="settings-card-body">
       <div className="settings-field">
-        <span className="settings-label" id="youtube-cookie-mode-label">{tr("认证方式")}</span>
+        <span className="settings-label" id="youtube-cookie-mode-label">{tr("Method")}</span>
         <div className="settings-field-control">
           <div className="settings-segmented" role="radiogroup" aria-labelledby="youtube-cookie-mode-label" id="youtube-cookie-mode" tabIndex={-1}>
             {([
-              { id: "none", label: tr("不使用") },
-              { id: "browser", label: tr("本机浏览器") },
+              { id: "none", label: tr("Off") },
+              { id: "browser", label: tr("Local browser") },
               { id: "file", label: "cookies.txt" },
             ] as ReadonlyArray<{ id: YoutubeCookieMode; label: string }>).map(option => {
               const selected = value.mode === option.id
@@ -164,7 +164,7 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
 
       {value.mode === "browser" && <>
         <div className="settings-field">
-          <label className="settings-label" htmlFor="youtube-cookie-browser">{tr("浏览器")}</label>
+          <label className="settings-label" htmlFor="youtube-cookie-browser">{tr("Browser")}</label>
           <div className="settings-field-control">
             <span className="settings-select">
               <select id="youtube-cookie-browser" value={value.browser} disabled={disabled}
@@ -175,8 +175,8 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
             </span>
             <p className="settings-field-hint">
               {value.browser === "safari"
-                ? tr("macOS 默认禁止读取 Safari Cookie，需在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」授权应用（或运行 dev.sh 的终端）；推荐优先使用 Chrome 或 cookies.txt。")
-                : tr("请确保该浏览器已登录 YouTube；首次读取时 macOS 可能会弹窗请求钥匙串或磁盘访问权限。")}
+                ? tr("macOS blocks Safari cookies by default. Grant Full Disk Access to LinkRead (or the terminal running dev.sh) in System Settings, or use Chrome / cookies.txt instead.")
+                : tr("Make sure you are signed in to YouTube in this browser. macOS may prompt for Keychain or disk permission on first use.")}
             </p>
           </div>
         </div>
@@ -184,26 +184,26 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
 
       {value.mode === "file" && <>
         <div className="settings-field">
-          <label className="settings-label" htmlFor="youtube-cookie-file">{tr("Cookie 文件")}</label>
+          <label className="settings-label" htmlFor="youtube-cookie-file">{tr("Cookies file")}</label>
           <div className="settings-field-control">
             <div className="settings-path-row">
               <input id="youtube-cookie-file" type="text" value={value.filePath} disabled={disabled}
-                placeholder={tr("选择 Netscape 格式的 cookies.txt 文件")} autoComplete="off" spellCheck={false}
+                placeholder={tr("Choose a Netscape-format cookies.txt file")} autoComplete="off" spellCheck={false}
                 onChange={event => {
                   setPickError("")
                   onChange({ ...value, filePath: event.target.value })
                 }} />
               <button type="button" className="secondary" disabled={disabled || picking} onClick={() => void chooseFile()}>
-                <FolderOpen size={15} aria-hidden="true" /> {tr("选择…")}
+                <FolderOpen size={15} aria-hidden="true" /> {tr("Browse…")}
               </button>
               {value.filePath && <button type="button" className="icon-button" disabled={disabled || picking}
-                aria-label={tr("清除")} title={tr("清除")}
+                aria-label={tr("Clear")} title={tr("Clear")}
                 onClick={() => onChange({ ...value, filePath: "" })}>
                 <X size={15} aria-hidden="true" />
               </button>}
             </div>
             <p className="settings-field-hint">
-              {tr("仅保存本机文件路径，不复制或上传文件内容。")}
+              {tr("Only the local file path is saved; file contents are never copied or uploaded.")}
             </p>
           </div>
         </div>
@@ -213,15 +213,15 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
         <div className="settings-card-footer settings-connect-row">
           <button className={currentResult?.ok ? "secondary connection-ok" : "secondary"} type="button"
             disabled={!canTest} onClick={() => void runTest()}
-            title={tr("仅在本地检查是否能读取到 YouTube Cookie，不上传或打印任何 Cookie 内容")}>
+            title={tr("Checks locally whether YouTube cookies can be read without uploading or logging cookie values")}>
             {testing ? <LoaderCircle size={15} className="spin" aria-hidden="true" />
               : currentResult?.ok ? <span className="settings-green-dot" aria-hidden="true" /> : null}
-            {testing ? tr("读取中…") : currentResult?.ok ? tr("已读取 YouTube Cookie") : tr("测试读取 Cookie")}
+            {testing ? tr("Reading…") : currentResult?.ok ? tr("YouTube cookies read (local check only)") : tr("Test reading cookies")}
           </button>
         </div>
         {currentResult && !currentResult.ok && (
           <div className="settings-test-error-block" role="alert">
-            <p className="settings-test-error">{currentResult.message}</p>
+            <p className="settings-test-error">{translateDetail(currentResult.message)}</p>
             {permissionKind && (
               <div className="settings-test-error-actions">
                 {permissionKind !== "keychain" && (
@@ -230,13 +230,13 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
                     {openingSettings
                       ? <LoaderCircle size={13} className="spin" aria-hidden="true" />
                       : <ExternalLink size={13} aria-hidden="true" />}
-                    {openingSettings ? tr("正在打开…") : tr("打开系统设置")}
+                    {openingSettings ? tr("Opening…") : tr("Open System Settings")}
                   </button>
                 )}
                 <button type="button" className="text-button" disabled={testing}
                   onClick={() => setPermissionDialogOpen(true)}>
                   <ShieldAlert size={13} aria-hidden="true" />
-                  {tr("查看授权指引…")}
+                  {tr("Permission guide…")}
                 </button>
               </div>
             )}

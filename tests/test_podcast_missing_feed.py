@@ -111,7 +111,7 @@ def test_reported_free_hls_episode_is_protected_not_missing_subtitles(monkeypatc
 def test_free_file_without_feed_requires_explicit_asr(monkeypatch):
     session = Session(Response(episode_page()))
     calls = wire_pipeline(monkeypatch, session)
-    with pytest.raises(SubtitleUnavailableError, match="开启语音识别"):
+    with pytest.raises(SubtitleUnavailableError, match="No usable subtitles are available for this source. Import subtitles or enable speech recognition in Settings."):
         pipeline.extract(URL)
     assert calls == [] and [url for url, _ in session.calls] == [URL]
 

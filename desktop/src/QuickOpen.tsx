@@ -64,20 +64,20 @@ export function QuickOpen({ library, error, recent, onClose, onRead, onLibrary, 
         if (visible[selected]) onRead(visible[selected])
       }
     }}>
-    <h2 id={`${id}-title`} className="quick-open-sr">{tr("快速打开")}</h2>
+    <h2 id={`${id}-title`} className="quick-open-sr">{tr("Quick open")}</h2>
     <div className="quick-open-search">
       <Search size={19} aria-hidden="true" />
-      <input ref={input} type="text" role="combobox" aria-label={tr("搜索书架")}
+      <input ref={input} type="text" role="combobox" aria-label={tr("Search library")}
         aria-expanded="true" aria-autocomplete="list" aria-controls={`${id}-results`}
         aria-activedescendant={visible.length ? `${id}-option-${selected}` : undefined}
-        placeholder={tr("搜索标题、作者、分类或来源")} value={query}
+        placeholder={tr("Search by title, author, category, or source")} value={query}
         onChange={event => { setQuery(event.target.value); setSelectedId(undefined) }} autoComplete="off" spellCheck={false} />
-      <button className="icon-button" type="button" aria-label={tr("关闭快速打开")} title={tr("关闭 (Esc)")} onClick={onClose}><X size={17} /></button>
+      <button className="icon-button" type="button" aria-label={tr("Close quick open")} title={tr("Close (Esc)")} onClick={onClose}><X size={17} /></button>
     </div>
     <div className="quick-open-section" aria-live="polite">
-      {query.trim() ? tr("{0} 篇匹配文章", matches.length) : tr("最近文章")}
+      {query.trim() ? tr("{0} matches", matches.length) : tr("Recent articles")}
     </div>
-    <ul className="quick-open-results" id={`${id}-results`} role="listbox" aria-label={tr("文章")}>
+    <ul className="quick-open-results" id={`${id}-results`} role="listbox" aria-label={tr("Articles")}>
       {visible.map((article, index) => {
         const meta = [article.author, article.category, platformNames[article.platform]].filter(Boolean).join(" · ")
         return <li key={article.id} id={`${id}-option-${index}`} role="option"
@@ -94,30 +94,30 @@ export function QuickOpen({ library, error, recent, onClose, onRead, onLibrary, 
             </small>
           </span>
           <span className="quick-open-flags">
-            {article.isStarred && <Star size={14} aria-label={tr("已收藏")} />}
-            {article.isRead && <CircleCheck size={14} aria-label={tr("已读")} />}
+            {article.isStarred && <Star size={14} aria-label={tr("Starred")} />}
+            {article.isRead && <CircleCheck size={14} aria-label={tr("Read")} />}
           </span>
           {index === selected && <CornerDownLeft className="quick-open-enter" size={15} aria-hidden="true" />}
         </li>
       })}
     </ul>
     {!visible.length && !error && <div className="quick-open-empty" role="status">
-      {!library ? <><LoaderCircle className="spin" size={18} />{tr("正在读取书架…")}</>
-        : query.trim() ? tr("没有符合条件的文章")
-        : tr("书架还没有文章")}
+      {!library ? <><LoaderCircle className="spin" size={18} />{tr("Loading library…")}</>
+        : query.trim() ? tr("No matching articles")
+        : tr("Your library is empty")}
     </div>}
     {error && <div className="quick-open-error" role="status">
-      <span>{library ? tr("无法更新书架") : tr("无法读取书架")}</span>
-      <button type="button" className="text-button" onClick={onRefresh}>{tr("重新加载")}</button>
+      <span>{library ? tr("Could not update the library") : tr("Could not load the library")}</span>
+      <button type="button" className="text-button" onClick={onRefresh}>{tr("Reload")}</button>
     </div>}
     <footer className="quick-open-footer">
-      <div className="quick-open-hints" aria-label={tr("快捷键提示")}>
-        <span><kbd>↑↓</kbd> {tr("选择")}</span>
-        <span><kbd>↵</kbd> {tr("打开")}</span>
-        <span><kbd>Esc</kbd> {tr("关闭")}</span>
+      <div className="quick-open-hints" aria-label={tr("Keyboard shortcuts")}>
+        <span><kbd>↑↓</kbd> {tr("Select")}</span>
+        <span><kbd>↵</kbd> {tr("Open")}</span>
+        <span><kbd>Esc</kbd> {tr("Close")}</span>
       </div>
       <button type="button" className="text-button" onClick={() => onLibrary(query)}>
-        {matches.length > visible.length ? tr("查看全部 {0} 篇", matches.length) : tr("查看书架")}
+        {matches.length > visible.length ? tr("View all {0}", matches.length) : tr("View library")}
       </button>
     </footer>
   </dialog>

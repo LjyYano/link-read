@@ -27,7 +27,7 @@ class CatalogMetadata(BaseModel):
     @classmethod
     def validate_date(cls, value: str) -> str:
         if value and _iso_date(value) != value:
-            raise ValueError("date 必须为合法的 YYYY-MM-DD")
+            raise ValueError("date must be a valid date in YYYY-MM-DD format")
         return value
 
 
@@ -45,9 +45,9 @@ def _read_object(path: Path) -> dict:
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, ValueError) as exc:
-        raise ExtractionError(f"文章元数据 JSON 无效：{path}") from exc
+        raise ExtractionError(f"The article metadata JSON is invalid: {path}") from exc
     if not isinstance(value, dict):
-        raise ExtractionError(f"文章元数据必须是对象：{path}")
+        raise ExtractionError(f"The article metadata must be an object: {path}")
     return value
 
 
@@ -82,29 +82,29 @@ def load_catalog(source: Path, *, include_user: bool = True) -> CatalogMetadata 
         try:
             values = CatalogMetadata.model_validate(_read_object(candidate)).model_dump()
         except ValueError as exc:
-            raise ExtractionError(f"书架分类与标签文件无效：{candidate.name}") from exc
+            raise ExtractionError(f"The library category and tags file is invalid: {candidate.name}") from exc
     user = load_user_metadata(source) if include_user else {}
     category, tags = user.get("category"), user.get("tags")
     if category is not None:
         if not isinstance(category, str):
-            raise ExtractionError(f"category 必须为字符串：{source}")
+            raise ExtractionError(f"category must be a string: {source}")
         if category.strip():
             values["category"] = category
     if tags is not None:
         if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
-            raise ExtractionError(f"tags 必须是字符串数组：{source}")
+            raise ExtractionError(f"tags must be an array of strings: {source}")
         values["tags"] = tags  # An explicit [] deliberately clears tags.
     if user.get("date"):
         user_date = user["date"]
         if not isinstance(user_date, str) or _iso_date(user_date) != user_date:
-            raise ExtractionError(f"date 必须为合法的 YYYY-MM-DD：{source}")
+            raise ExtractionError(f"date must be a valid date in YYYY-MM-DD format: {source}")
         values.update(date=user_date, date_source="custom")
     if not values.get("category") or "tags" not in values:
         return None
     try:
         return CatalogMetadata.model_validate(values)
     except ValueError as exc:
-        raise ExtractionError(f"书架分类与标签文件无效：{source}（{exc}）") from exc
+        raise ExtractionError(f"The library category and tags for {source} are invalid: {exc}") from exc
 
 
 def _file_date(path: Path) -> str:
@@ -142,7 +142,7 @@ def save_catalog(source: Path, catalog: CatalogMetadata, document: TranscriptDoc
     for candidate in (source.with_suffix(".catalog.json"), source.with_name("catalog.json")):
         if candidate.exists() or candidate.is_symlink():
             if candidate.is_symlink() or not candidate.is_file():
-                raise LinkReadError(f"书架分类与标签路径不可用：{candidate}")
+                raise LinkReadError(f"The library category and tags path is unavailable: {candidate}")
             return
     value, provenance = source_date(document, source)
     completed = CatalogMetadata(category=catalog.category, tags=catalog.tags, date=value, date_source=provenance)
@@ -151,4 +151,4 @@ def save_catalog(source: Path, catalog: CatalogMetadata, document: TranscriptDoc
         write_text(target, completed.model_dump_json(indent=2) + "\n", replace=False)
     except FileExistsError:
         if target.is_symlink() or not target.is_file():
-            raise LinkReadError(f"书架分类与标签路径不可用：{target}") from None
+            raise LinkReadError(f"The library category and tags path is unavailable: {target}") from None

@@ -82,7 +82,7 @@ fn pasted_url(source: &str) -> Result<String, String> {
         cursor = start + len;
     }
     if values.len() > 1 {
-        return Err("检测到多个链接，请一次提交一个视频或播客单集".into());
+        return Err("Paste one video or podcast episode link at a time".into());
     }
     Ok(values.pop().unwrap_or(text))
 }
@@ -116,7 +116,7 @@ fn clean_path_segments(path: &str) -> Option<Vec<&str>> {
 }
 
 pub fn canonical(source: &str) -> Result<Url, String> {
-    let message = "请输入 YouTube、B 站视频或 Apple 播客单集的 HTTPS 链接";
+    let message = "Paste an HTTPS link to a YouTube or Bilibili video, or an Apple Podcasts episode";
     let text = pasted_url(source)?;
     let u = Url::parse(&text).map_err(|_| message.to_owned())?;
     if u.scheme() != "https"
@@ -151,7 +151,7 @@ pub fn canonical(source: &str) -> Result<Url, String> {
         let ids = values("bvid");
         let bvid = if parts.len() == 2 && parts[0] == "video" {
             if !ids.is_empty() && (ids.len() != 1 || ids[0] != parts[1]) {
-                return Err("视频编号冲突".into());
+                return Err("Conflicting video IDs".into());
             }
             parts[1].to_owned()
         } else if (parts == ["list", "watchlater"] || parts == ["medialist", "play", "watchlater"])
@@ -170,7 +170,7 @@ pub fn canonical(source: &str) -> Result<Url, String> {
             || !page.bytes().all(|x| x.is_ascii_digit())
             || !(1..=1000).contains(&number)
         {
-            return Err("B 站视频编号或分 P 参数无效".into());
+            return Err("Invalid Bilibili video ID or part number".into());
         }
         format!("https://www.bilibili.com/video/{bvid}?p={number}")
     } else if ["b23.tv", "www.b23.tv"].contains(&host) {
@@ -225,7 +225,7 @@ pub fn canonical(source: &str) -> Result<Url, String> {
             let dots = segment.to_ascii_lowercase().replace("%2e", ".");
             dots == "." || dots == ".."
         }) {
-            return Err("Apple 播客链接路径无效".into());
+            return Err("Invalid Apple Podcasts link".into());
         }
         let segments = parts;
         let (country, rest) = if segments.first() == Some(&"podcast") {
@@ -245,7 +245,7 @@ pub fn canonical(source: &str) -> Result<Url, String> {
             || episodes.len() != 1
             || !podcast_id(&episodes[0])
         {
-            return Err("请复制 Apple 播客的单集链接，需包含 i= 单集编号".into());
+            return Err("Copy an Apple Podcasts episode link that includes its episode ID (i=)".into());
         }
         let show_id = rest.last().and_then(|s| s.strip_prefix("id")).unwrap_or("");
         if !podcast_id(show_id) {

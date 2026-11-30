@@ -92,7 +92,7 @@ def archive_signature(folder: Path) -> str:
     a same-sized file must still invalidate cached metadata. No symlink is read.
     """
     if folder.is_symlink() or not folder.is_dir():
-        raise LinkReadError("文章归档目录不可用")
+        raise LinkReadError("The article archive folder is unavailable")
     rows = []
     info = folder.stat()
     rows.append(["/", info.st_dev, info.st_ino])
@@ -102,7 +102,7 @@ def archive_signature(folder: Path) -> str:
                 continue
             info = entry.stat(follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode):
-                raise LinkReadError("文章数据文件不可用")
+                raise LinkReadError("The article data file is unavailable")
             rows.append([entry.name, info.st_dev, info.st_ino, info.st_size,
                          info.st_mtime_ns, info.st_ctime_ns, info.st_mode])
     return sha256(json.dumps(sorted(rows), separators=(",", ":")).encode()).hexdigest()
@@ -165,7 +165,7 @@ def reader_cache_paths(article: Path, cache_dir: Path | None = None) -> tuple[Pa
     article_hash = sha256(article.parent.name.encode("utf-8")).hexdigest()
     folder = readers_root / article_hash
     if cache_dir.is_symlink() or readers_root.is_symlink() or folder.is_symlink():
-        raise LinkReadError("阅读缓存路径不可用")
+        raise LinkReadError("The reading cache path is unavailable")
     return folder / "reader.html", folder / READER_MANIFEST
 
 
@@ -173,7 +173,7 @@ def cached_reader(article: Path, signature: str, *, reading_signature: str = "",
                   cache_dir: Path | None = None) -> dict | None:
     cached, manifest_path = reader_cache_paths(article, cache_dir)
     if cached.is_symlink():
-        raise LinkReadError("阅读缓存路径不可用")
+        raise LinkReadError("The reading cache path is unavailable")
     manifest = read_cache(manifest_path, limit=16384)
     if (not manifest or manifest.get("version") != CACHE_VERSION
             or manifest.get("inputs") != signature

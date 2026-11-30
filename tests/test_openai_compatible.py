@@ -25,7 +25,7 @@ def test_api_requires_model_and_token(monkeypatch):
     monkeypatch.delenv("LINKREAD_API_TOKEN", raising=False)
     with pytest.raises(ProviderError, match="Token"):
         make_provider("api", base_url="https://api.example.com/v1", model="model")
-    with pytest.raises(ProviderError, match="模型"):
+    with pytest.raises(ProviderError, match="model"):
         make_provider("api", base_url="https://api.example.com/v1", token="secret")
 
 
@@ -54,7 +54,7 @@ def test_api_chat_completions_schema_and_secret_not_logged(monkeypatch):
 
 
 @pytest.mark.parametrize("status,expected", [
-    (302, "重定向"), (401, "Token"), (403, "权限"), (429, "额度"), (503, "503"),
+    (302, "redirect"), (401, "Token"), (403, "permission"), (429, "quota"), (503, "503"),
 ])
 def test_api_errors_do_not_echo_response_or_secret(monkeypatch, status, expected):
     class Response:
@@ -77,7 +77,7 @@ def test_api_rejects_invalid_response(monkeypatch):
             return {"choices": [{"message": {"content": "not json"}}]}
     monkeypatch.setattr("linkread_desktop.ai.openai_compatible.requests.post", lambda *a, **k: Response())
     api = OpenAICompatibleProvider(base_url="https://api.example.com/v1", model="test", token="private")
-    with pytest.raises(ProviderError, match="结构化 JSON"):
+    with pytest.raises(ProviderError, match="The API did not return valid structured JSON. Check that the model supports instruction following"):
         api.generate("hello", {"type": "object"}, timeout_seconds=20)
 
 
@@ -100,7 +100,7 @@ def test_api_connection_uses_active_model_with_no_schema(monkeypatch):
 
 
 @pytest.mark.parametrize("status,expected", [
-    (401, "Token"), (403, "权限"), (404, "Base URL"), (429, "额度"), (502, "HTTP 502"),
+    (401, "Token"), (403, "permission"), (404, "Base URL"), (429, "quota"), (502, "HTTP 502"),
 ])
 def test_api_connection_failure_does_not_echo_tokens(monkeypatch, status, expected):
     class Response:
@@ -121,7 +121,7 @@ def test_api_connection_rejects_non_chat_completions(monkeypatch):
             return {"hello": "world"}
     monkeypatch.setattr("linkread_desktop.ai.openai_compatible.requests.post", lambda *args, **kwargs: Response())
     api = OpenAICompatibleProvider(base_url="https://api.example.com/v1", model="model-1", token="secret")
-    with pytest.raises(ProviderError, match="兼容 Chat Completions"):
+    with pytest.raises(ProviderError, match="The server responded but did not return a Chat Completions-compatible result"):
         api.test_connection()
 
 
@@ -208,7 +208,7 @@ def test_pooled_connection_reset_retries_once_but_timeout_never_retries(monkeypa
         raise req.Timeout("timed out")
 
     monkeypatch.setattr(api._session, "post", slow_session_post)
-    with pytest.raises(ProviderError, match="超时"):
+    with pytest.raises(ProviderError, match="timed out"):
         api.generate("hello", {"type": "object"}, timeout_seconds=30)
     assert timeouts == 1
 

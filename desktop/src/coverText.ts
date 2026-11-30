@@ -5,7 +5,7 @@ export function coverText(title?: string): { label: string; tone: string; compac
     .replace(/[\u0000-\u001f\u007f]/g, " ")
     .replace(/\.(srt|vtt|json)$/i, "").replace(/\s+/g, " ").trim()
   const tokens = clean.match(/[\p{L}\p{N}]+(?:[·・][\p{L}\p{N}]+)*/gu) || []
-  const meaningful = tokens.join(" ") || tr("阅读笔记")
+  const meaningful = tokens.join(" ") || tr("Reading notes")
   // Prefer the short title prefix (often an author/topic); otherwise take a
   // legible excerpt. Array.from avoids slicing UTF-16 surrogate pairs.
   const prefix = clean.split(/[：:!?！？—|]/, 1)[0].replace(/^[《「【\s]+|[》」】\s]+$/g, "")

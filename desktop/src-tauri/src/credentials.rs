@@ -44,16 +44,16 @@ fn verify_file(target: &Path, label: &str) -> Result<bool, String> {
         Ok(metadata) if metadata.file_type().is_file() && !metadata.file_type().is_symlink() => {
             // Never accept a secret file accessible to other local users.
             if metadata.permissions().mode() & 0o077 != 0 {
-                return Err(format!("{label} 文件权限不安全，请检查应用数据目录"));
+                return Err(format!("The {label} file permissions are unsafe. Check the app data folder"));
             }
             if metadata.len() > MAX_TOKEN_BYTES as u64 {
-                return Err(format!("{label} 文件过大"));
+                return Err(format!("The {label} file is too large"));
             }
             Ok(true)
         }
-        Ok(_) => Err(format!("{label} 存储路径不是普通文件")),
+        Ok(_) => Err(format!("The {label} storage path is not a regular file")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(format!("无法读取本地 {label} 文件")),
+        Err(_) => Err(format!("Could not read the local {label} file")),
     }
 }
 
@@ -65,19 +65,19 @@ fn read_secret_file(target: &Path, label: &str) -> Result<Option<String>, String
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(target)
-        .map_err(|_| format!("无法读取本地 {label}"))?;
-    let meta = file.metadata().map_err(|_| format!("无法读取本地 {label}"))?;
+        .map_err(|_| format!("Could not read the local {label}"))?;
+    let meta = file.metadata().map_err(|_| format!("Could not read the local {label}"))?;
     if !meta.is_file() || meta.len() > MAX_TOKEN_BYTES as u64 {
-        return Err(format!("{label} 存储路径无效或过大"));
+        return Err(format!("The {label} storage path is invalid or too large"));
     }
     let mut bytes = Vec::new();
     file.take(MAX_TOKEN_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| format!("无法读取本地 {label}"))?;
+        .map_err(|_| format!("Could not read the local {label}"))?;
     if bytes.len() > MAX_TOKEN_BYTES {
-        return Err(format!("{label} 不能超过 {MAX_TOKEN_BYTES} 字节"));
+        return Err(format!("The {label} cannot exceed {MAX_TOKEN_BYTES} bytes"));
     }
-    let text = String::from_utf8(bytes).map_err(|_| format!("{label} 文件不是有效 UTF-8"))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("The {label} file is not valid UTF-8"))?;
     Ok((!text.is_empty()).then_some(text))
 }
 
@@ -124,35 +124,35 @@ pub fn load(data: &Path) -> Result<Option<String>, String> {
 
 pub fn store(data: &Path, secret: &str) -> Result<(), String> {
     if secret.is_empty() || secret.len() > MAX_TOKEN_BYTES || secret.chars().any(char::is_control) {
-        return Err("Token 不能为空、超过 8192 字节或包含控制字符".into());
+        return Err("The token is empty, over 8192 bytes, or contains control characters".into());
     }
-    ensure_private_dir(data, "无法创建应用数据目录")?;
+    ensure_private_dir(data, "Could not create the app data folder")?;
     let target = path(data);
     // Do not overwrite symlinks or other untrusted file types.
     verify_file(&target, "API Token")?;
     let mut temporary =
-        tempfile::NamedTempFile::new_in(data).map_err(|_| "无法创建临时 Token 文件".to_owned())?;
+        tempfile::NamedTempFile::new_in(data).map_err(|_| "Could not create the temporary Token file".to_owned())?;
     temporary
         .as_file()
         .set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|_| "无法设置 Token 文件权限".to_owned())?;
+        .map_err(|_| "Could not set the Token file permissions".to_owned())?;
     temporary
         .write_all(secret.as_bytes())
-        .map_err(|_| "无法保存 API Token".to_owned())?;
+        .map_err(|_| "Could not save the API token".to_owned())?;
     temporary
         .flush()
         .and_then(|_| temporary.as_file().sync_all())
-        .map_err(|_| "无法保存 API Token".to_owned())?;
+        .map_err(|_| "Could not save the API token".to_owned())?;
     temporary
         .persist(target)
-        .map_err(|_| "无法发布 API Token 文件".to_owned())?;
+        .map_err(|_| "Could not publish the API Token file".to_owned())?;
     Ok(())
 }
 
 pub fn delete(data: &Path) -> Result<(), String> {
     let target = path(data);
     if verify_file(&target, "API Token")? {
-        fs::remove_file(&target).map_err(|_| "删除 API Token 失败".to_owned())?;
+        fs::remove_file(&target).map_err(|_| "Could not delete the API Token file".to_owned())?;
     }
     // Clean up any unmigrated legacy credential as well.
     let _ = crate::keychain::delete();
@@ -164,26 +164,26 @@ pub fn delete(data: &Path) -> Result<(), String> {
 pub fn load_asr(data: &Path) -> Result<Option<String>, String> {
     let directory = data.join("asr");
     if directory.is_symlink() {
-        return Err("语音配置目录不可用".into());
+        return Err("The speech configuration folder is unavailable".into());
     }
     read_secret_file(&path(&directory), "ASR Token")
 }
 
 pub fn store_asr(data: &Path, token: &str) -> Result<(), String> {
     let directory = data.join("asr");
-    ensure_private_dir(data, "无法创建应用数据目录")?;
-    ensure_private_dir(&directory, "语音配置目录不可用")?;
+    ensure_private_dir(data, "Could not create the app data folder")?;
+    ensure_private_dir(&directory, "The speech configuration folder is unavailable")?;
     store(&directory, token)
 }
 
 pub fn delete_asr(data: &Path) -> Result<(), String> {
     let directory = data.join("asr");
     if directory.is_symlink() {
-        return Err("语音配置目录不可用".into());
+        return Err("The speech configuration folder is unavailable".into());
     }
     let target = path(&directory);
     if verify_file(&target, "ASR Token")? {
-        fs::remove_file(target).map_err(|_| "无法清除 ASR Token".to_owned())?;
+        fs::remove_file(target).map_err(|_| "Could not clear the ASR Token".to_owned())?;
     }
     Ok(())
 }

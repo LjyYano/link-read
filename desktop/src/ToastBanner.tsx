@@ -30,7 +30,7 @@ export function ToastBanner({
           <button
             className="icon-button"
             type="button"
-            aria-label={tr("关闭提示")}
+            aria-label={tr("Dismiss notice")}
             onClick={onDismissNotice}
           >
             <X size={15} aria-hidden="true" />
@@ -41,19 +41,19 @@ export function ToastBanner({
         <div className="completion-toast" role="status" aria-live="polite">
           <CircleCheck size={18} aria-hidden="true" />
           <div className="completion-toast-content">
-            <strong>{tr("文章已生成")}</strong>
+            <strong>{tr("Article ready")}</strong>
             <span>
               {readyArticle.title}
-              {extraCompletedCount > 0 ? tr(" · 另有 {0} 篇已完成", extraCompletedCount) : ""}
+              {extraCompletedCount > 0 ? tr(" · {0} more completed", extraCompletedCount) : ""}
             </span>
           </div>
           <button className="text-button" type="button" onClick={() => onOpenArticle(readyArticle)}>
-            {tr("打开文章")}
+            {tr("Open article")}
           </button>
           <button
             className="icon-button"
             type="button"
-            aria-label={tr("关闭完成提示")}
+            aria-label={tr("Dismiss completion notice")}
             onClick={onDismissCompleted}
           >
             <X size={15} aria-hidden="true" />

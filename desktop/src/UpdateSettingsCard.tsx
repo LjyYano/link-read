@@ -33,44 +33,44 @@ export function UpdateSettingsCard({
 
   let statusBadge: { text: string; active: boolean } | undefined
   if (ready) {
-    statusBadge = { text: tr("v{0} 已就绪", status.release.version), active: true }
+    statusBadge = { text: tr("v{0} ready", status.release.version), active: true }
   } else if (downloading) {
     statusBadge = {
       text: status.progress.percent !== null
-        ? tr("下载中 {0}%", status.progress.percent)
-        : tr("正在下载…"),
+        ? tr("Downloading {0}%", status.progress.percent)
+        : tr("Downloading…"),
       active: false,
     }
   } else if (status.kind === "available") {
-    statusBadge = { text: tr("发现 v{0}", status.release.version), active: false }
+    statusBadge = { text: tr("v{0} available", status.release.version), active: false }
   } else if (status.kind === "current") {
-    statusBadge = { text: tr("已是最新版"), active: true }
+    statusBadge = { text: tr("Up to date"), active: true }
   } else if (!configured && currentVersion) {
-    statusBadge = { text: tr("未启用自动更新"), active: false }
+    statusBadge = { text: tr("Updates disabled"), active: false }
   }
 
   let summaryText: string
   if (ready) {
-    summaryText = tr("LinkRead {0} 已在后台下载并验证完成，可随时一键升级。", status.release.version)
+    summaryText = tr("LinkRead {0} has been downloaded and verified in the background. Upgrade whenever you’re ready.", status.release.version)
   } else if (downloading) {
-    summaryText = tr("正在后台下载 LinkRead {0}：{1}", status.release.version, downloadProgressLabel(status.progress))
+    summaryText = tr("Downloading LinkRead {0} in background: {1}", status.release.version, downloadProgressLabel(status.progress))
   } else if (status.kind === "available") {
-    summaryText = tr("发现新版本 LinkRead {0}，下载验证后可随时升级。", status.release.version)
+    summaryText = tr("LinkRead {0} is available. Download and verify it to upgrade anytime.", status.release.version)
   } else if (installing) {
-    summaryText = tr("正在验证签名并安装 LinkRead {0}…", status.release.version)
+    summaryText = tr("Verifying signature and installing LinkRead {0}…", status.release.version)
   } else if (!configured) {
-    summaryText = tr("此本地构建未启用自动更新，正式发行版支持自动检查与后台下载。")
+    summaryText = tr("Automatic updates are disabled in this local build. Official releases check and download signed updates automatically.")
   } else if (status.kind === "current") {
-    summaryText = tr("当前已是最新版本。")
+    summaryText = tr("You’re running the latest version.")
   } else {
-    summaryText = tr("正式发行版会自动检查并在后台静默下载签名更新。")
+    summaryText = tr("Official releases automatically check for and download signed updates in the background.")
   }
 
   return (
     <section className="settings-card" aria-labelledby="settings-updates-heading">
       <header className="settings-card-header">
         <div className="settings-card-title">
-          <h2 id="settings-updates-heading">{tr("软件更新")}</h2>
+          <h2 id="settings-updates-heading">{tr("Software Updates")}</h2>
         </div>
         {statusBadge && (
           <span
@@ -101,7 +101,7 @@ export function UpdateSettingsCard({
                   disabled={disabled || installing}
                   onClick={updates.openDialog}
                 >
-                  {tr("查看详情")}
+                  {tr("View details")}
                 </button>
                 <button
                   type="button"
@@ -110,7 +110,7 @@ export function UpdateSettingsCard({
                   onClick={() => void updates.install()}
                 >
                   <ArrowUpCircle size={15} aria-hidden="true" />
-                  {tr("立即升级并重启")}
+                  {tr("Upgrade & Restart")}
                 </button>
               </>
             ) : status.kind === "available" ? (
@@ -124,7 +124,7 @@ export function UpdateSettingsCard({
                 }}
               >
                 <Download size={15} aria-hidden="true" />
-                {tr("下载更新")}
+                {tr("Download Update")}
               </button>
             ) : downloading ? (
               <button
@@ -134,7 +134,7 @@ export function UpdateSettingsCard({
                 onClick={updates.openDialog}
               >
                 <LoaderCircle size={14} className="spin" aria-hidden="true" />
-                {tr("查看下载进度")}
+                {tr("View Progress")}
               </button>
             ) : (
               <button
@@ -146,7 +146,7 @@ export function UpdateSettingsCard({
                 {checking
                   ? <LoaderCircle size={14} className="spin" aria-hidden="true" />
                   : <RefreshCw size={14} aria-hidden="true" />}
-                {checking ? tr("检查中…") : tr("检查更新")}
+                {checking ? tr("Checking…") : tr("Check for Updates")}
               </button>
             )}
           </div>
@@ -155,7 +155,7 @@ export function UpdateSettingsCard({
         {blockerText && <small className="settings-field-hint update-settings-blocker">{blockerText}</small>}
 
         <label className="settings-field reading-toggle-field" htmlFor="settings-update-auto-check">
-          <span className="settings-label">{tr("自动检查更新")}</span>
+          <span className="settings-label">{tr("Check automatically")}</span>
           <div className="reading-toggle-control">
             <input
               id="settings-update-auto-check"
@@ -165,12 +165,12 @@ export function UpdateSettingsCard({
               disabled={disabled}
               onChange={event => onChange({ ...value, autoCheck: event.target.checked })}
             />
-            <span>{tr("启动及后台运行时定期检查是否有新版本")}</span>
+            <span>{tr("Periodically check for new releases on launch and in the background")}</span>
           </div>
         </label>
 
         <label className="settings-field reading-toggle-field" htmlFor="settings-update-auto-download">
-          <span className="settings-label">{tr("自动下载更新")}</span>
+          <span className="settings-label">{tr("Download automatically")}</span>
           <div className="reading-toggle-control">
             <input
               id="settings-update-auto-download"
@@ -180,7 +180,7 @@ export function UpdateSettingsCard({
               disabled={disabled || !value.autoCheck}
               onChange={event => onChange({ ...value, autoDownload: event.target.checked })}
             />
-            <span>{tr("发现新版本后在后台静默下载并验签，完成后显示「立即升级」按钮")}</span>
+            <span>{tr("Download and verify updates in the background, then show an Upgrade button when ready")}</span>
           </div>
         </label>
       </div>

@@ -17,7 +17,7 @@ MAX_SOURCE_NOTES_BYTES = 2 * 1024**2
 def with_source_notes(document: TranscriptDocument | NoteDocument, folder: Path):
     overlay = folder / ".source-metadata.json"
     if overlay.is_symlink():
-        raise LinkReadError("来源简介文件不可用")
+        raise LinkReadError("The source description file is unavailable")
     if not overlay.exists():
         return document
     raw = document.transcript if isinstance(document, NoteDocument) else document
@@ -34,13 +34,13 @@ def with_source_notes(document: TranscriptDocument | NoteDocument, folder: Path)
             raise ValueError("source notes too large")
         value = json.loads(contents.decode("utf-8-sig"))
     except (OSError, ValueError, RecursionError) as exc:
-        raise LinkReadError("来源简介文件损坏或不可读") from exc
+        raise LinkReadError("The source description file is corrupted or unreadable") from exc
     if (not isinstance(value, dict) or type(value.get("version")) is not int
             or value.get("version") != 1 or not key
             or value.get("sourceKey") != key
             or (value.get("description") is not None and not isinstance(value["description"], str))
             or value.get("descriptionFormat") not in (None, "text", "html")):
-        raise LinkReadError("来源简介与当前文章不匹配")
+        raise LinkReadError("The source description does not match this article")
     source = raw.source.model_copy(update={
         "description": value.get("description"),
         "description_format": value.get("descriptionFormat"),

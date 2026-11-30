@@ -54,6 +54,14 @@ fn integer(value: &Value, max: u64) -> bool {
 fn number(value: &Value, min: f64, max: f64) -> bool {
     value.as_f64().is_some_and(|v| v.is_finite() && v >= min && v <= max)
 }
+/// "system", or a language code the frontend may register; an unknown one shows English menus.
+fn language_code(value: &Value) -> bool {
+    value == "system"
+        || value
+            .as_str()
+            .is_some_and(|code| (2..=35).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
 fn choice(value: &Value, choices: &[&str]) -> bool {
     value.as_str().is_some_and(|v| choices.contains(&v))
 }
@@ -140,13 +148,13 @@ pub fn validate_journal(value: &Value) -> Result<()> {
 }
 
 pub(crate) fn validate_journal_in(registry: &Registry, value: &Value) -> Result<()> {
-    let invalid = || "任务记录格式无效，已保留原文件".to_owned();
+    let invalid = || "The task journal format is invalid. The original file was kept".to_owned();
     if !fields(value, &["version", "tasks"], &["version", "tasks"]) || value["version"] != 1 {
         return Err(invalid());
     }
     let tasks = value["tasks"].as_array().ok_or_else(invalid)?;
     if tasks.len() > 50 {
-        return Err("最多保留 50 个未完成任务，请先移除不需要的记录".into());
+        return Err("At most 50 unfinished tasks are kept. Remove unneeded records first".into());
     }
     let mut ids = HashSet::new();
     for task in tasks {
@@ -246,7 +254,7 @@ pub(crate) fn validate_journal_in(registry: &Registry, value: &Value) -> Result<
         }
     }
     if serde_json::to_vec(value).map_err(|_| invalid())?.len() > JOURNAL_LIMIT {
-        return Err("任务记录过大，请先移除不需要的任务".into());
+        return Err("The task journal is too large. Remove unneeded tasks first".into());
     }
     Ok(())
 }
@@ -301,7 +309,7 @@ fn node_path(value: &Value) -> bool {
             .all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
 }
 pub fn validate_position(value: &Value) -> Result<()> {
-    let invalid = || "阅读位置格式无效".to_owned();
+    let invalid = || "The reading position format is invalid".to_owned();
     if !fields(
         value,
         &["version", "updatedAt", "activeTab", "tabs", "mindmap"],
@@ -358,7 +366,7 @@ pub fn validate_preferences(value: &Value) -> Result<()> {
 }
 
 pub(crate) fn validate_preferences_in(registry: &Registry, value: &Value) -> Result<()> {
-    let invalid = || "应用偏好设置格式无效".to_owned();
+    let invalid = || "The app preferences format is invalid".to_owned();
     let Some(obj) = value.as_object() else {
         return Err(invalid());
     };
@@ -459,7 +467,7 @@ pub(crate) fn validate_preferences_in(registry: &Registry, value: &Value) -> Res
     if let Some(lang) = obj.get("language") {
         if !lang.is_null()
             && (!fields(lang, &["interfaceLanguage", "pageLanguage"], &["interfaceLanguage", "pageLanguage"])
-                || !choice(&lang["interfaceLanguage"], &["system", "zh-CN", "en"])
+                || !language_code(&lang["interfaceLanguage"])
                 || !choice(&lang["pageLanguage"], &["original", "zh-CN", "en"]))
         {
             return Err(invalid());
@@ -534,21 +542,21 @@ pub(crate) fn validate_preferences_in(registry: &Registry, value: &Value) -> Res
 
 fn ensure_folder(folder: &Path) -> Result<()> {
     if folder.is_symlink() {
-        return Err("状态目录不可使用符号链接".into());
+        return Err("The state folder cannot be a symbolic link".into());
     }
     match fs::symlink_metadata(folder) {
         Ok(meta) if meta.file_type().is_dir() => Ok(()),
-        Ok(_) => Err("状态目录路径无效".into()),
+        Ok(_) => Err("The state folder path is invalid".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(folder)
-                .map_err(|_| "无法创建本地状态目录".to_owned())?;
+                .map_err(|_| "Could not create the local state folder".to_owned())?;
             let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
             Ok(())
         }
-        Err(_) => Err("无法访问本地状态目录".into()),
+        Err(_) => Err("Could not access the local state folder".into()),
     }
 }
 
@@ -561,14 +569,14 @@ fn lock(folder: &Path) -> Result<fs::File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(folder.join(".state.lock"))
-        .map_err(|_| "无法锁定本地状态".to_owned())?;
+        .map_err(|_| "Could not lock the local state".to_owned())?;
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
             return Ok(file);
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
-            return Err("无法锁定本地状态".into());
+            return Err("Could not lock the local state".into());
         }
     }
 }
@@ -581,24 +589,24 @@ fn read_inner(path: &Path, limit: usize) -> std::result::Result<Option<Value>, R
     {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(ReadError::Other("无法读取本地状态，已保留原文件".into())),
+        Err(_) => return Err(ReadError::Other("Could not read the local state. The original file was kept".into())),
     };
     let meta = file
         .metadata()
-        .map_err(|_| ReadError::Other("无法检查状态文件".to_owned()))?;
+        .map_err(|_| ReadError::Other("Could not check the state file".to_owned()))?;
     if !meta.is_file() || meta.len() > limit as u64 {
-        return Err(ReadError::Other("状态文件过大或类型无效".into()));
+        return Err(ReadError::Other("The state file is too large or has an invalid type".into()));
     }
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| ReadError::Other("无法读取本地状态".to_owned()))?;
+        .map_err(|_| ReadError::Other("Could not read the local state".to_owned()))?;
     if bytes.len() > limit {
-        return Err(ReadError::Other("状态文件过大".into()));
+        return Err(ReadError::Other("The state file is too large".into()));
     }
     serde_json::from_slice(&bytes)
         .map(Some)
-        .map_err(|_| ReadError::Corrupt("本地状态文件损坏，已保留原文件".to_owned()))
+        .map_err(|_| ReadError::Corrupt("The local state file is corrupted. The original file was kept".to_owned()))
 }
 
 fn read(path: &Path, limit: usize) -> Result<Option<Value>> {
@@ -611,30 +619,30 @@ fn write(path: &Path, value: &Value) -> Result<()> {
 
 fn write_with_options(path: &Path, value: &Value, allow_external_fs: bool) -> Result<()> {
     if path.is_symlink() {
-        return Err("状态文件不可使用符号链接".into());
+        return Err("The state file cannot be a symbolic link".into());
     }
-    let folder = path.parent().ok_or("状态目录无效")?;
-    let mut file = tempfile::NamedTempFile::new_in(folder).map_err(|_| "无法保存本地状态".to_owned())?;
+    let folder = path.parent().ok_or("The state folder is invalid")?;
+    let mut file = tempfile::NamedTempFile::new_in(folder).map_err(|_| "Could not save the local state".to_owned())?;
     let perm_result = file
         .as_file()
         .set_permissions(fs::Permissions::from_mode(0o600));
     if let Err(err) = perm_result {
         if !(allow_external_fs && matches!(err.kind(), io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied)) {
-            return Err("无法保护状态文件".into());
+            return Err("Could not protect the state file".into());
         }
     }
-    serde_json::to_writer(&mut file, value).map_err(|_| "无法写入本地状态".to_owned())?;
+    serde_json::to_writer(&mut file, value).map_err(|_| "Could not write the local state".to_owned())?;
     file.flush()
         .and_then(|_| file.as_file().sync_all())
-        .map_err(|_| "无法同步状态文件".to_owned())?;
-    file.persist(path).map_err(|_| "无法原子保存本地状态".to_owned())?;
+        .map_err(|_| "Could not flush the state file".to_owned())?;
+    file.persist(path).map_err(|_| "Could not atomically save the local state".to_owned())?;
     let dir_sync = fs::File::open(folder).and_then(|file| file.sync_all());
     if let Err(err) = dir_sync {
         if !(allow_external_fs
             && (err.kind() == io::ErrorKind::Unsupported
                 || err.raw_os_error() == Some(libc::EINVAL)))
         {
-            return Err("无法同步状态目录".into());
+            return Err("Could not flush the state folder".into());
         }
     }
     Ok(())
@@ -720,7 +728,7 @@ pub fn load_reading_preferences_json(data: &Path) -> Option<String> {
 
 fn reading_key(key: &str) -> Result<String> {
     if key.is_empty() || key.len() > 2048 || key.chars().any(char::is_control) {
-        return Err("阅读来源编号无效".into());
+        return Err("The reading source key is invalid".into());
     }
     Ok(format!("{:x}", Sha256::digest(key.as_bytes())))
 }
@@ -734,7 +742,7 @@ pub fn load_position(data: &Path, key: &str) -> Result<Value> {
         return Ok(Value::Null);
     };
     if value["key"] != key {
-        return Err("阅读位置来源不匹配".into());
+        return Err("The reading position belongs to a different source".into());
     }
     validate_position(&value["position"])?;
     Ok(value["position"].clone())
@@ -751,7 +759,7 @@ pub fn save_position(data: &Path, key: &str, position: &Value) -> Result<()> {
         Ok(Some(old)) => {
             if let Some(old_key) = old["key"].as_str() {
                 if old_key != key {
-                    return Err("阅读位置来源不匹配".into());
+                    return Err("The reading position belongs to a different source".into());
                 }
                 if old["position"]["updatedAt"].as_u64() > position["updatedAt"].as_u64() {
                     return Ok(());
@@ -777,11 +785,11 @@ pub fn delete_position(data: &Path, key: &str) -> Result<()> {
     let path = folder.join(format!("{id}.json"));
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_file() => {
-            fs::remove_file(&path).map_err(|_| "无法删除阅读位置记录".to_owned())?;
+            fs::remove_file(&path).map_err(|_| "Could not delete the reading position record".to_owned())?;
         }
-        Ok(_) => return Err("阅读位置文件类型无效".into()),
+        Ok(_) => return Err("The reading position file type is invalid".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err("无法检查阅读位置记录".into()),
+        Err(_) => return Err("Could not check the reading position record".into()),
     }
     Ok(())
 }
@@ -795,34 +803,34 @@ fn lock_named(folder: &Path, filename: &str) -> Result<fs::File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(folder.join(filename))
-        .map_err(|_| "无法锁定本地状态".to_owned())?;
+        .map_err(|_| "Could not lock the local state".to_owned())?;
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
             return Ok(file);
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
-            return Err("无法锁定本地状态".into());
+            return Err("Could not lock the local state".into());
         }
     }
 }
 
 fn ensure_synced_positions_dir(library: &Path) -> Result<std::path::PathBuf> {
     if library.is_symlink() {
-        return Err("资料库路径不可使用符号链接".into());
+        return Err("The library path cannot be a symbolic link".into());
     }
     let folder = library.join(".reading-positions");
     if folder.is_symlink() {
-        return Err("阅读位置目录不可使用符号链接".into());
+        return Err("The reading position folder cannot be a symbolic link".into());
     }
     match fs::symlink_metadata(&folder) {
         Ok(meta) if meta.file_type().is_dir() => Ok(folder),
-        Ok(_) => Err("阅读位置目录路径无效".into()),
+        Ok(_) => Err("The reading position folder path is invalid".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(&folder).map_err(|_| "无法创建阅读位置目录".to_owned())?;
+            fs::create_dir_all(&folder).map_err(|_| "Could not create the reading position folder".to_owned())?;
             Ok(folder)
         }
-        Err(_) => Err("无法访问阅读位置目录".into()),
+        Err(_) => Err("Could not access the reading position folder".into()),
     }
 }
 
@@ -831,14 +839,14 @@ fn read_validated_position_record(path: &Path, expected_key: Option<&str>) -> st
         return Ok(None);
     };
     let Some(key) = value["key"].as_str() else {
-        return Err(ReadError::Corrupt("阅读位置来源无效".into()));
+        return Err(ReadError::Corrupt("The reading position source is invalid".into()));
     };
     if let Some(expected) = expected_key {
         if key != expected {
-            return Err(ReadError::Other("阅读位置来源不匹配".into()));
+            return Err(ReadError::Other("The reading position belongs to a different source".into()));
         }
     } else if reading_key(key).is_err() {
-        return Err(ReadError::Corrupt("阅读位置来源无效".into()));
+        return Err(ReadError::Corrupt("The reading position source is invalid".into()));
     }
     validate_position(&value["position"]).map_err(ReadError::Corrupt)?;
     Ok(Some((key.to_owned(), value["position"].clone())))
@@ -855,7 +863,7 @@ pub fn load_synced_position(
     let _lock = lock_named(cache_dir, ".reading-positions.lock")?;
     let synced_dir = library.join(".reading-positions");
     let synced = if synced_dir.is_symlink() {
-        return Err("阅读位置目录不可使用符号链接".into());
+        return Err("The reading position folder cannot be a symbolic link".into());
     } else if synced_dir.is_dir() {
         read_validated_position_record(&synced_dir.join(format!("{id}.json")), Some(key))
             .map_err(ReadError::into_message)?
@@ -905,7 +913,7 @@ pub fn save_synced_position(
         Ok(Some(old)) => {
             if let Some(old_key) = old["key"].as_str() {
                 if old_key != key {
-                    return Err("阅读位置来源不匹配".into());
+                    return Err("The reading position belongs to a different source".into());
                 }
                 if old["position"]["updatedAt"].as_u64() > position["updatedAt"].as_u64() {
                     return Ok(());
@@ -933,11 +941,11 @@ pub fn delete_synced_position(
         let path = synced_dir.join(format!("{id}.json"));
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_file() => {
-                fs::remove_file(&path).map_err(|_| "无法删除阅读位置记录".to_owned())?;
+                fs::remove_file(&path).map_err(|_| "Could not delete the reading position record".to_owned())?;
             }
-            Ok(_) => return Err("阅读位置文件类型无效".into()),
+            Ok(_) => return Err("The reading position file type is invalid".into()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err("无法检查阅读位置记录".into()),
+            Err(_) => return Err("Could not check the reading position record".into()),
         }
     }
     if is_default {

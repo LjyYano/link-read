@@ -31,10 +31,10 @@ export function instantSaveStatus(state: {
   instantSaveState: InstantSaveState
   hasInstantError: boolean
 }): { text: string; saved: boolean } {
-  if (state.instantSaveState === "saving") return { text: tr("正在保存…"), saved: false }
+  if (state.instantSaveState === "saving") return { text: tr("Saving settings…"), saved: false }
   if (state.hasInstantError) return { text: "", saved: false }
-  if (state.instantSaveState === "saved") return { text: tr("已自动保存"), saved: true }
-  return { text: tr("自动保存"), saved: false }
+  if (state.instantSaveState === "saved") return { text: tr("Saved automatically"), saved: true }
+  return { text: tr("Auto-saves"), saved: false }
 }
 
 export function formSaveBarState(state: {
@@ -50,12 +50,12 @@ export function formSaveBarState(state: {
   statusText: string
   statusSaved: boolean
 } {
-  const statusText = state.loading ? tr("正在读取配置…")
-    : state.saving ? tr("正在保存…")
-    : state.asrTesting ? tr("正在测试转写…")
-    : state.testing ? tr("正在测试连接…")
-    : state.dirty ? (state.tabDirty ? tr("有未保存的修改") : tr("其他标签页有未保存的修改"))
-    : state.savedNotice ? tr("设置已保存")
+  const statusText = state.loading ? tr("Loading settings…")
+    : state.saving ? tr("Saving settings…")
+    : state.asrTesting ? tr("Testing transcription…")
+    : state.testing ? tr("Testing connection…")
+    : state.dirty ? (state.tabDirty ? tr("Unsaved changes") : tr("Unsaved changes on another tab"))
+    : state.savedNotice ? tr("Settings saved")
     : ""
   return { statusText, statusSaved: state.savedNotice && !state.dirty }
 }
@@ -264,17 +264,17 @@ export function dirtySettingsTabs(a: SettingsDraft, b: SettingsDraft): Record<Fo
 }
 
 function validateToken(value: string, field: "api-token" | "asr-token", required: boolean) {
-  const name = field === "api-token" ? tr("AI API 密钥") : tr("语音 API 密钥")
-  if (required && !value) throw new SettingsValidationError(field, tr("请填写{0}", name))
+  const name = field === "api-token" ? tr("AI API key") : tr("Speech API key")
+  if (required && !value) throw new SettingsValidationError(field, tr("Fill in {0}", name))
   if (bytes(value) > 8192 || controls.test(value)) {
-    throw new SettingsValidationError(field, tr("{0}不能超过 8192 字节或包含控制字符", name))
+    throw new SettingsValidationError(field, tr("{0} must be at most 8192 bytes and contain no control characters", name))
   }
 }
 
 function validatePath(value: string, field: `${CliProvider}-path` | "ffmpeg-path") {
   if (value && (!value.startsWith("/") || bytes(value) > 4096 || controls.test(value))) {
     const name = field === "ffmpeg-path" ? "FFmpeg" : providerNames[field.replace(/-path$/, "") as CliProvider]
-    throw new SettingsValidationError(field, tr("请填写 {0} 程序的完整路径，或留空自动查找", name))
+    throw new SettingsValidationError(field, tr("Enter the absolute path to {0} or leave blank to find it automatically", name))
   }
 }
 
@@ -296,7 +296,7 @@ export function isLoopbackBaseUrl(rawUrl: string): boolean {
 
 export function validateApiConfiguration(api: Preferences["api"], token: string): Preferences["api"] {
   const normalized = { baseUrl: cleanUrl(api.baseUrl), model: clean(api.model) }
-  const message = tr("请输入 HTTPS API 根地址（本机 localhost 可用 HTTP），不要包含账号、查询参数或 /chat/completions")
+  const message = tr("Enter an HTTPS API base URL (HTTP is allowed on localhost). Omit credentials, query parameters, and /chat/completions.")
   const url = parsedUrl(normalized.baseUrl, "api-url", message)
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname.toLowerCase())
   if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) || !url.hostname
@@ -305,7 +305,7 @@ export function validateApiConfiguration(api: Preferences["api"], token: string)
     throw new SettingsValidationError("api-url", message)
   }
   if (!normalized.model || bytes(normalized.model) > 256 || controls.test(normalized.model)) {
-    throw new SettingsValidationError("api-model", tr("请填写有效的模型名称（最多 256 字节）"))
+    throw new SettingsValidationError("api-model", tr("Enter a valid model name (up to 256 bytes)"))
   }
   validateToken(clean(token), "api-token", !(url.protocol === "http:" && loopback))
   return normalized
@@ -314,7 +314,7 @@ export function validateApiConfiguration(api: Preferences["api"], token: string)
 export function validateAsrConfiguration(value: AsrOptions, token: string): AsrOptions {
   const asr = normalizedAsr(value)
   validatePath(asr.ffmpegPath, "ffmpeg-path")
-  const message = tr("请填写百炼原生 /api/v1 接口地址")
+  const message = tr("Enter the native Model Studio /api/v1 URL")
   const url = parsedUrl(asr.baseUrl, "asr-url", message)
   if (url.protocol !== "https:" || url.username || url.password || url.port
     || /[?#]/.test(asr.baseUrl) || url.pathname.replace(/\/+$/, "") !== "/api/v1"
@@ -323,13 +323,13 @@ export function validateAsrConfiguration(value: AsrOptions, token: string): AsrO
     throw new SettingsValidationError("asr-url", message)
   }
   if (asr.model !== "paraformer-v2") {
-    throw new SettingsValidationError("asr-model", tr("当前语音服务使用 paraformer-v2 模型"))
+    throw new SettingsValidationError("asr-model", tr("The speech service uses the paraformer-v2 model"))
   }
   if (!Number.isInteger(asr.maxMinutes) || asr.maxMinutes < 1 || asr.maxMinutes > 720) {
-    throw new SettingsValidationError("asr-max-minutes", tr("转写上限需要在 1–720 分钟之间"))
+    throw new SettingsValidationError("asr-max-minutes", tr("The transcription limit must be between 1 and 720 minutes"))
   }
   if (![0, 5, 10, 15].includes(asr.chunkMinutes)) {
-    throw new SettingsValidationError("asr-chunk-minutes", tr("请选择整段转写，或每 5、10、15 分钟分片"))
+    throw new SettingsValidationError("asr-chunk-minutes", tr("Select whole audio or 5-, 10-, or 15-minute chunks"))
   }
   validateToken(clean(token), "asr-token", true)
   return asr
@@ -337,10 +337,10 @@ export function validateAsrConfiguration(value: AsrOptions, token: string): AsrO
 
 function validateCliConfiguration(provider: CliProvider, entry: CliModelSettings) {
   if (entry.model && !isValidCliModel(entry.model)) {
-    throw new SettingsValidationError(`${provider}-model`, tr("请填写有效的模型名称（最多 256 字节）"))
+    throw new SettingsValidationError(`${provider}-model`, tr("Enter a valid model name (up to 256 bytes)"))
   }
   if (!isValidReasoningEffort(provider, entry.reasoningEffort)) {
-    throw new SettingsValidationError(`${provider}-effort`, tr("请选择有效的思考深度"))
+    throw new SettingsValidationError(`${provider}-effort`, tr("Select a valid effort level"))
   }
 }
 
@@ -349,7 +349,7 @@ export function validateSettingsDraft(value: SettingsDraft): SettingsDraft {
   const next = normalizeSettingsDraft(value)
   const { preferences, apiToken, asrToken } = next
   if (!isProvider(preferences.provider)) {
-    throw new SettingsValidationError("provider", tr("请选择 AI 工具"))
+    throw new SettingsValidationError("provider", tr("Select an AI provider"))
   }
   if (preferences.provider !== "api") {
     validatePath(preferences.paths[preferences.provider] ?? "", `${preferences.provider}-path`)
@@ -370,16 +370,16 @@ export function validateSettingsDraft(value: SettingsDraft): SettingsDraft {
   if (preferences.youtubeCookies) {
     const yc = preferences.youtubeCookies
     if (!["none", "browser", "file"].includes(yc.mode)) {
-      throw new SettingsValidationError("youtube-cookie-mode", tr("请选择有效的 YouTube 认证方式"))
+      throw new SettingsValidationError("youtube-cookie-mode", tr("Select a valid YouTube cookie method"))
     }
     if (yc.mode === "browser" && !isSupportedYoutubeBrowser(yc.browser)) {
-      throw new SettingsValidationError("youtube-cookie-browser", tr("请选择受支持的浏览器"))
+      throw new SettingsValidationError("youtube-cookie-browser", tr("Select a supported browser"))
     }
     if (yc.mode === "file" && !yc.filePath) {
-      throw new SettingsValidationError("youtube-cookie-file", tr("请选择本地 cookies.txt 文件"))
+      throw new SettingsValidationError("youtube-cookie-file", tr("Select a local cookies.txt file"))
     }
     if (yc.filePath && (!yc.filePath.startsWith("/") || bytes(yc.filePath) > 4096 || controls.test(yc.filePath))) {
-      throw new SettingsValidationError("youtube-cookie-file", tr("请填写有效的 cookies.txt 完整路径"))
+      throw new SettingsValidationError("youtube-cookie-file", tr("Enter a valid absolute path to cookies.txt"))
     }
   }
   return next
@@ -409,21 +409,21 @@ export async function saveSettingsDraft(
   const originalAsrToken = previous.asrToken
   if (settingsDraftEqual(next, before)) return next
   const undo: Array<() => Promise<void>> = []
-  let stage = tr("设置")
+  let stage = tr("Settings")
   try {
     if (next.apiToken !== before.apiToken) {
-      stage = tr("AI API 密钥")
+      stage = tr("AI API key")
       if (next.apiToken) await ports.saveApiToken(next.apiToken)
       else await ports.deleteApiToken()
       undo.push(() => originalApiToken ? ports.saveApiToken(originalApiToken) : ports.deleteApiToken())
     }
     if (next.asrToken !== before.asrToken) {
-      stage = tr("语音 API 密钥")
+      stage = tr("Speech API key")
       if (next.asrToken) await ports.saveAsrToken(next.asrToken)
       else await ports.deleteAsrToken()
       undo.push(() => originalAsrToken ? ports.saveAsrToken(originalAsrToken) : ports.deleteAsrToken())
     }
-    stage = tr("设置")
+    stage = tr("Settings")
     await ports.savePreferences(next.preferences)
     return next
   } catch {
@@ -432,9 +432,9 @@ export async function saveSettingsDraft(
       try { await restore() } catch { rollbackFailed = true }
     }
     if (rollbackFailed) {
-      throw new SettingsSaveError(tr("保存{0}失败，且部分密钥未能恢复。请重新读取配置后再试。", stage), true)
+      throw new SettingsSaveError(tr("Could not save {0} or fully restore the previous keys. Reload Settings and try again.", stage), true)
     }
-    throw new SettingsSaveError(tr("保存{0}失败，{1}。请重试。", stage, undo.length ? tr("已恢复原有密钥") : tr("原有设置未更改")))
+    throw new SettingsSaveError(tr("Could not save {0}. {1}. Try again.", stage, undo.length ? tr("Previous keys restored") : tr("Previous settings saved")))
   }
 }
 

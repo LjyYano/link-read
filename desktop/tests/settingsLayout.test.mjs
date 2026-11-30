@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { createLogger, createServer } from "vite"
 import { defaultAsr } from "../src/asrSettings.ts"
 import { defaultReadingPreferences } from "../src/readingPreferences.ts"
+import { catalogs } from "../src/locales/index.ts"
 import { neighborSettingsTab } from "../src/settingsState.ts"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
@@ -143,13 +144,16 @@ test("the tool list sits before the detail inside the AI card and stays put whil
   assert.doesNotMatch(css, /\.settings-provider\b/)
 })
 
-test("the tool list turns into wrapping labels in narrow windows and new copy exists in English", () => {
+test("the tool list turns into wrapping labels in narrow windows and the AI card intro is catalogued in English", () => {
   const css = readFileSync(new URL("../src/settings.css", import.meta.url), "utf8")
   const narrow = css.slice(css.indexOf("@media (max-width: 916px)"))
   assert.match(narrow.slice(0, narrow.indexOf("@media (max-width: 776px)")),
     /\.ai-tool-list\s*\{[^}]*position:\s*static[^}]*repeat\(auto-fill, minmax\(160px, 1fr\)\)/)
-  const english = readFileSync(new URL("../src/languageEnglish.ts", import.meta.url), "utf8")
-  for (const key of [
+  for (const text of [
     "本机工具（Codex、Claude Code 等）使用本机已安装并登录的程序，留空程序路径会自动查找。自定义 API 使用 OpenAI 兼容接口：地址填 API 根地址，模型填服务商提供的模型 ID，本机 localhost/127.0.0.1 服务可留空密钥。绿点只表示找到程序或配置齐全，不代表已登录。密钥保存在本机私有文件中。",
-  ]) assert.ok(english.includes(JSON.stringify(key) + ":"), key)
+  ]) {
+    const entry = Object.entries(catalogs["zh-CN"].messages).find(([, zh]) => zh === text)
+    assert.ok(entry, text)
+    assert.doesNotMatch(entry[0], /\p{Script=Han}/u)
+  }
 })

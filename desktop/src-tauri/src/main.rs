@@ -9,6 +9,7 @@ mod credentials;
 mod desktop_menu;
 mod durable_state;
 mod environment;
+mod i18n;
 mod keychain;
 mod protocol;
 mod reader;
@@ -25,7 +26,6 @@ use std::{
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
     time::Duration,
 };
 
@@ -40,27 +40,21 @@ pub(crate) use sidecar::*;
 pub(crate) use types::*;
 
 #[tauri::command]
-fn set_ui_language(
-    app: AppHandle,
-    locations: State<'_, Locations>,
-    language: String,
-) -> AppResult<()> {
-    if !matches!(language.as_str(), "en" | "zh-CN") {
+fn set_ui_language(app: AppHandle, locations: State<'_, Locations>, language: String) -> AppResult<()> {
+    if !crate::i18n::valid_language(&language) {
         return Err("Unsupported interface language".into());
     }
-    locations
-        .english
-        .store(language == "en", Ordering::Relaxed);
+    locations.set_language(language.clone());
     #[cfg(target_os = "macos")]
-    desktop_menu::localize(&app, language == "en")
-        .map_err(|error| details("无法更新菜单语言", error))?;
+    desktop_menu::localize(&app, language)
+        .map_err(|error| details("Could not update the menu language", error))?;
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
 #[tauri::command]
 fn sync_menu_context(app: AppHandle, patch: desktop_menu::MenuContextPatch) -> AppResult<()> {
-    desktop_menu::sync_context(&app, patch).map_err(|error| details("无法更新菜单状态", error))
+    desktop_menu::sync_context(&app, patch).map_err(|error| details("Could not update the menu state", error))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -85,7 +79,7 @@ async fn check_tool(
         },
     })
     .await
-    .map_err(|error| details("无法检查 AI 工具状态", error))
+    .map_err(|error| details("Could not check the AI tool status", error))
 }
 
 #[tauri::command]
@@ -95,7 +89,7 @@ async fn list_cli_models(provider: Provider, executable: Option<String>) -> AppR
     }
     tokio::task::spawn_blocking(move || cli_models::list_local_models(&provider))
         .await
-        .map_err(|error| details("无法读取可用模型列表", error))
+        .map_err(|error| details("Could not read the available models", error))
 }
 
 #[tauri::command]
@@ -107,7 +101,7 @@ async fn pick_executable(
 ) -> AppResult<Option<PathBuf>> {
     let (send, receive) = oneshot::channel();
     let dialog_title = if title.trim().is_empty() {
-        translated(ui_language.as_deref(), "选择可执行程序", "Choose executable").to_owned()
+        crate::i18n::tr(ui_language.as_deref(), "Choose executable").to_owned()
     } else {
         title
     };
@@ -120,20 +114,15 @@ async fn pick_executable(
         });
     let Some(file) = receive
         .await
-        .map_err(|error| details("无法打开文件选择窗口", error))?
+        .map_err(|error| details("Could not open the file chooser", error))?
     else {
         return Ok(None);
     };
     let path = file
         .into_path()
-        .map_err(|error| details("无法访问所选程序", error))?;
+        .map_err(|error| details("Could not access the selected executable", error))?;
     if !executable_file(&path) {
-        return Err(translated(
-            ui_language.as_deref(),
-            "所选文件不存在或没有执行权限，请重新选择程序",
-            "The selected file is missing or not executable.",
-        )
-        .to_owned());
+        return Err("The selected file is missing or not executable.".into());
     }
     Ok(Some(path))
 }
@@ -143,7 +132,7 @@ async fn load_api_token(locations: State<'_, Locations>) -> AppResult<Option<Str
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || credentials::load(&data))
         .await
-        .map_err(|error| details("无法读取 API Token", error))?
+        .map_err(|error| details("Could not read the API token", error))?
 }
 
 #[tauri::command]
@@ -151,7 +140,7 @@ async fn save_api_token(locations: State<'_, Locations>, token: String) -> AppRe
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || credentials::store(&data, &token))
         .await
-        .map_err(|error| details("无法保存 API Token", error))?
+        .map_err(|error| details("Could not save the API token", error))?
 }
 
 #[tauri::command]
@@ -159,7 +148,7 @@ async fn delete_api_token(locations: State<'_, Locations>) -> AppResult<()> {
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || credentials::delete(&data))
         .await
-        .map_err(|error| details("无法删除 API Token", error))?
+        .map_err(|error| details("Could not delete the API token", error))?
 }
 
 #[tauri::command]
@@ -173,22 +162,22 @@ async fn test_api_connection(
     let (parsed_base, loopback) = validated_api_base_url(&base_url)?;
     let model = model.trim().to_owned();
     if model.is_empty() || model.len() > 256 || model.chars().any(char::is_control) {
-        return Err("请填写有效的模型名称".into());
+        return Err("Enter a valid model name".into());
     }
     let data = locations.data.clone();
     let saved = tokio::task::spawn_blocking(move || credentials::load(&data))
         .await
-        .map_err(|error| details("无法读取 API Token", error))??;
+        .map_err(|error| details("Could not read the API token", error))??;
     let resolved = token.filter(|v| !v.is_empty()).or(saved);
     let token = match resolved {
         Some(value) => {
             if value.len() > 8192 || value.chars().any(char::is_control) {
-                return Err("API Token 包含无效字符或过长".into());
+                return Err("The API token contains invalid characters or is too long".into());
             }
             Some(value)
         }
         None if loopback => None,
-        None => return Err("请先填写 API Token".into()),
+        None => return Err("Enter the API token first".into()),
     };
     let mut cmd = sidecar(&locations)?;
     cmd.arg("test-api")
@@ -200,11 +189,11 @@ async fn test_api_connection(
         cmd,
         Duration::from_secs(45),
         Some(&queries),
-        "连接测试超时，请检查网络或模型响应时间",
-        "无法启动模型连通性测试",
-        "测试进程未返回有效状态",
-        "模型连通性测试失败",
-        "连接成功，模型和 Token 可用",
+        "The connection test timed out. Check the network or how long the model takes to respond",
+        "Could not start the connection test",
+        "The test process returned no valid status",
+        "The model connection test failed",
+        "Connected. The model and Token are available",
     )
     .await
 }
@@ -220,7 +209,7 @@ async fn preview_video(
         &locations,
         &["preview", "--", &source],
         Duration::from_secs(15),
-        "来源预览暂时超时，可以重试或直接开始生成",
+        "The source preview timed out. You can retry or start generating right away",
         Some(&queries),
     )
     .await
@@ -244,7 +233,7 @@ async fn check_source(
         &locations,
         &args,
         Duration::from_secs(35),
-        "来源检查暂时超时，尚未确认内容是否可用；请重试检查或查看来源",
+        "The source check timed out and availability is unconfirmed. Check again or view the source",
         Some(&queries),
     )
     .await
@@ -270,7 +259,7 @@ async fn download_subtitles(
     query_command_detailed(
         command,
         Duration::from_secs(60),
-        "下载字幕超时，请检查网络或稍后重试",
+        "Downloading subtitles timed out. Check the network or try again later",
         Some(&queries),
     )
     .await
@@ -286,17 +275,9 @@ async fn pick_cookies_file(
     app.dialog()
         .file()
         .set_parent(&window)
-        .set_title(translated(
-            ui_language.as_deref(),
-            "选择 YouTube Cookie 文件",
-            "Choose YouTube cookies file",
-        ))
+        .set_title(crate::i18n::tr(ui_language.as_deref(), "Choose YouTube cookies file"))
         .add_filter(
-            translated(
-                ui_language.as_deref(),
-                "Cookie 文本文件",
-                "Cookies text file",
-            ),
+            crate::i18n::tr(ui_language.as_deref(), "Cookies text file"),
             &["txt"],
         )
         .pick_file(move |file| {
@@ -304,15 +285,15 @@ async fn pick_cookies_file(
         });
     let Some(file) = receive
         .await
-        .map_err(|error| details("无法打开文件选择窗口", error))?
+        .map_err(|error| details("Could not open the file chooser", error))?
     else {
         return Ok(None);
     };
     let path = file
         .into_path()
-        .map_err(|error| details("无法访问所选 Cookie 文件", error))?;
+        .map_err(|error| details("Could not access the selected cookies file", error))?;
     if !path.is_absolute() || path.is_symlink() || !path.is_file() {
-        return Err("请选择有效的本地 cookies.txt 文件".into());
+        return Err("Select a valid local cookies.txt file".into());
     }
     Ok(Some(path))
 }
@@ -324,7 +305,7 @@ async fn test_youtube_cookies(
     options: YoutubeCookieOptions,
 ) -> AppResult<YoutubeCookieTestResult> {
     if options.mode == "none" {
-        return Err("请先选择浏览器或 cookies.txt 文件".into());
+        return Err("Choose a browser or a cookies.txt file first".into());
     }
     let cookies =
         youtube_cookie_args("https://www.youtube.com/watch?v=1-Fo8McCD9w", Some(&options))?;
@@ -334,7 +315,7 @@ async fn test_youtube_cookies(
     run_youtube_cookie_test(
         command,
         Duration::from_secs(45),
-        "读取 YouTube Cookie 超时；如系统弹出钥匙串授权窗口，请确认授权后重试",
+        "Reading YouTube cookies timed out. If macOS showed a Keychain prompt, allow access and try again.",
         Some(&queries),
     )
     .await
@@ -348,16 +329,16 @@ async fn open_privacy_settings(pane: PrivacySettingsPane) -> AppResult<()> {
             .arg(pane.macos_url())
             .status()
             .await
-            .map_err(|error| details("无法打开系统设置", error))?;
+            .map_err(|error| details("Could not open System Settings", error))?;
         status
             .success()
             .then_some(())
-            .ok_or_else(|| "无法打开系统设置".to_owned())
+            .ok_or_else(|| "Could not open System Settings".to_owned())
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = pane;
-        Err("仅支持在 macOS 打开系统设置".into())
+        Err("Opening System Settings is only supported on macOS".into())
     }
 }
 
@@ -366,7 +347,7 @@ async fn load_asr_token(locations: State<'_, Locations>) -> AppResult<Option<Str
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || credentials::load_asr(&data))
         .await
-        .map_err(|error| details("无法读取语音 API 密钥", error))?
+        .map_err(|error| details("Could not read the speech API key", error))?
 }
 
 #[tauri::command]
@@ -374,7 +355,7 @@ async fn save_asr_token(locations: State<'_, Locations>, token: String) -> AppRe
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || credentials::store_asr(&data, &token))
         .await
-        .map_err(|error| details("无法保存语音 API 密钥", error))?
+        .map_err(|error| details("Could not save the speech API key", error))?
 }
 
 #[tauri::command]
@@ -382,7 +363,7 @@ async fn delete_asr_token(locations: State<'_, Locations>) -> AppResult<()> {
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || credentials::delete_asr(&data))
         .await
-        .map_err(|error| details("无法清除语音 API 密钥", error))?
+        .map_err(|error| details("Could not delete the speech API key", error))?
 }
 
 #[tauri::command]
@@ -400,7 +381,7 @@ async fn test_asr_connection(
         options_clone.test_token(&temp_locations, token)
     })
     .await
-    .map_err(|error| details("无法读取语音 API 密钥", error))??;
+    .map_err(|error| details("Could not read the speech API key", error))??;
 
     let mut cmd = sidecar(&locations)?;
     cmd.args([
@@ -415,11 +396,11 @@ async fn test_asr_connection(
         cmd,
         Duration::from_secs(120),
         Some(&queries),
-        "语音测试等待超时；云端任务可能仍在处理，请勿连续重复测试",
-        "无法启动语音测试",
-        "语音测试未返回有效结果",
-        "语音测试失败",
-        "已连接",
+        "The speech test timed out while waiting. The cloud job may still be processing; avoid repeating the test right away",
+        "Could not start the speech connection test",
+        "The speech test returned no valid result",
+        "The speech connection test failed",
+        "Connected",
     )
     .await
 }
@@ -445,7 +426,7 @@ async fn check_duplicate(
             &locations,
             &args,
             Duration::from_secs(60),
-            "读取资料库超时，请重试",
+            "Reading the library timed out. Try again.",
             Some(&queries),
         )
         .await;
@@ -456,7 +437,7 @@ async fn check_duplicate(
             &locations,
             &["duplicate", "--local-file", "--", &source],
             Duration::from_secs(60),
-            "读取资料库超时，请重试",
+            "Reading the library timed out. Try again.",
             Some(&queries),
         )
         .await
@@ -466,7 +447,7 @@ async fn check_duplicate(
             &locations,
             &["duplicate", "--", &source],
             Duration::from_secs(60),
-            "读取资料库超时，请重试",
+            "Reading the library timed out. Try again.",
             Some(&queries),
         )
         .await
@@ -483,13 +464,9 @@ async fn pick_subtitle(
     app.dialog()
         .file()
         .set_parent(&window)
-        .set_title(translated(
-            ui_language.as_deref(),
-            "导入字幕文件",
-            "Import subtitles",
-        ))
+        .set_title(crate::i18n::tr(ui_language.as_deref(), "Import subtitles"))
         .add_filter(
-            translated(ui_language.as_deref(), "字幕文件", "Subtitle files"),
+            crate::i18n::tr(ui_language.as_deref(), "Subtitle files"),
             &["srt", "vtt", "json"],
         )
         .pick_file(move |file| {
@@ -497,13 +474,13 @@ async fn pick_subtitle(
         });
     let Some(file) = receive
         .await
-        .map_err(|error| details("无法打开文件选择窗口", error))?
+        .map_err(|error| details("Could not open the file chooser", error))?
     else {
         return Ok(None);
     };
     let path = file
         .into_path()
-        .map_err(|error| details("无法访问所选字幕文件", error))?;
+        .map_err(|error| details("Could not access the selected subtitle file", error))?;
     subtitle_file(&path)?;
     Ok(Some(path))
 }
@@ -511,16 +488,11 @@ async fn pick_subtitle(
 #[tauri::command]
 async fn read_subtitle_clipboard(
     app: AppHandle,
-    ui_language: Option<String>,
 ) -> AppResult<subtitle_clipboard::ClipboardSubtitles> {
     let (send, receive) = oneshot::channel();
-    let failed = translated(
-        ui_language.as_deref(),
-        "无法读取剪贴板",
-        "Could not read the clipboard",
-    );
+    let failed = "Could not read the clipboard";
     app.run_on_main_thread(move || {
-        let _ = send.send(subtitle_clipboard::read(ui_language.as_deref()));
+        let _ = send.send(subtitle_clipboard::read());
     })
     .map_err(|_| failed.to_owned())?;
     receive.await.map_err(|_| failed.to_owned())?
@@ -530,7 +502,7 @@ async fn read_subtitle_clipboard(
 async fn resolve_subtitle_path(path: String) -> AppResult<PathBuf> {
     tokio::task::spawn_blocking(move || subtitle_clipboard::resolve_path(&path))
         .await
-        .map_err(|error| details("无法读取字幕路径", error))?
+        .map_err(|error| details("Could not read the subtitle path", error))?
 }
 
 #[tauri::command]
@@ -540,41 +512,26 @@ async fn save_pasted_subtitle(
     name: String,
     text: String,
 ) -> AppResult<PathBuf> {
-    let language = Some(locations.language());
     let data = locations.data.clone();
     let (temporary, destination) = tokio::task::spawn_blocking(move || {
-        subtitle_clipboard::stage(&data, &name, &text, language)
+        subtitle_clipboard::stage(&data, &name, &text)
     })
     .await
     .map_err(|_| {
-        translated(
-            language,
-            "无法保存粘贴的字幕",
-            "Could not save the pasted subtitles",
-        )
-        .to_owned()
+        "Could not save the pasted subtitles".to_owned()
     })??;
     let path = temporary
         .path()
         .to_str()
         .ok_or_else(|| {
-            translated(
-                language,
-                "无法读取字幕文件路径",
-                "Could not read the subtitle file path",
-            )
-            .to_owned()
+            "Could not read the subtitle file path".to_owned()
         })?
         .to_owned();
     let _: serde_json::Value = query_tracked(
         &locations,
         &["validate-subtitle", "--", &path],
         Duration::from_secs(20),
-        translated(
-            language,
-            "校验字幕超时，请重试",
-            "Subtitle validation timed out. Try again.",
-        ),
+        "Validating the subtitles timed out. Try again.",
         Some(&queries),
     )
     .await?;
@@ -583,20 +540,10 @@ async fn save_pasted_subtitle(
     })
     .await
     .map_err(|_| {
-        translated(
-            language,
-            "无法保存粘贴的字幕",
-            "Could not save the pasted subtitles",
-        )
-        .to_owned()
+        "Could not save the pasted subtitles".to_owned()
     })?
     .map_err(|_| {
-        translated(
-            language,
-            "无法保存粘贴的字幕",
-            "Could not save the pasted subtitles",
-        )
-        .to_owned()
+        "Could not save the pasted subtitles".to_owned()
     })
 }
 
@@ -615,22 +562,18 @@ async fn locate_ffmpeg(
     app.dialog()
         .file()
         .set_parent(&window)
-        .set_title(translated(
-            ui_language.as_deref(),
-            "选择 FFmpeg 可执行程序",
-            "Choose the FFmpeg executable",
-        ))
+        .set_title(crate::i18n::tr(ui_language.as_deref(), "Choose the FFmpeg executable"))
         .pick_file(move |file| {
             let _ = send.send(file);
         });
     let Some(file) = receive
         .await
-        .map_err(|_| "无法打开文件选择窗口".to_owned())?
+        .map_err(|_| "Could not open the file chooser".to_owned())?
     else {
         return Ok(None);
     };
-    let path = file.into_path().map_err(|_| "无法访问所选程序".to_owned())?;
-    let path = path.to_str().ok_or("程序路径包含无法识别的字符")?;
+    let path = file.into_path().map_err(|_| "Could not access the selected executable".to_owned())?;
+    let path = path.to_str().ok_or("The program path contains characters that cannot be represented")?;
     let result = environment::check(path, vec![]).await;
     if result.state != "ready" {
         return Err(result.message);
@@ -656,7 +599,6 @@ async fn generate(
     asr: Option<AsrOptions>,
     resume_preview: Option<String>,
     page_language: Option<String>,
-    ui_language: Option<String>,
     youtube_cookies: Option<YoutubeCookieOptions>,
 ) -> GenerationResult<Article> {
     let active_key = if local_file.unwrap_or(false) {
@@ -667,7 +609,7 @@ async fn generate(
     state
         .begin_with_source(&request_id, active_key)
         .map_err(|error| {
-            if error == "已取消生成" {
+            if error == "Generation cancelled" {
                 GenerationFailure::cancelled()
             } else {
                 GenerationFailure::core(error)
@@ -691,9 +633,6 @@ async fn generate(
     let result = match command {
         Ok(mut command) => {
             let _ = credentials_read.send(());
-            if let Some(language @ ("en" | "zh-CN")) = ui_language.as_deref() {
-                command.env("LINKREAD_UI_LANGUAGE", language);
-            }
             run_generation(&state, &request_id, &mut command, progress).await
         }
         Err(error) => Err(error),
@@ -718,7 +657,7 @@ async fn list_articles(
         &locations,
         &["library"],
         Duration::from_secs(60),
-        "读取资料库超时，请重试",
+        "Reading the library timed out. Try again.",
         Some(&queries),
     )
     .await
@@ -735,7 +674,7 @@ async fn get_article_details(
         &locations,
         &["article-details", "--", &id],
         Duration::from_secs(60),
-        "读取资料库超时，请重试",
+        "Reading the library timed out. Try again.",
         Some(&queries),
     )
     .await
@@ -755,7 +694,7 @@ async fn update_article_details(
     if let Some(source) = source_url {
         let source = source.trim();
         if source.len() > 4096 {
-            return Err("请输入有效的视频或播客单集链接".into());
+            return Err("Enter a valid video or podcast episode link.".into());
         }
         values["sourceUrl"] = if source.is_empty() {
             serde_json::Value::Null
@@ -768,7 +707,7 @@ async fn update_article_details(
         &locations,
         &["update-article-details", "--values", &values, "--", &id],
         Duration::from_secs(60),
-        "读取资料库超时，请重试",
+        "Reading the library timed out. Try again.",
         Some(&queries),
     )
     .await
@@ -784,7 +723,7 @@ async fn update_article_state(
 ) -> AppResult<ReadingState> {
     article_file(&locations.library(), &id)?;
     if is_read.is_none() && is_starred.is_none() {
-        return Err("请选择要更新的阅读状态".into());
+        return Err("Choose the reading state to update".into());
     }
     let mut args = vec!["reading-state"];
     if let Some(value) = is_read {
@@ -798,7 +737,7 @@ async fn update_article_state(
         &locations,
         &args,
         Duration::from_secs(60),
-        "读取资料库超时，请重试",
+        "Reading the library timed out. Try again.",
         Some(&queries),
     )
     .await
@@ -820,7 +759,7 @@ async fn reading_preferences_args(locations: &Locations) -> Vec<String> {
 async fn list_system_fonts() -> AppResult<Vec<String>> {
     tokio::task::spawn_blocking(system_fonts::installed_font_families)
         .await
-        .map_err(|error| details("无法读取系统字体列表", error))
+        .map_err(|error| details("Could not read installed system fonts", error))
 }
 
 #[tauri::command]
@@ -839,7 +778,7 @@ async fn prepare_article(
         &locations,
         &args,
         Duration::from_secs(60),
-        "读取资料库超时，请重试",
+        "Reading the library timed out. Try again.",
         Some(&queries),
     )
     .await
@@ -861,7 +800,7 @@ async fn prepare_preview(
         &locations,
         &args,
         Duration::from_secs(60),
-        "读取资料库超时，请重试",
+        "Reading the library timed out. Try again.",
         Some(&queries),
     )
     .await
@@ -872,7 +811,7 @@ async fn load_task_journal(locations: State<'_, Locations>) -> AppResult<serde_j
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || durable_state::load_journal(&data))
         .await
-        .map_err(|error| details("无法读取任务记录", error))?
+        .map_err(|error| details("Could not read the task journal", error))?
 }
 
 #[tauri::command]
@@ -883,7 +822,7 @@ async fn save_task_journal(
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || durable_state::save_journal(&data, &journal))
         .await
-        .map_err(|error| details("无法保存任务记录", error))?
+        .map_err(|error| details("Could not save the task journal", error))?
 }
 
 #[tauri::command]
@@ -891,7 +830,7 @@ async fn load_preferences(locations: State<'_, Locations>) -> AppResult<serde_js
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || durable_state::load_preferences(&data))
         .await
-        .map_err(|error| details("无法读取应用设置", error))?
+        .map_err(|error| details("Could not read app preferences", error))?
 }
 
 #[tauri::command]
@@ -902,7 +841,7 @@ async fn save_preferences(
     let data = locations.data.clone();
     tokio::task::spawn_blocking(move || durable_state::save_preferences(&data, &preferences))
         .await
-        .map_err(|error| details("无法保存应用设置", error))?
+        .map_err(|error| details("Could not save app preferences", error))?
 }
 
 #[tauri::command]
@@ -918,7 +857,7 @@ async fn load_reading_position(
         durable_state::load_synced_position(&library, &data, &cache_dir, is_default, &key)
     })
     .await
-    .map_err(|error| details("无法读取阅读位置", error))?
+    .map_err(|error| details("Could not read the reading position", error))?
 }
 
 #[tauri::command]
@@ -933,7 +872,7 @@ async fn save_reading_position(
         durable_state::save_synced_position(&library, &cache_dir, &key, &position)
     })
     .await
-    .map_err(|error| details("无法保存阅读位置", error))?
+    .map_err(|error| details("Could not save the reading position", error))?
 }
 
 #[tauri::command]
@@ -948,7 +887,7 @@ async fn list_reading_positions(
         durable_state::list_synced_positions(&library, &data, &cache_dir, is_default, 30)
     })
     .await
-    .map_err(|error| details("无法读取阅读进度列表", error))?
+    .map_err(|error| details("Could not read the reading progress list", error))?
 }
 
 #[tauri::command]
@@ -963,7 +902,7 @@ async fn get_storage_location(
         storage_location::build_status(&data, &library, env_override, icloud_root.as_deref())
     })
     .await
-    .map_err(|error| details("无法读取存储位置状态", error))
+    .map_err(|error| details("Could not read storage location status", error))
 }
 
 #[tauri::command]
@@ -977,30 +916,26 @@ async fn pick_library_folder(
     app.dialog()
         .file()
         .set_parent(&window)
-        .set_title(translated(
-            ui_language.as_deref(),
-            "选择资料库保存文件夹",
-            "Choose library folder",
-        ))
+        .set_title(crate::i18n::tr(ui_language.as_deref(), "Choose library folder"))
         .pick_folder(move |folder| {
             let _ = send.send(folder);
         });
     let Some(folder) = receive
         .await
-        .map_err(|error| details("无法打开文件夹选择窗口", error))?
+        .map_err(|error| details("Could not open the folder chooser", error))?
     else {
         return Ok(None);
     };
     let path = folder
         .into_path()
-        .map_err(|error| details("无法访问所选文件夹", error))?;
+        .map_err(|error| details("Could not access the selected folder", error))?;
     let data = locations.data.clone();
     let validated = tokio::task::spawn_blocking(move || {
         let icloud_root = storage_location::icloud_drive_root();
         storage_location::validate_target_path(&path, &data, icloud_root.as_deref())
     })
     .await
-    .map_err(|error| details("无法检查所选文件夹", error))??;
+    .map_err(|error| details("Could not inspect the selected folder", error))??;
     Ok(Some(validated))
 }
 
@@ -1012,18 +947,18 @@ async fn inspect_library_target(
     custom_path: Option<String>,
 ) -> AppResult<storage_location::LibraryTargetInspection> {
     if locations.env_override.is_some() {
-        return Err("当前通过 LINKREAD_DESKTOP_LIBRARY 环境变量指定资料库，无法在界面中更改".into());
+        return Err("Library location is controlled by LINKREAD_DESKTOP_LIBRARY and cannot be changed in Settings.".into());
     }
     {
         let guard = lock_unpoisoned(&state.0);
         if guard.active.is_some() {
-            return Err("正在生成文章，请等待当前任务结束或取消后再更改保存位置".into());
+            return Err("Articles are generating. Wait for the current tasks to finish or cancel them before changing the library location.".into());
         }
         if guard.updating {
-            return Err("LinkRead 正在安装更新，请稍后再更改保存位置".into());
+            return Err("LinkRead is installing an update. Try changing the library location afterwards.".into());
         }
         if guard.storage_changing {
-            return Err("正在切换保存位置，请稍候".into());
+            return Err("A library location switch is already in progress.".into());
         }
     }
     let data = locations.data.clone();
@@ -1039,7 +974,7 @@ async fn inspect_library_target(
         )
     })
     .await
-    .map_err(|error| details("无法检查目标位置", error))?
+    .map_err(|error| details("Could not inspect target location", error))?
 }
 
 #[tauri::command]
@@ -1051,7 +986,7 @@ async fn switch_library_location(
     migrate: bool,
 ) -> AppResult<storage_location::LibrarySwitchResult> {
     if locations.env_override.is_some() {
-        return Err("当前通过 LINKREAD_DESKTOP_LIBRARY 环境变量指定资料库，无法在界面中更改".into());
+        return Err("Library location is controlled by LINKREAD_DESKTOP_LIBRARY and cannot be changed in Settings.".into());
     }
     let _guard = state.begin_storage_change()?;
     let data = locations.data.clone();
@@ -1068,7 +1003,7 @@ async fn switch_library_location(
         )
     })
     .await
-    .map_err(|error| details("切换保存位置失败", error))??;
+    .map_err(|error| details("Could not switch library location", error))??;
     locations.set_library(next_path);
     Ok(result)
 }
@@ -1080,26 +1015,26 @@ async fn open_library_folder(locations: State<'_, Locations>) -> AppResult<()> {
         let library = library.clone();
         move || {
             if library.is_symlink() {
-                return Err("资料库路径不可用".to_owned());
+                return Err("The library path is unavailable".to_owned());
             }
             if !library.exists() {
                 fs::create_dir_all(&library)
-                    .map_err(|error| details("无法创建资料库目录", error))?;
+                    .map_err(|error| details("Could not create the library folder", error))?;
             }
             Ok(())
         }
     })
     .await
-    .map_err(|error| details("无法打开资料库文件夹", error))??;
+    .map_err(|error| details("Could not open the library folder", error))??;
     let status = Command::new("/usr/bin/open")
         .arg(&library)
         .status()
         .await
-        .map_err(|error| details("无法在访达打开资料库", error))?;
+        .map_err(|error| details("Could not open the library folder in Finder", error))?;
     status
         .success()
         .then_some(())
-        .ok_or_else(|| "无法在访达打开资料库".to_owned())
+        .ok_or_else(|| "Could not open the library folder in Finder".to_owned())
 }
 
 #[tauri::command]
@@ -1109,7 +1044,7 @@ async fn sync_icloud_library(
     let library = locations.library();
     let icloud_root = tokio::task::spawn_blocking(storage_location::icloud_drive_root)
         .await
-        .map_err(|error| details("无法检查 iCloud Drive 状态", error))?;
+        .map_err(|error| details("Could not check the iCloud Drive status", error))?;
     if !storage_location::is_path_in_icloud_drive(&library, icloud_root.as_deref()) {
         return Ok(storage_location::IcloudSyncResult {
             triggered: false,
@@ -1166,17 +1101,13 @@ async fn refresh_shownotes(
             .map_or(Ok(None), |u| Ok::<Option<String>, String>(Some(u)))
     })
     .await
-    .map_err(|error| details("无法读取文章来源", error))??;
+    .map_err(|error| details("Could not read the article source", error))??;
     let cookies = source_url
         .as_deref()
         .map(|src| youtube_cookie_args(src, youtube_cookies.as_ref()))
         .transpose()?
         .unwrap_or_default();
-    let timeout = if locations.language() == "en" {
-        "Loading Shownotes timed out. Try again."
-    } else {
-        "加载 Shownotes 超时，请稍后重试"
-    };
+    let timeout = "Loading Shownotes timed out. Try again later";
     let mut owned: Vec<String> = vec!["refresh-shownotes".into()];
     owned.extend(cookies);
     owned.extend(reading_preferences_args(&locations).await);
@@ -1234,7 +1165,7 @@ async fn export_article(
         &locations,
         &["article-details", "--", &id],
         Duration::from_secs(60),
-        "读取资料库超时，请重试",
+        "Reading the library timed out. Try again.",
         Some(&queries),
     )
     .await?;
@@ -1245,7 +1176,7 @@ async fn export_article(
         .set_parent(&window)
         .set_title(format!(
             "{} {kind}",
-            translated(ui_language.as_deref(), "导出", "Export")
+            crate::i18n::tr(ui_language.as_deref(), "Export")
         ))
         .add_filter(kind, &[extension])
         .set_file_name(format!("{title}.{extension}"))
@@ -1254,13 +1185,13 @@ async fn export_article(
         });
     let Some(target) = receive
         .await
-        .map_err(|error| details("无法打开保存窗口", error))?
+        .map_err(|error| details("Could not open the save dialog", error))?
     else {
         return Ok(false);
     };
     let target = target
         .into_path()
-        .map_err(|error| details("无法访问所选保存位置", error))?;
+        .map_err(|error| details("Could not access the chosen save location", error))?;
     let (source, markdown) = match format {
         ExportFormat::Html => {
             let mut owned = vec!["reader".to_owned()];
@@ -1272,7 +1203,7 @@ async fn export_article(
                 &locations,
                 &args,
                 Duration::from_secs(60),
-                "读取资料库超时，请重试",
+                "Reading the library timed out. Try again.",
                 Some(&queries),
             )
             .await?;
@@ -1307,7 +1238,7 @@ async fn export_article(
                     &id,
                 ],
                 Duration::from_secs(60),
-                "读取资料库超时，请重试",
+                "Reading the library timed out. Try again.",
                 Some(&queries),
             )
             .await?;
@@ -1316,8 +1247,8 @@ async fn export_article(
     };
     tokio::task::spawn_blocking(move || persist_exported_file(target, markdown, source))
         .await
-        .map_err(|error| details("导出失败", error))?
-        .map_err(|error| details("导出失败", error))?;
+        .map_err(|error| details("Export failed", error))?
+        .map_err(|error| details("Export failed", error))?;
     Ok(true)
 }
 
@@ -1357,7 +1288,7 @@ async fn export_subtitles(
         &locations,
         &args,
         Duration::from_secs(60),
-        "读取资料库超时，请重试",
+        "Reading the library timed out. Try again.",
         Some(&queries),
     )
     .await?;
@@ -1368,7 +1299,7 @@ async fn export_subtitles(
         .set_parent(&window)
         .set_title(format!(
             "{} {kind}",
-            translated(ui_language.as_deref(), "导出字幕", "Export subtitles")
+            crate::i18n::tr(ui_language.as_deref(), "Export subtitles")
         ))
         .add_filter(kind, &[extension])
         .set_file_name(format!("{title}.{extension}"))
@@ -1377,17 +1308,17 @@ async fn export_subtitles(
         });
     let Some(target) = receive
         .await
-        .map_err(|error| details("无法打开保存窗口", error))?
+        .map_err(|error| details("Could not open the save dialog", error))?
     else {
         return Ok(false);
     };
     let target = target
         .into_path()
-        .map_err(|error| details("无法访问所选保存位置", error))?;
+        .map_err(|error| details("Could not access the chosen save location", error))?;
     tokio::task::spawn_blocking(move || persist_exported_file(target, Some(exported.text), None))
         .await
-        .map_err(|error| details("导出字幕失败", error))?
-        .map_err(|error| details("导出字幕失败", error))?;
+        .map_err(|error| details("Could not export subtitles", error))?
+        .map_err(|error| details("Could not export subtitles", error))?;
     Ok(true)
 }
 
@@ -1398,11 +1329,11 @@ async fn open_video(source: String) -> AppResult<()> {
         .arg(url.as_str())
         .status()
         .await
-        .map_err(|error| details("无法打开浏览器", error))?;
+        .map_err(|error| details("Could not open the browser", error))?;
     status
         .success()
         .then_some(())
-        .ok_or_else(|| "无法打开浏览器".to_owned())
+        .ok_or_else(|| "Could not open the browser".to_owned())
 }
 
 #[tauri::command]
@@ -1412,11 +1343,11 @@ async fn open_external(url: String) -> AppResult<()> {
         .arg(url.as_str())
         .status()
         .await
-        .map_err(|error| details("无法打开链接", error))?;
+        .map_err(|error| details("Could not open the link", error))?;
     status
         .success()
         .then_some(())
-        .ok_or_else(|| "无法打开链接".to_owned())
+        .ok_or_else(|| "Could not open the link".to_owned())
 }
 
 #[tauri::command]
@@ -1437,7 +1368,7 @@ async fn open_article(
         &locations,
         &args,
         Duration::from_secs(60),
-        "读取资料库超时，请重试",
+        "Reading the library timed out. Try again.",
         Some(&queries),
     )
     .await?;
@@ -1446,11 +1377,11 @@ async fn open_article(
         .arg(path)
         .status()
         .await
-        .map_err(|error| details("无法打开文章", error))?;
+        .map_err(|error| details("Could not open the article", error))?;
     status
         .success()
         .then_some(())
-        .ok_or_else(|| "无法打开文章".to_owned())
+        .ok_or_else(|| "Could not open the article".to_owned())
 }
 
 #[tauri::command]
@@ -1458,7 +1389,7 @@ async fn article_transcript_path(locations: State<'_, Locations>, id: String) ->
     let library = locations.library();
     tokio::task::spawn_blocking(move || saved_transcript_file(&library, &id))
         .await
-        .map_err(|error| details("无法读取字幕路径", error))?
+        .map_err(|error| details("Could not read the subtitle path", error))?
 }
 
 #[tauri::command]
@@ -1469,11 +1400,11 @@ async fn reveal_article(locations: State<'_, Locations>, id: String) -> AppResul
         .arg(path)
         .status()
         .await
-        .map_err(|error| details("无法在访达显示文章", error))?;
+        .map_err(|error| details("Could not reveal the article in Finder", error))?;
     status
         .success()
         .then_some(())
-        .ok_or_else(|| "无法在访达显示文章".to_owned())
+        .ok_or_else(|| "Could not reveal the article in Finder".to_owned())
 }
 
 fn ensure_private_data_dir(data: &Path) -> io::Result<()> {
@@ -1523,13 +1454,13 @@ fn main() {
                 icloud_root.as_deref(),
             );
             #[cfg(target_os = "macos")]
-            let initial_english = desktop_menu::initial_english(&data);
+            let initial_language = desktop_menu::initial_language(&data);
             let locations = Locations::new(data, library, default_library, env_override);
             #[cfg(target_os = "macos")]
-            locations.english.store(initial_english, Ordering::Relaxed);
+            locations.set_language(initial_language.clone());
             app.manage(locations);
             #[cfg(target_os = "macos")]
-            desktop_menu::setup(app.handle(), initial_english)?;
+            desktop_menu::setup(app.handle(), initial_language)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1935,7 +1866,7 @@ mod tests {
                 .await;
                 let pids = query_process_ids(&pid_file, 2).await;
                 let mut cleanup = super::QueryProcessGroup(Some(pids[0]));
-                assert!(result.unwrap_err().starts_with("无法读取资料库"));
+                assert!(result.unwrap_err().starts_with("Could not read the library"));
                 assert_query_processes_stopped(&pids).await;
                 cleanup.disarm();
             });
@@ -2118,7 +2049,7 @@ mod tests {
     fn cancellation_before_generate_is_consumed_by_its_request_only() {
         let generation = Generation::default();
         generation.cancel("early").unwrap();
-        assert_eq!(generation.begin("early").unwrap_err(), "已取消生成");
+        assert_eq!(generation.begin("early").unwrap_err(), "Generation cancelled");
         generation.begin("next").unwrap();
         assert!(!generation.finish("next"));
     }
@@ -2131,7 +2062,7 @@ mod tests {
         let mut command = Command::new("/this-command-must-not-run");
         assert_eq!(
             generation.spawn("starting", &mut command).err().unwrap(),
-            "已取消生成"
+            "Generation cancelled"
         );
         assert!(generation.finish("starting"));
         generation.begin("retry").unwrap();
@@ -2269,7 +2200,7 @@ mod tests {
     fn rejected_concurrent_request_preserves_active_generation() {
         let generation = Generation::default();
         generation.begin("active").unwrap();
-        assert_eq!(generation.begin("other").unwrap_err(), "已有文章正在生成");
+        assert_eq!(generation.begin("other").unwrap_err(), "An article is already being generated");
         generation.cancel("other").unwrap();
         assert!(!generation.finish("active"));
     }
@@ -2750,7 +2681,7 @@ mod tests {
         assert!(active_stage.exists());
 
         let err = remove_article_files(&library, &article_a_id).unwrap_err();
-        assert!(err.contains("暂存目录正在处理中"));
+        assert!(err.starts_with("This source's staging directory is currently in use."));
         assert!(active_stage.exists());
         drop(held_stage_lock);
     }

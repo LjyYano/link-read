@@ -80,18 +80,18 @@ def wire_pipeline(monkeypatch, session):
 def test_valid_empty_publisher_feed_is_distinct_from_failed_matching(self_url):
     events = []
     session = Session(Response(episode_page()), Response(empty_feed(self_url=self_url)))
-    with pytest.raises(SubtitleUnavailableError, match="RSS 当前未列出单集"):
+    with pytest.raises(SubtitleUnavailableError, match="RSS feed lists no episodes"):
         apple.extract_apple_podcasts(URL, session=session, progress=events.append)
     assert [url for url, _ in session.calls] == [URL, FEED]
     assert next(event.source for event in events if event.stage == "metadata_done").video_id == "1000757475500"
-    assert any(event.stage == "captions" and "已核验 Apple 对应单集" in event.message for event in events)
+    assert any(event.stage == "captions" and "The publisher's RSS feed lists no episodes, so this episode's subtitles cannot be read. The public audio of the matching Apple episode was verified" in event.message for event in events)
     assert not any(event.stage == "captions_done" for event in events)
 
 
 def test_empty_feed_does_not_start_asr_without_explicit_setting(monkeypatch):
     session = Session(Response(episode_page()), Response(empty_feed()))
     calls, _ = wire_pipeline(monkeypatch, session)
-    with pytest.raises(SubtitleUnavailableError, match="开启语音识别"):
+    with pytest.raises(SubtitleUnavailableError, match="No usable subtitles are available for this source. Import subtitles or enable speech recognition in Settings."):
         pipeline.extract(URL)
     assert calls == [] and [url for url, _ in session.calls] == [URL, FEED]
 
@@ -162,7 +162,7 @@ def test_empty_feed_cannot_grant_provenance_to_catalog_or_manual_metadata(monkey
     without_proof = replace(episode, page_verified_free_audio=False)
     monkeypatch.setattr(apple, "resolve_episode", lambda *a, **k: without_proof)
     calls, _ = wire_pipeline(monkeypatch, Session(Response(empty_feed())))
-    with pytest.raises(ExtractionError, match="未能核验") as error:
+    with pytest.raises(ExtractionError, match="The show's RSS lists no episodes yet, and this episode's public audio could not be verified") as error:
         pipeline.extract(URL, asr=AsrConfig(token="offline-token"))
     assert not isinstance(error.value, SubtitleUnavailableError) and calls == []
 
@@ -176,14 +176,14 @@ def test_catalog_fallback_does_not_inherit_exact_free_page_provenance():
 def test_subscription_page_remains_a_hard_failure_before_feed_or_asr(monkeypatch):
     session = Session(Response(episode_page(entitlement="subscription")))
     calls, _ = wire_pipeline(monkeypatch, session)
-    with pytest.raises(ExtractionError, match="订阅或登录"):
+    with pytest.raises(ExtractionError, match="This podcast episode requires a subscription or sign-in, so its public audio cannot be read"):
         pipeline.extract(URL, asr=AsrConfig(token="offline-token"))
     assert calls == [] and len(session.calls) == 1
 
 
 def test_empty_feed_still_rejects_https_to_http_identity_downgrade():
     episode = replace(parsed_episode(), feed_url=SELF)
-    with pytest.raises(ExtractionError, match="来源发生变化"):
+    with pytest.raises(ExtractionError, match="The podcast RSS source has changed, so this episode's subtitles cannot be confirmed"):
         apple._feed_item(empty_feed(self_url=FEED), episode)
 
 

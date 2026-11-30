@@ -71,7 +71,7 @@ export class SourceReadinessRequests {
         || this.now() - checkedAt >= sourceCheckTtl) return
     this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1)
     this.save(key, { source: normalizeVideoLink(source), status: subtitleLogin ? "needs_asr" : "blocked", code: failure.code,
-      message: subtitleLogin ? tr("B 站要求登录后查看字幕。生成时可使用语音识别转写公开音轨。") : failure.message,
+      message: subtitleLogin ? tr("Bilibili requires sign-in to view subtitles. Generation can transcribe publicly accessible audio.") : failure.message,
       checkedAt, origin: "generation" })
     this.notify()
   }
@@ -90,20 +90,20 @@ export class SourceReadinessRequests {
       status: "unknown", code, message, checkedAt: this.now() })
     const timeout = new Promise<SourceCheck>(resolve => {
       deadline = setTimeout(() => resolve(unknown("source_check_timeout",
-        tr("来源检查暂时超时，尚未确认内容是否可用；请重试检查或查看来源。"))), 38_000)
+        tr("Source check timed out. Retry the check or open the source."))), 38_000)
     })
     const request = Promise.race([Promise.resolve().then(load), timeout]).then(result => {
       if (this.revisions.get(key) !== revision) return
       if (sourceCheckKey(result.source) !== key
           || !["captions", "needs_asr", "blocked", "unknown"].includes(result.status)
           || (result.status === "blocked" && !blockedCodes.has(result.code))) {
-        this.save(key, unknown("source_check_mismatch", tr("检查结果与当前来源不一致，请重新检查。")))
+        this.save(key, unknown("source_check_mismatch", tr("The check result belongs to a different source. Check again.")))
         return
       }
       this.save(key, { ...result, checkedAt: this.now(), origin: "check" })
     }, () => {
       if (this.revisions.get(key) === revision) this.save(key,
-        unknown("source_check_failed", tr("暂时无法完成来源检查，请重试检查或查看来源。")))
+        unknown("source_check_failed", tr("Could not check this source. Retry or open the source.")))
     }).finally(() => {
       clearTimeout(deadline)
       if (this.pending.get(key) === request) this.pending.delete(key)

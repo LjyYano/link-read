@@ -89,7 +89,7 @@ function matchesSavedSettings(input: SettingsSnapshot, saved: Preferences): bool
   return true
 }
 
-const pendingMessage = "上次未能完成设置保存。请核对服务地址和密钥，然后重新保存设置。"
+const pendingMessage = "The last save did not finish. Check your service URLs and keys, then save Settings again."
 
 /** Serialize native credential reads with the entire settings write and rollback. */
 export class GenerationSettingsGate {
@@ -114,7 +114,7 @@ export class GenerationSettingsGate {
           retryable: true, action: "settings" } satisfies GenerationFailure
       }
       if (!matchesSavedSettings(input, this.storage.readPreferences())) {
-        throw { message: tr("设置已变更，请重试以使用当前设置。"), code: "settings_changed", stage: null,
+        throw { message: tr("Settings have changed. Retry to use the current settings."), code: "settings_changed", stage: null,
           retryable: true, action: "retry" } satisfies GenerationFailure
       }
       return release
@@ -131,7 +131,7 @@ export class GenerationSettingsGate {
 
   private markWrite(pending: boolean) {
     try { this.storage.setPendingWrite(pending) } catch {
-      throw new SettingsSaveError(tr("无法确认设置保存状态，请检查设置后重试。"))
+      throw new SettingsSaveError(tr("Could not confirm that settings were saved. Check Settings and try again."))
     }
   }
 

@@ -346,8 +346,8 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
           type="button"
           disabled={prepared.status !== "ready"}
           aria-pressed={sidebar.open}
-          aria-label={sidebar.open ? tr("隐藏目录") : tr("显示目录")}
-          data-tooltip={sidebar.open ? tr("隐藏目录（⌘\\）") : tr("显示目录（⌘\\）")}
+          aria-label={sidebar.open ? tr("Hide contents") : tr("Show contents")}
+          data-tooltip={sidebar.open ? tr("Hide contents (⌘\\)") : tr("Show contents (⌘\\)")}
           onClick={() => frame.current?.contentWindow?.postMessage({ linkReadCommand: "toggle-sidebar" }, "*")}
         >
           <PanelLeft size={16} aria-hidden="true" />
@@ -438,7 +438,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
                 <button className="desktop-reader-delete" type="button" onClick={() => {
                   setMenu(undefined)
                   setConfirmDeleteOpen(true)
-                }}><Trash2 size={15} aria-hidden="true" />{tr("删除文章")}</button>
+                }}><Trash2 size={15} aria-hidden="true" />{tr("Delete article")}</button>
               </>
             )}
           </div>
@@ -526,9 +526,9 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         </div>}
       {confirmDeleteOpen && onDelete && (
         <ConfirmDialog
-          title={tr("删除文章")}
-          message={tr("确认永久删除《") + article.title + tr("》？\n本地字幕、AI 笔记、HTML 阅读页都会一起删除，且无法撤销。")}
-          confirmLabel={tr("删除文章")}
+          title={tr("Delete article")}
+          message={tr("Permanently delete “") + article.title + tr("”?\nThis deletes the local subtitles, AI notes, and HTML article.")}
+          confirmLabel={tr("Delete article")}
           danger
           onConfirm={async () => {
             prepareVersion.current++

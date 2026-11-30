@@ -154,6 +154,6 @@ export const providerNames: Readonly<Record<Provider, string>> = Object.definePr
 )
 
 export const toolNotes: Readonly<Partial<Record<CliProvider, string>>> = {
-  antigravity: "Antigravity 会把每次对话留在它的历史记录里，LinkRead 不会自动删除。",
+  antigravity: "Antigravity keeps each conversation in its history. LinkRead leaves that history intact.",
 }
 

@@ -26,21 +26,21 @@ export function displayLibraryPath(path: string): string {
 
 export function storageModeLabel(mode: StorageMode): string {
   if (mode === "icloud") return "iCloud Drive"
-  if (mode === "custom") return tr("自定义文件夹")
-  return tr("默认位置")
+  if (mode === "custom") return tr("Custom folder")
+  return tr("Default")
 }
 
 export function storageStatusBadge(status: StorageLocationStatus): { text: string; active: boolean } {
   if (status.envOverride) {
-    return { text: tr("环境变量指定"), active: false }
+    return { text: tr("Set by environment"), active: false }
   }
   if (status.isInIcloudDrive) {
-    return { text: tr("iCloud Drive 同步"), active: true }
+    return { text: tr("iCloud Drive sync"), active: true }
   }
   if (status.mode === "custom") {
-    return { text: tr("自定义位置"), active: false }
+    return { text: tr("Custom location"), active: false }
   }
-  return { text: tr("仅本机存储"), active: false }
+  return { text: tr("Local only"), active: false }
 }
 
 export function shouldOfferMigration(inspection: LibraryTargetInspection): boolean {
@@ -59,7 +59,7 @@ export function storageSwitchNotice(result: LibrarySwitchResult): string {
     : storageModeLabel(result.status.mode)
   if (result.migratedArticles > 0 && result.skippedArticles > 0) {
     return tr(
-      "已切换到 {0}（已迁移 {1} 篇文章，跳过 {2} 篇已有文章；原目录已保留作为备份）。",
+      "Switched to {0} ({1} articles migrated, {2} existing skipped; previous folder kept as backup).",
       destination,
       result.migratedArticles,
       result.skippedArticles,
@@ -67,23 +67,23 @@ export function storageSwitchNotice(result: LibrarySwitchResult): string {
   }
   if (result.migratedArticles > 0) {
     return tr(
-      "已切换到 {0}（已迁移 {1} 篇文章，原目录已保留作为备份）。",
+      "Switched to {0} ({1} articles migrated; previous folder kept as backup).",
       destination,
       result.migratedArticles,
     )
   }
   if (result.skippedArticles > 0) {
     return tr(
-      "已切换到 {0}（目标位置已包含相同文章，原目录已保留作为备份）。",
+      "Switched to {0} (target already contained these articles; previous folder kept as backup).",
       destination,
     )
   }
   if (result.status.articleCount > 0) {
     return tr(
-      "已切换到 {0}，已加载 {1} 篇文章。",
+      "Switched to {0} ({1} articles loaded).",
       destination,
       result.status.articleCount,
     )
   }
-  return tr("已切换到 {0}。", destination)
+  return tr("Switched to {0}.", destination)
 }

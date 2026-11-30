@@ -169,12 +169,12 @@ def render_html(
         overview = note_overview(note)
     chapters = overview.sections if overview else []
     if chapters and chapters[-1].start_segment_index >= len(transcript.segments):
-        raise LinkReadError("文章目录的字幕索引超出当前文稿范围")
+        raise LinkReadError("The subtitle indexes in the article contents are outside the current transcript")
     if extras and extras.quotes:
         try:
             extras.quotes.verify_source(transcript)
         except ValueError as exc:
-            raise LinkReadError(f"金句文件无效：{exc}") from exc
+            raise LinkReadError(f"The quotes file is invalid: {exc}") from exc
         cards = extras.quotes.cards
     else:
         cards = note_quotes(note, language=language) if note else []

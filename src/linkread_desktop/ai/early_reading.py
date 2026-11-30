@@ -38,7 +38,7 @@ def reading_seed(raw, provider):
 
 def attach_reading(note: NoteDocument, polished: NoteDocument) -> NoteDocument:
     if note.transcript != polished.transcript:
-        raise ValueError("校对结果与原始字幕不一致")
+        raise ValueError("The proofread result does not match the original subtitles")
     segments = note.transcript.segments
     chapters = {x.start_segment_index for x in note.analysis.chapters}
     paragraphs = []

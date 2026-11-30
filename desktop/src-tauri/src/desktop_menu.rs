@@ -11,6 +11,7 @@ use tauri::{
 };
 
 use crate::{sidecar::lock_unpoisoned, Generation};
+use crate::i18n::{tr, tr_args, Language};
 
 pub const TRAY_ID: &str = "linkread-tray";
 
@@ -74,7 +75,7 @@ pub struct MenuContextPatch {
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct MenuState {
-    pub english: bool,
+    pub language: String,
     pub in_reader: bool,
     pub modal_open: bool,
     pub active_tasks: u32,
@@ -84,119 +85,86 @@ pub struct MenuState {
 #[derive(Default)]
 pub struct DesktopMenuState(Mutex<MenuState>);
 
-pub fn initial_english(data: &std::path::Path) -> bool {
+pub fn initial_language(data: &std::path::Path) -> String {
     if let Ok(value) = crate::durable_state::load_preferences(data) {
         if let Some(lang) = value
             .get("language")
             .and_then(|entry| entry.get("interfaceLanguage"))
             .and_then(|entry| entry.as_str())
         {
-            return match lang {
-                "en" => true,
-                "zh-CN" => false,
-                _ => system_locale_is_english(),
-            };
+            if lang != "system" && crate::i18n::valid_language(lang) {
+                return lang.to_owned();
+            }
         }
     }
-    system_locale_is_english()
+    system_language().to_owned()
 }
 
-fn system_locale_is_english() -> bool {
+fn system_language() -> &'static str {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(key) {
             let trimmed = val.trim();
             if !trimmed.is_empty() && trimmed != "C" && trimmed != "POSIX" {
-                return !trimmed.to_ascii_lowercase().starts_with("zh");
+                let code = trimmed.split(['_', '-', '.', '@']).next().unwrap_or_default();
+                return if code.eq_ignore_ascii_case("zh") { "zh-CN" } else { "en" };
             }
         }
     }
-    false
+    "en"
 }
 
-fn localized_label(id: &str, english: bool) -> Option<&'static str> {
-    Some(match (id, english) {
-        (SETTINGS, true) => "Settings…",
-        (SETTINGS, false) => "设置…",
-        (UPDATES, true) => "Check for Updates…",
-        (UPDATES, false) => "检查更新…",
-        (NEW_ARTICLE, true) => "New Article…",
-        (NEW_ARTICLE, false) => "新建文章…",
-        (IMPORT_SUBTITLE, true) => "Import Subtitles…",
-        (IMPORT_SUBTITLE, false) => "导入字幕…",
-        (PRINT_ARTICLE, true) => "Print / Save PDF…",
-        (PRINT_ARTICLE, false) => "打印 / 存储为 PDF…",
-        (NAV_HOME, true) => "Home",
-        (NAV_HOME, false) => "首页",
-        (NAV_LIBRARY, true) => "Bookshelf",
-        (NAV_LIBRARY, false) => "书架",
-        (QUICK_OPEN, true) => "Quick Open…",
-        (QUICK_OPEN, false) => "快速打开…",
-        (TOGGLE_TASKS, true) => "Task Center",
-        (TOGGLE_TASKS, false) => "任务中心",
-        (TOGGLE_SIDEBAR, true) => "Toggle Contents Sidebar",
-        (TOGGLE_SIDEBAR, false) => "切换目录侧栏",
+fn localized_label(id: &str, language: Language) -> Option<&'static str> {
+    let text = match id {
+        SETTINGS => "Settings…",
+        UPDATES => "Check for Updates…",
+        NEW_ARTICLE => "New Article…",
+        IMPORT_SUBTITLE => "Import Subtitles…",
+        PRINT_ARTICLE => "Print / Save PDF…",
+        NAV_HOME => "Home",
+        NAV_LIBRARY => "Bookshelf",
+        QUICK_OPEN => "Quick Open…",
+        TOGGLE_TASKS => "Task Center",
+        TOGGLE_SIDEBAR => "Toggle Contents Sidebar",
         _ => return None,
-    })
+    };
+    Some(tr(language, text))
 }
 
-pub fn update_menu_label(update: &MenuUpdateStatus, english: bool) -> String {
+pub fn update_menu_label(update: &MenuUpdateStatus, language: Language) -> String {
     let version = update
         .version
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
     match update.phase.as_str() {
-        "ready" => match (version, english) {
-            (Some(v), true) => format!("Upgrade to v{v} Now…"),
-            (Some(v), false) => format!("立即升级到 v{v}…"),
-            (None, true) => "Upgrade Now…".into(),
-            (None, false) => "立即升级…".into(),
+        "ready" => match version {
+            Some(v) => tr_args(language, "Upgrade to v{0} Now…", &[&v]),
+            None => tr(language, "Upgrade Now…").into(),
         },
-        "downloading" => match (update.percent.filter(|&p| p <= 100), english) {
-            (Some(p), true) => format!("Downloading Update ({p}%)…"),
-            (Some(p), false) => format!("正在下载更新 ({p}%)…"),
-            (None, true) => "Downloading Update…".into(),
-            (None, false) => "正在下载更新…".into(),
+        "downloading" => match update.percent.filter(|&p| p <= 100) {
+            Some(p) => tr_args(language, "Downloading Update ({0}%)…", &[&p]),
+            None => tr(language, "Downloading Update…").into(),
         },
-        "checking" => {
-            if english {
-                "Checking for Updates…".into()
-            } else {
-                "正在检查更新…".into()
-            }
-        }
-        "installing" => {
-            if english {
-                "Installing Update…".into()
-            } else {
-                "正在安装更新…".into()
-            }
-        }
-        "available" => match (version, english) {
-            (Some(v), true) => format!("Update Available (v{v})…"),
-            (Some(v), false) => format!("发现新版本 v{v}…"),
-            (None, true) => "Check for Updates…".into(),
-            (None, false) => "检查更新…".into(),
+        "checking" => tr(language, "Checking for Updates…").into(),
+        "installing" => tr(language, "Installing Update…").into(),
+        "available" => match version {
+            Some(v) => tr_args(language, "Update Available (v{0})…", &[&v]),
+            None => tr(language, "Check for Updates…").into(),
         },
-        _ => localized_label(UPDATES, english).unwrap().into(),
+        _ => localized_label(UPDATES, language).unwrap().into(),
     }
 }
 
-pub fn tray_tasks_label(active_tasks: u32, english: bool) -> String {
+pub fn tray_tasks_label(active_tasks: u32, language: Language) -> String {
     if active_tasks == 0 {
-        if english {
-            "Task Center".into()
-        } else {
-            "任务中心".into()
-        }
-    } else if english {
-        format!("Task Center ({active_tasks} active)")
+        tr(language, "Task Center").into()
     } else {
-        format!("任务中心（{active_tasks} 个进行中）")
+        tr_args(language, "Task Center ({0} active)", &[&active_tasks])
     }
 }
 
 pub fn tray_tooltip(state: &MenuState) -> String {
+    let language = Some(state.language.as_str());
     let version = state
         .update
         .version
@@ -204,32 +172,18 @@ pub fn tray_tooltip(state: &MenuState) -> String {
         .map(str::trim)
         .filter(|value| !value.is_empty());
     match state.update.phase.as_str() {
-        "ready" => match (version, state.english) {
-            (Some(v), true) => format!("LinkRead — v{v} ready to upgrade"),
-            (Some(v), false) => format!("LinkRead — v{v} 已下载就绪，点击立即升级"),
-            (None, true) => "LinkRead — Update ready to install".into(),
-            (None, false) => "LinkRead — 更新已下载就绪".into(),
+        "ready" => match version {
+            Some(v) => tr_args(language, "LinkRead — v{0} ready to upgrade", &[&v]),
+            None => tr(language, "LinkRead — Update ready to install").into(),
         },
-        "downloading" => {
-            if state.english {
-                "LinkRead — Downloading update…".into()
-            } else {
-                "LinkRead — 正在后台下载更新…".into()
-            }
-        }
-        _ if state.active_tasks > 0 => {
-            if state.english {
-                format!("LinkRead ({} active)", state.active_tasks)
-            } else {
-                format!("LinkRead（{} 个进行中任务）", state.active_tasks)
-            }
-        }
+        "downloading" => tr(language, "LinkRead — Downloading update…").into(),
+        _ if state.active_tasks > 0 => tr_args(language, "LinkRead ({0} active)", &[&state.active_tasks]),
         _ => "LinkRead".into(),
     }
 }
 
 fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<tauri::Wry>> {
-    let english = state.english;
+    let language = Some(state.language.as_str());
     let pkg = app.package_info();
     let app_name = pkg.name.as_str();
     let version = pkg.version.to_string();
@@ -244,33 +198,21 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
     let reader_enabled = state.in_reader && !state.modal_open;
     let update_enabled = state.update.phase != "installing";
 
-    let about_label = if english {
-        format!("About {app_name}")
-    } else {
-        format!("关于 {app_name}")
-    };
-    let hide_label = if english {
-        format!("Hide {app_name}")
-    } else {
-        format!("隐藏 {app_name}")
-    };
-    let quit_label = if english {
-        format!("Quit {app_name}")
-    } else {
-        format!("退出 {app_name}")
-    };
+    let about_label = tr_args(language, "About {0}", &[&app_name]);
+    let hide_label = tr_args(language, "Hide {0}", &[&app_name]);
+    let quit_label = tr_args(language, "Quit {0}", &[&app_name]);
 
     let updates = MenuItem::with_id(
         app,
         UPDATES,
-        update_menu_label(&state.update, english),
+        update_menu_label(&state.update, language),
         update_enabled,
         None::<&str>,
     )?;
     let settings = MenuItem::with_id(
         app,
         SETTINGS,
-        localized_label(SETTINGS, english).unwrap(),
+        localized_label(SETTINGS, language).unwrap(),
         nav_enabled,
         Some("Cmd+,"),
     )?;
@@ -284,16 +226,16 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
             &PredefinedMenuItem::separator(app)?,
             &settings,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::services(app, Some(if english { "Services" } else { "服务" }))?,
+            &PredefinedMenuItem::services(app, Some(tr(language, "Services")))?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::hide(app, Some(&hide_label))?,
             &PredefinedMenuItem::hide_others(
                 app,
-                Some(if english { "Hide Others" } else { "隐藏其他" }),
+                Some(tr(language, "Hide Others")),
             )?,
             &PredefinedMenuItem::show_all(
                 app,
-                Some(if english { "Show All" } else { "全部显示" }),
+                Some(tr(language, "Show All")),
             )?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::quit(app, Some(&quit_label))?,
@@ -303,27 +245,27 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
     let new_article = MenuItem::with_id(
         app,
         NEW_ARTICLE,
-        localized_label(NEW_ARTICLE, english).unwrap(),
+        localized_label(NEW_ARTICLE, language).unwrap(),
         nav_enabled,
         Some("Cmd+N"),
     )?;
     let import_subtitle = MenuItem::with_id(
         app,
         IMPORT_SUBTITLE,
-        localized_label(IMPORT_SUBTITLE, english).unwrap(),
+        localized_label(IMPORT_SUBTITLE, language).unwrap(),
         nav_enabled,
         Some("Cmd+O"),
     )?;
     let print_article = MenuItem::with_id(
         app,
         PRINT_ARTICLE,
-        localized_label(PRINT_ARTICLE, english).unwrap(),
+        localized_label(PRINT_ARTICLE, language).unwrap(),
         reader_enabled,
         Some("Cmd+P"),
     )?;
     let file_submenu = Submenu::with_items(
         app,
-        if english { "File" } else { "文件" },
+        tr(language, "File"),
         true,
         &[
             &new_article,
@@ -332,25 +274,25 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::close_window(
                 app,
-                Some(if english { "Close Window" } else { "关闭窗口" }),
+                Some(tr(language, "Close Window")),
             )?,
         ],
     )?;
 
     let edit_submenu = Submenu::with_items(
         app,
-        if english { "Edit" } else { "编辑" },
+        tr(language, "Edit"),
         true,
         &[
-            &PredefinedMenuItem::undo(app, Some(if english { "Undo" } else { "撤销" }))?,
-            &PredefinedMenuItem::redo(app, Some(if english { "Redo" } else { "重做" }))?,
+            &PredefinedMenuItem::undo(app, Some(tr(language, "Undo")))?,
+            &PredefinedMenuItem::redo(app, Some(tr(language, "Redo")))?,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::cut(app, Some(if english { "Cut" } else { "剪切" }))?,
-            &PredefinedMenuItem::copy(app, Some(if english { "Copy" } else { "复制" }))?,
-            &PredefinedMenuItem::paste(app, Some(if english { "Paste" } else { "粘贴" }))?,
+            &PredefinedMenuItem::cut(app, Some(tr(language, "Cut")))?,
+            &PredefinedMenuItem::copy(app, Some(tr(language, "Copy")))?,
+            &PredefinedMenuItem::paste(app, Some(tr(language, "Paste")))?,
             &PredefinedMenuItem::select_all(
                 app,
-                Some(if english { "Select All" } else { "全选" }),
+                Some(tr(language, "Select All")),
             )?,
         ],
     )?;
@@ -358,41 +300,41 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
     let nav_home = MenuItem::with_id(
         app,
         NAV_HOME,
-        localized_label(NAV_HOME, english).unwrap(),
+        localized_label(NAV_HOME, language).unwrap(),
         nav_enabled,
         Some("Cmd+1"),
     )?;
     let nav_library = MenuItem::with_id(
         app,
         NAV_LIBRARY,
-        localized_label(NAV_LIBRARY, english).unwrap(),
+        localized_label(NAV_LIBRARY, language).unwrap(),
         nav_enabled,
         Some("Cmd+2"),
     )?;
     let quick_open = MenuItem::with_id(
         app,
         QUICK_OPEN,
-        localized_label(QUICK_OPEN, english).unwrap(),
+        localized_label(QUICK_OPEN, language).unwrap(),
         true,
         Some("Cmd+K"),
     )?;
     let toggle_tasks = MenuItem::with_id(
         app,
         TOGGLE_TASKS,
-        localized_label(TOGGLE_TASKS, english).unwrap(),
+        localized_label(TOGGLE_TASKS, language).unwrap(),
         true,
         Some("Cmd+Shift+T"),
     )?;
     let toggle_sidebar = MenuItem::with_id(
         app,
         TOGGLE_SIDEBAR,
-        localized_label(TOGGLE_SIDEBAR, english).unwrap(),
+        localized_label(TOGGLE_SIDEBAR, language).unwrap(),
         reader_enabled,
         Some("Cmd+Backslash"),
     )?;
     let view_submenu = Submenu::with_items(
         app,
-        if english { "View" } else { "显示" },
+        tr(language, "View"),
         true,
         &[
             &nav_home,
@@ -404,11 +346,7 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::fullscreen(
                 app,
-                Some(if english {
-                    "Enter Full Screen"
-                } else {
-                    "进入全屏幕"
-                }),
+                Some(tr(language, "Enter Full Screen")),
             )?,
         ],
     )?;
@@ -416,15 +354,15 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
     let window_submenu = Submenu::with_id_and_items(
         app,
         WINDOW_SUBMENU_ID,
-        if english { "Window" } else { "窗口" },
+        tr(language, "Window"),
         true,
         &[
-            &PredefinedMenuItem::minimize(app, Some(if english { "Minimize" } else { "最小化" }))?,
-            &PredefinedMenuItem::maximize(app, Some(if english { "Zoom" } else { "缩放" }))?,
+            &PredefinedMenuItem::minimize(app, Some(tr(language, "Minimize")))?,
+            &PredefinedMenuItem::maximize(app, Some(tr(language, "Zoom")))?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::close_window(
                 app,
-                Some(if english { "Close Window" } else { "关闭窗口" }),
+                Some(tr(language, "Close Window")),
             )?,
         ],
     )?;
@@ -442,67 +380,63 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
 }
 
 fn build_tray_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<tauri::Wry>> {
-    let english = state.english;
+    let language = Some(state.language.as_str());
     let version = app.package_info().version.to_string();
     let update_enabled = state.update.phase != "installing";
 
     let open = MenuItem::with_id(
         app,
         TRAY_OPEN,
-        if english { "Open LinkRead" } else { "打开 LinkRead" },
+        tr(language, "Open LinkRead"),
         true,
         None::<&str>,
     )?;
     let new_article = MenuItem::with_id(
         app,
         TRAY_NEW_ARTICLE,
-        localized_label(NEW_ARTICLE, english).unwrap(),
+        localized_label(NEW_ARTICLE, language).unwrap(),
         true,
         None::<&str>,
     )?;
     let quick_open = MenuItem::with_id(
         app,
         TRAY_QUICK_OPEN,
-        localized_label(QUICK_OPEN, english).unwrap(),
+        localized_label(QUICK_OPEN, language).unwrap(),
         true,
         None::<&str>,
     )?;
     let tasks = MenuItem::with_id(
         app,
         TRAY_TASKS,
-        tray_tasks_label(state.active_tasks, english),
+        tray_tasks_label(state.active_tasks, language),
         true,
         None::<&str>,
     )?;
     let updates = MenuItem::with_id(
         app,
         TRAY_UPDATES,
-        update_menu_label(&state.update, english),
+        update_menu_label(&state.update, language),
         update_enabled,
         None::<&str>,
     )?;
     let settings = MenuItem::with_id(
         app,
         TRAY_SETTINGS,
-        localized_label(SETTINGS, english).unwrap(),
+        localized_label(SETTINGS, language).unwrap(),
         true,
         None::<&str>,
     )?;
     let version_item = MenuItem::with_id(
         app,
         TRAY_VERSION,
-        if english {
-            format!("LinkRead {version}")
-        } else {
-            format!("版本 {version}")
-        },
+        tr_args(language, "LinkRead {0}", &[&version]),
         false,
         None::<&str>,
     )?;
     let quit = MenuItem::with_id(
         app,
         TRAY_QUIT,
-        if english { "Quit LinkRead" } else { "退出 LinkRead" },
+        tr(language, "Quit LinkRead"),
         update_enabled,
         None::<&str>,
     )?;
@@ -527,15 +461,15 @@ fn build_tray_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<tau
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let state = MenuState {
-        english: system_locale_is_english(),
+        language: system_language().to_owned(),
         ..Default::default()
     };
     build_app_menu(app, &state)
 }
 
-pub fn setup(app: &AppHandle, english: bool) -> tauri::Result<()> {
+pub fn setup(app: &AppHandle, language: String) -> tauri::Result<()> {
     let state = MenuState {
-        english,
+        language,
         ..Default::default()
     };
     {
@@ -563,7 +497,7 @@ fn apply_app_menu_state(app: &AppHandle, state: &MenuState) -> tauri::Result<()>
         let nav_enabled = !state.modal_open;
         let reader_enabled = state.in_reader && !state.modal_open;
         let update_enabled = state.update.phase != "installing";
-        let update_text = update_menu_label(&state.update, state.english);
+        let update_text = update_menu_label(&state.update, Some(state.language.as_str()));
 
         for item in menu.items()? {
             let Some(submenu) = item.as_submenu() else {
@@ -601,14 +535,14 @@ fn apply_tray_state(app: &AppHandle, state: &MenuState, badge_changed: bool) -> 
     Ok(())
 }
 
-pub fn localize(app: &AppHandle, english: bool) -> tauri::Result<()> {
+pub fn localize(app: &AppHandle, language: String) -> tauri::Result<()> {
     let state = {
         let menu_state = app.state::<DesktopMenuState>();
         let mut guard = lock_unpoisoned(&menu_state.0);
-        if guard.english == english {
+        if guard.language == language {
             return Ok(());
         }
-        guard.english = english;
+        guard.language = language;
         guard.clone()
     };
 
@@ -827,10 +761,11 @@ mod tests {
     #[test]
     fn every_menu_item_has_chinese_and_english_labels() {
         for &id in ALL_MENU_IDS {
-            let en = localized_label(id, true).unwrap();
-            let zh = localized_label(id, false).unwrap();
+            let en = localized_label(id, Some("en")).unwrap();
+            let zh = localized_label(id, Some("zh-CN")).unwrap();
             assert!(!en.is_empty(), "missing English label for {id}");
             assert!(!zh.is_empty(), "missing Chinese label for {id}");
+            assert_eq!(localized_label(id, Some("fr")), Some(en));
             assert_ne!(en, zh, "label should differ between locales for {id}");
         }
     }
@@ -842,23 +777,23 @@ mod tests {
             version: Some("0.2.0".into()),
             percent: Some(100),
         };
-        assert_eq!(update_menu_label(&ready, false), "立即升级到 v0.2.0…");
-        assert_eq!(update_menu_label(&ready, true), "Upgrade to v0.2.0 Now…");
+        assert_eq!(update_menu_label(&ready, Some("zh-CN")), "立即升级到 v0.2.0…");
+        assert_eq!(update_menu_label(&ready, Some("en")), "Upgrade to v0.2.0 Now…");
 
         let downloading = MenuUpdateStatus {
             phase: "downloading".into(),
             version: Some("0.2.0".into()),
             percent: Some(42),
         };
-        assert_eq!(update_menu_label(&downloading, false), "正在下载更新 (42%)…");
+        assert_eq!(update_menu_label(&downloading, Some("zh-CN")), "正在下载更新 (42%)…");
         assert_eq!(
-            update_menu_label(&downloading, true),
+            update_menu_label(&downloading, Some("en")),
             "Downloading Update (42%)…"
         );
 
         let idle = MenuUpdateStatus::default();
-        assert_eq!(update_menu_label(&idle, false), "检查更新…");
-        assert_eq!(update_menu_label(&idle, true), "Check for Updates…");
+        assert_eq!(update_menu_label(&idle, Some("zh-CN")), "检查更新…");
+        assert_eq!(update_menu_label(&idle, Some("en")), "Check for Updates…");
     }
 
     #[test]
@@ -876,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_english_reads_saved_language_preference() {
+    fn initial_language_reads_saved_language_preference() {
         let dir = tempfile::tempdir().unwrap();
         crate::durable_state::save_preferences(
             dir.path(),
@@ -886,7 +821,7 @@ mod tests {
             }),
         )
         .unwrap();
-        assert!(initial_english(dir.path()));
+        assert_eq!(initial_language(dir.path()), "en");
 
         crate::durable_state::save_preferences(
             dir.path(),
@@ -896,6 +831,6 @@ mod tests {
             }),
         )
         .unwrap();
-        assert!(!initial_english(dir.path()));
+        assert_eq!(initial_language(dir.path()), "zh-CN");
     }
 }

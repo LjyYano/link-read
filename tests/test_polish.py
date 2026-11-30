@@ -118,6 +118,16 @@ def test_ai_rewriting_or_omission_falls_back_without_losing_lexical_content():
     assert '第0个谜题' in note.analysis.reading_paragraphs[0].text
     assert any(event.stage == 'polish_warning' for event in events)
     assert any(event.stage == 'polish_retry' for event in events)
+    messages = {event.stage: event.message for event in events}
+    assert messages['polish_batch'] == 'Scheduled proofreading batch 1/1 (2 text segments)'
+    assert messages['polish_verify'] == 'Batch 1/1: Result received; checking the original wording'
+    assert messages['polish_retry'] == (
+        'Batch 1/1: The AI changed the wording of 1 paragraphs; adding punctuation again')
+    assert messages['polish_done'] == 'Batch 1/1: Complete'
+    assert messages['polish_warning'] == (
+        'Kept the original subtitles for 1 paragraphs to avoid AI rewriting; no content was removed')
+    assert messages['polish_complete'] == (
+        'Proofreading complete: 1 paragraphs proofread, 1 kept from the original subtitles')
     assert NoteDocument.model_validate_json(note.model_dump_json()) == note
 
 
@@ -143,7 +153,7 @@ def test_invalid_model_block_indexes_produce_a_clear_error():
             obj = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
             obj['blocks'][0]['index'] = 999
             return obj
-    with pytest.raises(ProviderError, match='结构不合法'):
+    with pytest.raises(ProviderError, match='Reading proofreading batch 1/1 has an invalid structure'):
         polish_reading(fixture_note(), WrongIndex())
 
 

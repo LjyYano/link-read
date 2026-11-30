@@ -57,29 +57,29 @@ export function downloadProgressLabel(progress: UpdateDownloadProgress): string 
     return `${formatUpdateBytes(progress.downloadedBytes)} / ${formatUpdateBytes(progress.totalBytes)} (${percent}%)`
   }
   if (progress.downloadedBytes > 0) {
-    return tr("已下载 {0}", formatUpdateBytes(progress.downloadedBytes))
+    return tr("Downloaded {0}", formatUpdateBytes(progress.downloadedBytes))
   }
-  return tr("正在连接下载服务器…")
+  return tr("Connecting to download server…")
 }
 
 export function updateErrorMessage(error: unknown, stage: "download" | "install"): string {
-  if (error === "update_busy") return tr("请等当前任务结束后再安装更新。")
+  if (error === "update_busy") return tr("Wait for your current tasks to finish before installing the update.")
   if (error === "update_verify_failed") {
-    return tr("更新包签名校验未通过，已放弃该文件，请重新检查更新。")
+    return tr("The downloaded update failed signature verification and was discarded. Check for updates again.")
   }
   if (error === "update_not_ready" || error === "update_not_available") {
-    return tr("更新缓存已失效，请重新下载更新。")
+    return tr("The cached update is no longer available. Download the update again.")
   }
   if (stage === "install") {
-    return tr("无法安装更新。请确认 LinkRead 已放在「应用程序」文件夹中。")
+    return tr("Could not install the update. Make sure LinkRead is in the Applications folder.")
   }
-  return tr("无法下载或验证更新，请检查网络后重试。")
+  return tr("Could not download or verify the update. Check your connection and try again.")
 }
 
 export function installBlockerMessage(blocker?: UpdateInstallBlocker): string | undefined {
-  if (blocker === "tasks") return tr("请等当前任务结束后再安装更新。")
-  if (blocker === "unsavedSettings") return tr("设置中有未保存的修改，请先保存或放弃后再升级。")
-  if (blocker === "journal") return tr("正在读取任务记录，请稍候再安装更新。")
+  if (blocker === "tasks") return tr("Wait for your current tasks to finish before installing the update.")
+  if (blocker === "unsavedSettings") return tr("Save or discard your unsaved settings changes before upgrading.")
+  if (blocker === "journal") return tr("Loading task history. Wait a moment before installing the update.")
   return undefined
 }
 
@@ -101,7 +101,7 @@ export function localizedReleaseNotes(notes: string | null | undefined, activeLo
       sections[targetLocale] = body
     }
   }
-  return sections[activeLocale] ?? sections[activeLocale === "zh-CN" ? "en" : "zh-CN"] ?? raw
+  return sections[activeLocale] ?? sections.en ?? sections["zh-CN"] ?? raw
 }
 
 export function menuStatusForUpdate(status: AppUpdateStatus): MenuUpdateStatusPayload {

@@ -38,7 +38,7 @@ def test_duplicate_detects_same_video_even_with_tracking_query(tmp_path):
 
 def test_default_rejects_existing_completed_article(tmp_path):
     make_archive(tmp_path)
-    with pytest.raises(LinkReadError, match="已存在"):
+    with pytest.raises(LinkReadError, match="This article already exists. Confirm regenerating and replacing it"):
         _generate_with_replacement(
             "https://youtu.be/1-Fo8McCD9w", tmp_path, lambda event: None,
             local_file=False, replace=False, provider=None)
@@ -131,7 +131,7 @@ def test_short_bilibili_link_duplicate_check_refuses_external_redirect_without_r
         RedirectResponse(302, target),
         AssertionError(f"Must never issue a request to untrusted redirect target {target}"),
     ])
-    with pytest.raises(UnsupportedSourceError, match="B 站短链接"):
+    with pytest.raises(UnsupportedSourceError, match="Bilibili short link"):
         _duplicate("https://b23.tv/abcdef", tmp_path, local_file=False, session=session)
     assert [url for url, _ in session.calls] == ["https://b23.tv/abcdef"]
     assert session.calls[0][1]["allow_redirects"] is False
@@ -140,7 +140,7 @@ def test_short_bilibili_link_duplicate_check_refuses_external_redirect_without_r
 
 def test_short_bilibili_link_duplicate_check_wraps_network_error(tmp_path):
     session = FakeSession([requests.Timeout("timed out")])
-    with pytest.raises(ExtractionError, match="B 站短链接") as exc_info:
+    with pytest.raises(ExtractionError, match="Bilibili short link") as exc_info:
         _duplicate("https://b23.tv/abcdef", tmp_path, local_file=False, session=session)
     assert isinstance(exc_info.value.__cause__, requests.Timeout)
     assert session.calls[0][1]["allow_redirects"] is False

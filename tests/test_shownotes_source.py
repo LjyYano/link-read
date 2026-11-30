@@ -132,7 +132,7 @@ def test_wrong_episode_metadata_is_rejected_before_asr(monkeypatch, tmp_path):
         raise SubtitleUnavailableError("no captions", source=wrong)
     monkeypatch.setattr(apple, "extract_apple_podcasts", missing)
     monkeypatch.setattr("linkread_desktop.asr.pipeline.transcribe_video", lambda *a, **kw: pytest.fail("must not submit paid ASR"))
-    with pytest.raises(ExtractionError, match="不匹配"):
+    with pytest.raises(ExtractionError, match="does not match"):
         extract(URL, asr=AsrConfig(token="fake"), asr_cache_dir=tmp_path)
 
 
@@ -181,7 +181,7 @@ def test_youtube_original_description_is_kept_and_refresh_never_reads_subtitles(
 def test_youtube_refresh_rejects_metadata_for_another_video(monkeypatch):
     FakeYoutubeDL.info = {"id": "2-Fo8McCD9w", "title": "另一集", "description": "wrong"}
     monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYoutubeDL))
-    with pytest.raises(ExtractionError, match="不匹配"):
+    with pytest.raises(ExtractionError, match="does not match"):
         shownotes_metadata(YOUTUBE_URL)
 
 

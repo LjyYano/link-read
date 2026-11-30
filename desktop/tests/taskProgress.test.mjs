@@ -62,16 +62,17 @@ test("proofreading copy hides dispatch fractions but preserves useful warnings",
 
 test("out-of-order completion and verification show one actual completion count", () => {
   let state = recordProgress(undefined, event("polish_start", "开始校对", 0, 5), 1000)
-  state = recordProgress(state, event("polish_done", "第 3/5 批完成", 1, 5), 1100)
+  state = recordProgress(state, event("polish_done", "Batch 3/5: Complete", 1, 5), 1100)
   assert.equal(progressCaption(state, "等待"), "校对正文 · 已完成 1/5 批")
   assert.equal(progressDetail(state, "等待"), "一批内容已处理完成")
-  assert.equal(state.history.at(-1).message, "第 3/5 批完成")
-  state = recordProgress(state, event("polish_verify", "第 5/5 批已收到结果，正在核对原文文字"), 1200)
+  assert.equal(state.history.at(-1).message, "Batch 3/5: Complete")
+  state = recordProgress(state, event("polish_verify", "Batch 5/5: Result received; checking the original wording"), 1200)
   assert.equal(progressCaption(state, "等待"), "校对正文 · 已完成 1/5 批")
   assert.equal(progressDetail(state, "等待"), "已收到结果，正在核对原文文字")
-  state = recordProgress(state, event("polish_retry", "第 5/5 批中有 2 段被 AI 改动了文字，正在重新补标点"), 1300)
+  state = recordProgress(state, event("polish_retry", "Batch 5/5: The AI changed the wording of 2 paragraphs; adding punctuation again"), 1300)
   assert.equal(progressDetail(state, "等待"), "有 2 段被 AI 改动了文字，正在重新补标点")
-  assert.equal(state.history.at(-1).message, "第 5/5 批中有 2 段被 AI 改动了文字，正在重新补标点")
+  assert.equal(state.history.at(-1).message, "Batch 5/5: The AI changed the wording of 2 paragraphs; adding punctuation again")
+  assert.equal(progressDetail(undefined, "Batch 3/5: Analysis complete"), "一批内容已处理完成")
   assert.equal(progressDetail(undefined, "第 3/5 块提炼完成"), "一批内容已处理完成")
 })
 

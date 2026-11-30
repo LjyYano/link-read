@@ -71,11 +71,11 @@ def test_desktop_generation_steps_reuse_and_exports(tmp_path, monkeypatch, capsy
     assert status == 0 and output[0]["type"] == "markdown" and raw.source.title in output[0]["text"]
     ai_calls = list(provider.calls)
     status, repeated = invoke(monkeypatch, capsys, library, "generate", source)
-    assert status == 1 and "已存在" in repeated[-1]["message"]
+    assert status == 1 and "This article already exists. Confirm regenerating and replacing it" in repeated[-1]["message"]
     assert extract_calls == [source] and provider.calls == ai_calls
     original_note = path.with_name("note.json").read_bytes()
     status, imported = invoke(monkeypatch, capsys, library, "generate", "--local-file", str(path.with_name("transcript.json")))
-    assert status == 1 and "已存在" in imported[-1]["message"]
+    assert status == 1 and "This article already exists. Confirm regenerating and replacing it" in imported[-1]["message"]
     assert path.with_name("note.json").read_bytes() == original_note
     assert 'id="tab-summary"' in path.with_name(".reader.html").read_text()
     assert extract_calls == [source] and provider.calls == ai_calls
@@ -158,6 +158,6 @@ def test_desktop_imports_subtitles_via_ai(tmp_path, monkeypatch, capsys, suffix,
 def test_desktop_local_argument_rejects_non_files_and_urls(tmp_path, monkeypatch, capsys):
     for source in ("captions.srt", "https://youtu.be/1-Fo8McCD9w", str(tmp_path)):
         status, events = invoke(monkeypatch, capsys, tmp_path, "generate", "--local-file", source)
-        assert status == 1 and events == [{"type": "error", "message": "找不到字幕文件，请重新选择",
+        assert status == 1 and events == [{"type": "error", "message": "Subtitle file not found. Select it again.",
             "code": "source_missing", "stage": "extract", "retryable": False, "action": "source"}]
     assert not list(tmp_path.iterdir())

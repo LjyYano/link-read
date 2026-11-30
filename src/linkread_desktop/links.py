@@ -30,7 +30,7 @@ def pasted_url(source: str) -> str:
     text = _AMPERSAND_ENTITY.sub("&", _ESCAPES.sub(r"\1", text))
     matches = list(dict.fromkeys(m.group().rstrip(").,;!，。；！）'") for m in _URL.finditer(text)))
     if len(matches) > 1:
-        raise UnsupportedSourceError("检测到多个链接，请一次提交一个视频或播客单集")
+        raise UnsupportedSourceError("Multiple links detected. Submit one video or podcast episode at a time")
     return matches[0] if matches else text
 
 
@@ -43,13 +43,13 @@ def _parsed(source: str):
             raise ValueError()
         return parsed
     except ValueError as exc:
-        raise UnsupportedSourceError("请输入 YouTube、B 站视频或 Apple Podcasts 单集 HTTPS 链接") from exc
+        raise UnsupportedSourceError("Enter an HTTPS link to a YouTube video, a Bilibili video, or an Apple Podcasts episode") from exc
 
 
 def _clean_path(path: str) -> list[str]:
     trimmed = path[:-1] if path.endswith("/") else path
     if "//" in trimmed:
-        raise UnsupportedSourceError("链接路径包含多余的斜杠")
+        raise UnsupportedSourceError("The link path contains extra slashes")
     return [segment for segment in trimmed.split("/") if segment]
 
 
@@ -57,37 +57,37 @@ def apple_podcast_ids(source: str) -> tuple[str, str, str]:
     """Return show ID, episode ID and storefront; never guess an episode from a show."""
     p = _parsed(source)
     if "//" in p.path or any(unquote(part) in {".", ".."} for part in p.path.split("/")):
-        raise UnsupportedSourceError("播客链接不能包含相对或空路径")
+        raise UnsupportedSourceError("The podcast link cannot contain relative or empty path segments")
     match = re.fullmatch(r"/(?:(?P<country>[A-Za-z]{2})/)?podcast/(?:[^/]+/)?id(?P<show>[1-9][0-9]{0,19})/?", p.path)
     episodes = parse_qs(p.query, keep_blank_values=True).get("i", [])
     if (p.hostname not in APPLE_PODCAST_HOSTS or match is None or len(episodes) != 1
             or not re.fullmatch(r"[1-9][0-9]{0,19}", episodes[0])):
-        raise UnsupportedSourceError("请分享 Apple Podcasts 的单集链接（包含 i=单集编号），暂不支持整档节目")
+        raise UnsupportedSourceError("Share an Apple Podcasts episode link (including i=episode ID). Entire shows are not supported yet")
     return match.group("show"), episodes[0], (match.group("country") or "us").lower()
 
 
 def bilibili_part(source: str) -> tuple[str, int]:
     p = _parsed(source)
     if p.hostname not in BILIBILI_HOSTS:
-        raise UnsupportedSourceError("不是受支持的 B 站视频链接")
+        raise UnsupportedSourceError("Not a supported Bilibili video link")
     if "//" in p.path:
-        raise UnsupportedSourceError("B 站链接路径无效")
+        raise UnsupportedSourceError("The Bilibili link path is invalid")
     query = parse_qs(p.query, keep_blank_values=True)
     path = re.fullmatch(r"/video/(BV[0-9A-Za-z]{10})/?", p.path)
     ids = query.get("bvid", [])
     if path:
         bvid = path.group(1)
         if ids and (len(ids) != 1 or ids[0] != bvid):
-            raise UnsupportedSourceError("B 站链接包含冲突的视频编号")
+            raise UnsupportedSourceError("The Bilibili link contains conflicting video IDs")
     elif p.path.rstrip("/") in {"/list/watchlater", "/medialist/play/watchlater"}:
         if len(ids) != 1 or not BVID.fullmatch(ids[0]):
-            raise UnsupportedSourceError("稍后再看链接需要包含唯一且有效的 bvid 参数")
+            raise UnsupportedSourceError("A Watch later link must include exactly one valid bvid parameter")
         bvid = ids[0]
     else:
-        raise UnsupportedSourceError("需要 B 站 BV 视频链接，或带 bvid 参数的稍后再看链接")
+        raise UnsupportedSourceError("A Bilibili BV video link, or a Watch later link with a bvid parameter, is required")
     pages = query.get("p", ["1"])
     if len(pages) != 1 or not re.fullmatch(r"[0-9]{1,4}", pages[0]) or not 1 <= int(pages[0]) <= 1000:
-        raise UnsupportedSourceError("B 站分 P 参数需为 1–1000 的整数")
+        raise UnsupportedSourceError("The Bilibili part (p) parameter must be an integer from 1 to 1000")
     return bvid, int(pages[0])
 
 
@@ -102,7 +102,7 @@ def canonical_link(source: str) -> str:
         return f"https://www.bilibili.com/video/{bvid}?p={part}"
     if p.hostname in SHORT_HOSTS:
         if "//" in p.path or not re.fullmatch(r"/[A-Za-z0-9_-]{1,64}/?", p.path):
-            raise UnsupportedSourceError("B 站短链接格式不正确")
+            raise UnsupportedSourceError("The Bilibili short link format is incorrect")
         return f"https://b23.tv/{p.path.strip('/')}"
     path = _clean_path(p.path)
     if p.hostname in {"youtu.be", "www.youtu.be"} and len(path) == 1:
@@ -115,5 +115,5 @@ def canonical_link(source: str) -> str:
     else:
         video = ""
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
-        raise UnsupportedSourceError("YouTube 需要单个视频链接，不能是整张播放列表")
+        raise UnsupportedSourceError("YouTube needs a single video link, not an entire playlist")
     return f"https://www.youtube.com/watch?v={video}"

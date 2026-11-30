@@ -274,7 +274,7 @@ if a < b and c > d
     parsed = parse_srt_vtt(vtt)
     assert [(s.start_ms, s.text) for s in parsed] == [(1000, "if a < b and c > d"), (2000, "kept")]
 
-    with pytest.raises(ExtractionError, match="早于"):
+    with pytest.raises(ExtractionError, match=r"Subtitle end time is earlier than its start time: .+?"):
         parse_srt_vtt("1\n00:00:05,000 --> 00:00:02,000\nreversed\n")
 
     with pytest.raises(ExtractionError):

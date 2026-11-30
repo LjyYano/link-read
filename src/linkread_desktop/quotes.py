@@ -29,16 +29,16 @@ class QuoteCard(BaseModel):
     def validate_emphasis(self) -> "QuoteCard":
         for phrase in self.bold + self.red:
             if not lexical_content(phrase) or (phrase not in self.front and phrase not in self.back):
-                raise ValueError("加粗和标红必须引用卡片里的连续原文")
+                raise ValueError("Emphasis must quote continuous original text from the card")
         return self
 
     def verify_source(self, document: TranscriptDocument) -> None:
         start, end = self.start_segment_index, self.end_segment_index
         if not start <= end < len(document.segments) or end - start > MAX_HIGHLIGHT_SPAN:
-            raise ValueError("金句字幕索引超出范围")
+            raise ValueError("A quote subtitle index is out of range")
         if (lexical_content(self.front) != lexical_content(cue_text(document, start, end)) or
                 lexical_content(self.back) != lexical_content(cue_text(document, *context_bounds(document, start, end)))):
-            raise ValueError("金句或上下文与原始字幕不一致")
+            raise ValueError("A quote or its context does not match the original subtitles")
 
 
 class QuoteCards(BaseModel):
@@ -51,5 +51,5 @@ class QuoteCards(BaseModel):
         for card in self.cards:
             card.verify_source(document)
             if card.start_segment_index <= previous_end:
-                raise ValueError("金句选段必须按顺序排列且互不重叠")
+                raise ValueError("Quote excerpts must be in order and must not overlap")
             previous_end = card.end_segment_index

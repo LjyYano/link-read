@@ -24,25 +24,25 @@ fn unavailable(state: &'static str, path: Option<PathBuf>, message: &str) -> Ffm
 
 pub async fn check(custom: &str, paths: Vec<PathBuf>) -> FfmpegStatus {
     if !valid_custom_path(custom) {
-        return unavailable("invalid", None, "请选择 FFmpeg 程序的完整路径");
+        return unavailable("invalid", None, "Select the full path to the FFmpeg executable.");
     }
     let candidate = if custom.is_empty() {
         paths.into_iter().map(|path| path.join("ffmpeg")).find(|path| super::executable_file(path))
     } else { Some(PathBuf::from(custom)) };
     let Some(path) = candidate else {
-        return unavailable("missing", None, "未找到 FFmpeg，可选择已有程序或查看获取指引");
+        return unavailable("missing", None, "FFmpeg was not found. Choose an installed executable or view the download instructions.");
     };
     if !super::executable_file(&path) {
-        return unavailable("invalid", Some(path), "所选文件不存在或没有执行权限，请重新选择 FFmpeg 程序");
+        return unavailable("invalid", Some(path), "The file is missing or cannot be executed. Select an FFmpeg executable.");
     }
     // Resolve common Homebrew and user-created symlinks, retaining the actual
     // executable identity rather than expanding or interpreting a shell string.
     let path = match path.canonicalize() {
         Ok(path) => path,
-        Err(_) => return unavailable("invalid", Some(path), "无法访问所选 FFmpeg 程序"),
+        Err(_) => return unavailable("invalid", Some(path), "Could not access the selected FFmpeg program"),
     };
     match version(&path, Duration::from_secs(5)).await {
-        Ok(version) => FfmpegStatus { state: "ready", path: Some(path), version: Some(version), message: "本地检查通过".into() },
+        Ok(version) => FfmpegStatus { state: "ready", path: Some(path), version: Some(version), message: "Local check passed".into() },
         Err(message) => unavailable("invalid", Some(path), &message),
     }
 }
@@ -51,21 +51,21 @@ async fn version(path: &Path, deadline: Duration) -> Result<String, String> {
     let mut command = Command::new(path);
     command.arg("-version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     command.as_std_mut().process_group(0);
-    let mut child = command.spawn().map_err(|_| "无法运行 FFmpeg，请检查程序架构、执行权限或 macOS 安全性提示".to_owned())?;
+    let mut child = command.spawn().map_err(|_| "Could not run FFmpeg. Check its architecture, execute permission, or the macOS security prompt".to_owned())?;
     let mut group = super::QueryProcessGroup(child.id().map(|id| id as i32));
-    let stdout = child.stdout.take().ok_or("无法读取 FFmpeg 版本")?;
+    let stdout = child.stdout.take().ok_or("Could not read the FFmpeg version")?;
     let output = tokio::time::timeout(deadline, async {
         let mut output = Vec::new();
-        stdout.take(VERSION_LIMIT + 1).read_to_end(&mut output).await.map_err(|_| "无法读取 FFmpeg 版本".to_owned())?;
-        if output.len() as u64 > VERSION_LIMIT { return Err("程序返回了异常的版本信息，请重新选择 FFmpeg".to_owned()); }
-        let status = child.wait().await.map_err(|_| "无法检查 FFmpeg 运行状态".to_owned())?;
-        if !status.success() { return Err("FFmpeg 未能正常运行，请检查程序架构、执行权限或 macOS 安全性提示".to_owned()); }
-        let text = std::str::from_utf8(&output).map_err(|_| "所选程序未返回有效的 FFmpeg 版本".to_owned())?;
+        stdout.take(VERSION_LIMIT + 1).read_to_end(&mut output).await.map_err(|_| "Could not read the FFmpeg version".to_owned())?;
+        if output.len() as u64 > VERSION_LIMIT { return Err("The program returned unexpected version output. Select the FFmpeg executable again".to_owned()); }
+        let status = child.wait().await.map_err(|_| "Could not check the FFmpeg status".to_owned())?;
+        if !status.success() { return Err("FFmpeg did not run correctly. Check its architecture, execute permission, or the macOS security prompt".to_owned()); }
+        let text = std::str::from_utf8(&output).map_err(|_| "The program returned no valid FFmpeg version".to_owned())?;
         let first = text.lines().next().unwrap_or_default().trim();
         let version = first.strip_prefix("ffmpeg version ").and_then(|value| value.split_whitespace().next())
             .filter(|value| !value.is_empty() && value.len() <= 128 && value.chars().all(|c| c.is_ascii_graphic()));
-        version.map(str::to_owned).ok_or_else(|| "所选程序不是可用的 FFmpeg，请重新选择".to_owned())
-    }).await.map_err(|_| "FFmpeg 本地检查超时，请重新选择可运行的程序".to_owned())??;
+        version.map(str::to_owned).ok_or_else(|| "The selected program is not a working FFmpeg executable.".to_owned())
+    }).await.map_err(|_| "The local FFmpeg check timed out. Select a program that runs".to_owned())??;
     group.disarm();
     Ok(output)
 }
@@ -117,9 +117,9 @@ mod tests {
         executable(folder.path(), "printf 'ffmpeg version 8.0\\n'; exit 1");
         assert_eq!(check(path.to_str().unwrap(), vec![]).await.state, "invalid");
         executable(folder.path(), "while :; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; done");
-        assert!(version(&path, Duration::from_secs(2)).await.unwrap_err().contains("异常"));
+        assert!(version(&path, Duration::from_secs(2)).await.unwrap_err().contains("unexpected version output"));
         executable(folder.path(), "sleep 10");
-        assert!(version(&path, Duration::from_millis(20)).await.unwrap_err().contains("超时"));
+        assert!(version(&path, Duration::from_millis(20)).await.unwrap_err().contains("timed out"));
       });
     }
 }

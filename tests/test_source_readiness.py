@@ -62,7 +62,7 @@ def test_no_captions_never_submits_asr_or_downloads_audio(monkeypatch):
     result = readiness.check_source(URL)
     assert result["status"] == "needs_asr"
     assert [url for url, _ in session.calls] == [URL]
-    assert "仍会检查音频" in result["message"]
+    assert "No readable public subtitles were found; speech recognition can be enabled. Audio availability is still checked during generation, and this check downloaded no audio." in result["message"]
 
 
 def test_bilibili_subtitle_login_allows_asr_during_generation_only(monkeypatch):

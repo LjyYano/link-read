@@ -61,7 +61,7 @@ export function CliModelPicker({
     const trimmed = query.trim()
     const normalized = trimmed.toLowerCase()
     const list: PickerItem[] = []
-    const defaultLabel = tr("CLI 默认")
+    const defaultLabel = tr("CLI default")
     const matchesDefault = !normalized
       || defaultLabel.toLowerCase().includes(normalized)
       || "default".includes(normalized)
@@ -72,7 +72,7 @@ export function CliModelPicker({
         id: "",
         label: defaultLabel,
         meta: defaultModelHint,
-        title: defaultModelHint ? tr("跟随 CLI 默认模型（{0}）", defaultModelHint) : tr("跟随 CLI 默认模型"),
+        title: defaultModelHint ? tr("Use CLI default model ({0})", defaultModelHint) : tr("Use CLI default model"),
       })
     }
     const filtered = filterCliModels(catalog.models, query, value.model)
@@ -86,7 +86,7 @@ export function CliModelPicker({
     if (trimmed && isValidCliModel(trimmed) && !list.some(item => item.id === trimmed)) {
       list.push({
         id: trimmed,
-        label: tr("使用模型 “{0}”", trimmed),
+        label: tr("Use “{0}”", trimmed),
         title: trimmed,
         isCustom: true,
       })
@@ -175,14 +175,14 @@ export function CliModelPicker({
     : undefined
   const triggerLabel = value.model
     ? (selectedOption?.label ?? value.model)
-    : tr("CLI 默认")
+    : tr("CLI default")
   const triggerMeta = !value.model ? defaultModelHint : undefined
   const effortOptions: CliReasoningEffort[] = ["", ...efforts]
   const hasCachedModels = catalog.source === "cli"
   const catalogNotice = catalogStatus === "loading"
-    ? tr(hasCachedModels ? "正在刷新模型列表…" : "正在读取 CLI 模型列表…")
-    : tr(hasCachedModels ? "刷新失败，显示上次获取的模型列表。"
-      : "暂时无法读取模型列表。仍可使用 CLI 默认或输入模型 ID。")
+    ? tr(hasCachedModels ? "Refreshing the model list…" : "Loading models from the CLI…")
+    : tr(hasCachedModels ? "Refresh failed. Showing the last model list."
+      : "The model list is unavailable. Use the CLI default or enter a model ID.")
 
   return (
     <div ref={containerRef} className="cli-model-picker">
@@ -226,16 +226,16 @@ export function CliModelPicker({
               value={query}
               autoComplete="off"
               spellCheck={false}
-              placeholder={tr("搜索模型…")}
-              aria-label={tr("搜索模型")}
+              placeholder={tr("Search models...")}
+              aria-label={tr("Search models")}
               onChange={event => setQuery(event.target.value)}
               onKeyDown={onSearchKeyDown}
             />
             {onRefresh && <button
               type="button"
               className="cli-model-refresh"
-              aria-label={tr("刷新模型列表")}
-              title={tr("刷新模型列表")}
+              aria-label={tr("Refresh model list")}
+              title={tr("Refresh model list")}
               disabled={catalogStatus === "loading"}
               onClick={() => {
                 searchRef.current?.focus({ preventScroll: true })
@@ -247,7 +247,7 @@ export function CliModelPicker({
           </div>
 
           {catalogStatus && <p className="cli-model-catalog-status" role="status">{catalogNotice}</p>}
-          <div ref={listRef} id={listboxId} className="cli-model-list" role="listbox" aria-label={tr("选择模型")}>
+          <div ref={listRef} id={listboxId} className="cli-model-list" role="listbox" aria-label={tr("Select model")}>
             {items.length > 0 ? items.map((item, index) => {
               const selected = item.id === value.model
               const active = index === activeIndex
@@ -276,13 +276,13 @@ export function CliModelPicker({
                 </button>
               )
             }) : (
-              <div className="cli-model-empty">{tr("没有匹配的模型")}</div>
+              <div className="cli-model-empty">{tr("No matching models")}</div>
             )}
           </div>
 
           <div className="cli-model-effort">
-            <span className="cli-model-effort-label">{tr("思考深度")}</span>
-            <div className="cli-model-effort-options" role="radiogroup" aria-label={tr("思考深度")}>
+            <span className="cli-model-effort-label">{tr("Effort")}</span>
+            <div className="cli-model-effort-options" role="radiogroup" aria-label={tr("Effort")}>
               {effortOptions.map(level => {
                 const selected = value.reasoningEffort === level
                 return (

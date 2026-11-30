@@ -174,12 +174,12 @@ def load_edition(folder: Path, document: TranscriptDocument) -> ReadingEdition |
     if not path.exists() and not path.is_symlink():
         return None
     if path.is_symlink() or not path.is_file():
-        raise LinkReadError("阅读语言文件不可用", code="cache_invalid")
+        raise LinkReadError("The reading edition file is unavailable", code="cache_invalid")
     try:
         edition = ReadingEdition.model_validate_json(path.read_text(encoding="utf-8"))
         edition.verify(document)
     except ValueError as error:
-        raise LinkReadError("阅读语言数据与原始字幕不匹配", code="cache_invalid") from error
+        raise LinkReadError("The reading edition does not match the original subtitles", code="cache_invalid") from error
     return edition
 
 
@@ -233,10 +233,10 @@ def prepare_edition(
     cues = None
     if language != "original" and _needs_translation(document, language):
         if not 1000 <= max_chars <= 50000:
-            raise LinkReadError("--max-chars 需要在 1000 到 50000 之间", code="configuration_invalid")
+            raise LinkReadError("--max-chars must be between 1000 and 50000", code="configuration_invalid")
         batches = list(_batches(document, max_chars))
         total = len(batches)
-        report(progress, "translation_start", "正在翻译完整字幕", completed=0, total=total)
+        report(progress, "translation_start", "Translating the complete transcript", completed=0, total=total)
 
         def process(_position, batch):
             data = [[index, text] for index, (_, text) in enumerate(batch)]
@@ -260,10 +260,10 @@ def prepare_edition(
                 return validated_call(provider, prompt, _Batch.model_json_schema(), validate,
                     timeout_seconds=timeout_seconds, cache_dir=cache_dir, stage="translation", cancel=cancel)
             except (ValueError, ValidationError) as error:
-                raise ProviderError("字幕翻译结果缺失或索引无效", code="model_output_invalid", stage="translation") from error
+                raise ProviderError("The subtitle translation is missing or has invalid indexes", code="model_output_invalid", stage="translation") from error
 
         def completed(_position, count):
-            report(progress, "translation_done", f"已翻译 {count}/{total} 批字幕", completed=count, total=total)
+            report(progress, "translation_done", f"Translated {count}/{total} subtitle batches", completed=count, total=total)
 
         fragments = [[] for _ in document.segments]
         for batch in ordered_batches(batches, process, workers=workers, on_complete=completed, cancel=cancel):

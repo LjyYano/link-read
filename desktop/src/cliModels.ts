@@ -124,7 +124,7 @@ export function builtinCliCatalog(provider: CliProvider): CliModelCatalog {
 
 export function effortShortLabel(effort: CliReasoningEffort): string {
   switch (effort) {
-    case "": return tr("默认")
+    case "": return tr("Auto")
     case "minimal": return "Min"
     case "low": return "Low"
     case "medium": return "Med"
@@ -137,14 +137,14 @@ export function effortShortLabel(effort: CliReasoningEffort): string {
 
 export function effortDescription(effort: CliReasoningEffort): string {
   switch (effort) {
-    case "": return tr("跟随 CLI 默认思考深度")
-    case "minimal": return tr("极简思考，速度最快")
-    case "low": return tr("轻度思考，响应较快")
-    case "medium": return tr("平衡响应速度与分析深度")
-    case "high": return tr("更深入的推理与整理")
-    case "xhigh": return tr("极高思考深度，适合复杂内容")
-    case "max": return tr("最大思考深度")
-    case "ultra": return tr("最高思考深度")
+    case "": return tr("Use CLI default effort")
+    case "minimal": return tr("Minimal reasoning, fastest responses")
+    case "low": return tr("Lighter reasoning, faster responses")
+    case "medium": return tr("Balanced speed and reasoning depth")
+    case "high": return tr("Deeper reasoning and analysis")
+    case "xhigh": return tr("Extra high reasoning depth for complex content")
+    case "max": return tr("Maximum reasoning depth")
+    case "ultra": return tr("Ultra reasoning depth")
   }
 }
 

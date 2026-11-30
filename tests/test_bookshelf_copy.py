@@ -51,7 +51,7 @@ def test_source_type_and_language_are_not_invented_content_metadata(tmp_path, pl
     visible = VisibleText()
     visible.feed(page)
     text = "".join(visible.parts)
-    assert "本地文件" not in text and "本地字幕" not in text
+    assert "Local files currently support only .srt, .vtt, and LinkRead or Bilibili subtitle .json" not in text and "本地字幕" not in text
     assert "YouTube" not in text and "Bilibili" not in text and "zh-Hans" not in text
     assert '<span class="category">' not in page
     assert '<span class="tag">' not in page

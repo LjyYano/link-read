@@ -51,7 +51,7 @@ def oss_https(url: str) -> str:
     if (p.scheme != "https" or p.username or p.password or p.port
             or not re.fullmatch(r"[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com", p.hostname or "")
             or "-internal." in (p.hostname or "")):
-        raise AsrError("百炼返回了非预期的存储地址，已停止请求")
+        raise AsrError("Model Studio returned an unexpected storage address. The request was stopped")
     return url
 
 
@@ -74,9 +74,9 @@ def segments_from_result(data: dict, *, allow_empty: bool = False) -> list[Trans
                     raise ValueError()
                 segments.append(TranscriptSegment(start_ms=a, end_ms=b, text=text))
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
-        raise AsrError("语音识别返回了无效的句子时间戳") from exc
+        raise AsrError("Speech recognition returned invalid sentence timestamps") from exc
     if not segments and not allow_empty:
-        raise AsrError("语音识别没有返回可用语句；可能没有人声或音频格式不受支持")
+        raise AsrError("Speech recognition returned no usable sentences; there may be no speech or the audio format is unsupported")
     return sorted(segments, key=lambda x: (x.start_ms, x.end_ms if x.end_ms is not None else x.start_ms))
 
 
@@ -130,13 +130,13 @@ class BailianAsr:
             response = self.http.request(method, url, headers=headers, timeout=(10, 60),
                                          allow_redirects=False, **kwargs)
         except requests.RequestException as exc:
-            raise AsrError("语音服务网络请求失败，请检查网络后重试", code="network_error", retryable=True, action="retry") from exc
+            raise AsrError("The speech service network request failed. Check the network and try again", code="network_error", retryable=True, action="retry") from exc
         if not 200 <= response.status_code < 300:
             status = response.status_code
-            messages = {401: "语音识别 Token 无效", 403: "没有访问语音模型的权限",
-                        429: "语音识别额度不足或请求过于频繁"}
+            messages = {401: "The speech recognition Token is invalid", 403: "No permission to access the speech model",
+                        429: "Speech recognition quota is insufficient or requests are too frequent"}
             response.close()
-            raise AsrHttpError(messages.get(status, f"语音服务返回 HTTP {status}，请检查 ASR 设置"), status)
+            raise AsrHttpError(messages.get(status, f"The speech service returned HTTP {status}. Check the ASR settings"), status)
         return response
 
     def _json(self, method: str, url: str, **kwargs) -> dict:
@@ -146,7 +146,7 @@ class BailianAsr:
             if headers and hasattr(headers, "get"):
                 raw_length = headers.get("Content-Length")
                 if isinstance(raw_length, str) and raw_length.strip().isdigit() and int(raw_length.strip()) > MAX_ASR_JSON_BYTES:
-                    raise AsrError("语音识别返回结果超过大小上限，已停止读取")
+                    raise AsrError("The speech recognition result exceeds the size limit. Reading stopped")
             if isinstance(response, requests.Response):
                 chunks: list[bytes] = []
                 total = 0
@@ -155,7 +155,7 @@ class BailianAsr:
                         continue
                     total += len(chunk)
                     if total > MAX_ASR_JSON_BYTES:
-                        raise AsrError("语音识别返回结果超过大小上限，已停止读取")
+                        raise AsrError("The speech recognition result exceeds the size limit. Reading stopped")
                     chunks.append(chunk)
                 data = json.loads(b"".join(chunks).decode("utf-8"))
             else:
@@ -166,15 +166,15 @@ class BailianAsr:
         except AsrError:
             raise
         except (ValueError, UnicodeError) as exc:
-            raise AsrError("语音服务没有返回有效的 JSON") from exc
+            raise AsrError("The speech service did not return valid JSON") from exc
         finally:
             response.close()
 
     @error_operation("upload")
     def upload(self, audio: Path, progress=None) -> str:
         if not 0 < audio.stat().st_size <= MAX_AUDIO_BYTES:
-            raise AsrError("音频为空或超过当前 200 MB 上传上限")
-        report(progress, "asr_upload", "正在上传音频至百炼临时存储")
+            raise AsrError("The audio is empty or exceeds the current 200 MB upload limit")
+        report(progress, "asr_upload", "Uploading audio to Model Studio temporary storage")
         upload_root = (
             "https://dashscope-intl.aliyuncs.com/api/v1"
             if urlsplit(self.base).hostname == "dashscope-intl.aliyuncs.com"
@@ -186,21 +186,21 @@ class BailianAsr:
             host = oss_https(policy["upload_host"])
             limit = float(policy.get("max_file_size_mb", 1024)) * 1024 * 1024
             if audio.stat().st_size > limit:
-                raise AsrError("音频超过此模型的上传大小限制")
+                raise AsrError("The audio exceeds this model's upload size limit")
             key = policy["upload_dir"].rstrip("/") + "/" + uuid4().hex + audio.suffix
             fields = {"OSSAccessKeyId": policy["oss_access_key_id"], "Signature": policy["signature"],
                       "policy": policy["policy"], "x-oss-object-acl": policy["x_oss_object_acl"],
                       "x-oss-forbid-overwrite": policy["x_oss_forbid_overwrite"],
                       "key": key, "success_action_status": "200"}
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
-            raise AsrError("语音服务返回了无效的上传凭证") from exc
+            raise AsrError("The speech service returned an invalid upload credential") from exc
         body = MultipartBody(fields, audio)
         try:
             self._request("POST", host, authorized=False, data=body,
                           headers={"Content-Type": body.content_type, "Content-Length": str(len(body))}).close()
         finally:
             body.close()
-        report(progress, "asr_upload_done", "音频上传完成")
+        report(progress, "asr_upload_done", "Audio upload complete")
         return "oss://" + key
 
     @error_operation("asr")
@@ -212,29 +212,29 @@ class BailianAsr:
                                                 "timestamp_alignment_enabled": True}})
         task_id = value.get("output", {}).get("task_id")
         if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{8,100}", task_id):
-            raise AsrError("语音服务未返回任务编号；请检查模型与 Token 权限")
+            raise AsrError("The speech service returned no task ID. Check the model and Token permissions")
         return task_id
 
     @error_operation("asr")
     def wait(self, task_id: str, *, progress=None, timeout=1800, poll_seconds=5, cancel: Event | None = None) -> dict:
         deadline = time.monotonic() + timeout
         if not re.fullmatch(r"[A-Za-z0-9-]{8,100}", task_id):
-            raise AsrError("缓存中的语音任务编号无效")
+            raise AsrError("The cached speech task ID is invalid")
         transient_errors = 0
         while time.monotonic() < deadline:
             if cancel is not None and cancel.is_set():
-                raise AsrError("生成已取消", code="cancelled")
+                raise AsrError("Generation was cancelled", code="cancelled")
             try:
                 output = self._json("GET", self.base + "/tasks/" + task_id).get("output", {})
                 if not isinstance(output, dict):
-                    raise AsrError("语音服务未返回有效任务状态")
+                    raise AsrError("The speech service returned no valid task status")
                 status = output.get("task_status")
                 if status == "SUCCEEDED":
                     results = output.get("results", [])
                     if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict) or results[0].get("subtask_status") != "SUCCEEDED":
-                        raise AsrTaskFailed("语音文件转写失败，请检查音频是否完整、可访问")
+                        raise AsrTaskFailed("Transcribing the audio file failed. Check that the audio is complete and accessible")
                     url = oss_https(results[0].get("transcription_url", ""))
-                    report(progress, "asr_result", "转写完成，正在读取带时间戳的识别结果")
+                    report(progress, "asr_result", "Transcription complete. Reading the recognized result with timestamps")
                     return self._json("GET", url, authorized=False)
                 transient_errors = 0
             except AsrError as exc:
@@ -247,19 +247,19 @@ class BailianAsr:
                 delay = min(remaining, float(poll_seconds) * min(3, transient_errors))
                 if cancel is not None:
                     if cancel.wait(delay):
-                        raise AsrError("生成已取消", code="cancelled")
+                        raise AsrError("Generation was cancelled", code="cancelled")
                 else:
                     time.sleep(delay)
                 continue
             if status not in {"PENDING", "RUNNING"}:
-                raise AsrTaskFailed("语音识别任务失败或已过期；再次点击重试将重新提交转写")
-            report(progress, "asr_wait", "语音识别排队中" if status == "PENDING" else "正在语音识别，等待百炼返回完整结果")
+                raise AsrTaskFailed("The speech recognition job failed or expired. Retrying again will resubmit the transcription")
+            report(progress, "asr_wait", "Speech recognition job queued" if status == "PENDING" else "Speech recognition is running. Waiting for the complete result from Model Studio")
             if cancel is not None:
                 if cancel.wait(poll_seconds):
-                    raise AsrError("生成已取消", code="cancelled")
+                    raise AsrError("Generation was cancelled", code="cancelled")
             else:
                 time.sleep(poll_seconds)
-        raise AsrError("语音识别等待超时，云端任务已保留；重试会继续查询，不会重新计费提交", code="asr_wait_timeout", retryable=True, action="retry")
+        raise AsrError("Waiting for speech recognition timed out. The cloud job was kept; retrying continues polling it without a new billed submission", code="asr_wait_timeout", retryable=True, action="retry")
 
     @error_operation("asr")
     def transcribe(
@@ -268,10 +268,10 @@ class BailianAsr:
         state = json.loads(state_file.read_text()) if state_file.is_file() else {}
         task = state.get("task_id")
         if task:
-            report(progress, "asr_resume", "继续查询已提交的语音任务，不重复上传")
+            report(progress, "asr_resume", "Continuing to poll the submitted speech job without uploading again")
         else:
             if state.get("submitting"):
-                raise AsrError("上次提交语音任务的结果未确认，为避免重复计费已停止。请在百炼控制台核对任务后清除此任务的 ASR 缓存", code="asr_submission_unknown")
+                raise AsrError("The previous speech job submission was not confirmed, so processing stopped to avoid duplicate charges. Check the job in the Model Studio console, then clear the ASR cache for this task", code="asr_submission_unknown")
             remote = state.get("audio_url")
             if not remote or time.time() - state.get("uploaded_at", 0) > 46 * 3600:
                 remote = self.upload(audio, progress)
@@ -280,7 +280,7 @@ class BailianAsr:
             # A timeout during POST is ambiguous; do not automatically POST again.
             state["submitting"] = True
             write_text(state_file, json.dumps(state))
-            report(progress, "asr_submit", "正在提交语音识别任务")
+            report(progress, "asr_submit", "Submitting the speech recognition job")
             try:
                 task = self.submit(remote)
             except AsrHttpError as exc:
@@ -292,7 +292,7 @@ class BailianAsr:
                     exc.code, exc.retryable, exc.action = "asr_submission_unknown", False, "details"
                 raise
             except AsrError as exc:
-                raise AsrError("提交语音任务的结果未确认，已保留记录以避免重复计费；请先核对云端任务",
+                raise AsrError("The speech job submission was not confirmed. The record was kept to avoid duplicate charges; check the cloud job first",
                                code="asr_submission_unknown") from exc
             state.update(task_id=task, submitting=False)
             write_text(state_file, json.dumps(state))
@@ -305,7 +305,7 @@ class BailianAsr:
             write_text(state_file, json.dumps(state))
             raise
         segments = segments_from_result(result, allow_empty=allow_empty)
-        report(progress, "asr_done", f"语音识别完成：{len(segments)} 条语句")
+        report(progress, "asr_done", f"Speech recognition complete: {len(segments)} sentences")
         return segments
 
     def test_connection(self):

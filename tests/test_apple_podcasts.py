@@ -201,7 +201,7 @@ def test_json_optional_end_time_is_not_invented():
 def test_malformed_subtitle_block_cannot_silently_drop_text():
     content = ("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n第一句话\n\n"
                "损坏的时间戳\n这句话也必须完整处理\n\n00:00:03.000 --> 00:00:04.000\n最后一句").encode()
-    with pytest.raises(ExtractionError, match="缺失时间戳"):
+    with pytest.raises(ExtractionError, match="The podcast subtitles contain a segment with missing timestamps; no incomplete article was generated"):
         apple._timed_transcript(content)
 
 
@@ -287,7 +287,7 @@ def test_public_requests_do_not_read_netrc_or_forward_session_credentials(tmp_pa
 @pytest.mark.parametrize("headers", [{}, {"Content-Length": "100"}])
 def test_body_size_limit_applies_with_and_without_content_length(headers):
     session = Session(Response(b"a" * 100, headers=headers))
-    with pytest.raises(ExtractionError, match="大小"):
+    with pytest.raises(ExtractionError, match="size"):
         http.get_bytes(session, FEED, max_bytes=20, accept="application/xml")
 
 
@@ -295,7 +295,7 @@ def test_body_size_limit_applies_with_and_without_content_length(headers):
                                      Response(b"part", headers={"Content-Range": "bytes 0-3/99"}),
                                      Response(b"short", headers={"Content-Length": "100"})])
 def test_partial_resource_is_rejected(response):
-    with pytest.raises(ExtractionError, match="部分|不完整"):
+    with pytest.raises(ExtractionError, match="partial|incomplete"):
         http.get_bytes(Session(response), FEED, max_bytes=200, accept="application/xml")
 
 
@@ -312,7 +312,7 @@ def test_download_audio_uses_exact_enclosure_and_atomic_private_file(tmp_path):
 
 def test_download_rejects_excess_duration_before_audio_request(tmp_path):
     session = Session(metadata_response())
-    with pytest.raises(Exception, match="时长|上限"):
+    with pytest.raises(Exception, match="duration|limit"):
         apple.download_episode_audio(URL, tmp_path, SimpleNamespace(max_minutes=10, chunk_minutes=5), session=session)
     assert len(session.calls) == 1 and not list(tmp_path.iterdir())
 

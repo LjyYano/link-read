@@ -174,7 +174,7 @@ def test_null_does_not_allow_omitted_blocks():
             return {"blocks": []}
 
     provider = Missing()
-    with pytest.raises(ProviderError, match="结构不合法"):
+    with pytest.raises(ProviderError, match=r"Reading proofreading batch .+? has an invalid structure"):
         polish_reading(_note(["不能因 null 协议丢弃原文。"]), provider)
     assert len(provider.prompts) == 1
 

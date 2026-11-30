@@ -26,7 +26,7 @@ class RunProvider:
     """A fair concurrency budget shared by all stages, plus content-free metrics."""
     def __init__(self, provider, limit=4, *, progress=None):
         if not 1 <= limit <= 4:
-            raise LinkReadError("--jobs 需要在 1 到 4 之间")
+            raise LinkReadError("--jobs must be between 1 and 4")
         self.provider = provider
         self.name = getattr(provider, "name", "codex")
         self.limit = limit
@@ -48,10 +48,10 @@ class RunProvider:
     def _event(self, request_id, stage, phase, *, message=None):
         """Called under the condition so snapshots and sequence share one order."""
         self._sequence += 1
-        messages = {"queued": "模型请求已进入并发队列", "running": "模型请求已发出，等待完整返回",
-                    "received": "已收到模型结果", "validating": "正在校验模型结果与原文约束",
-                    "complete": "模型结果已通过校验", "cache": "已复用校验通过的批次",
-                    "failed": "本次模型请求未完成"}
+        messages = {"queued": "Waiting for an available model slot", "running": "Model request running",
+                    "received": "Model response received", "validating": "Validating the model response",
+                    "complete": "Model response validated", "cache": "Reused a validated model response",
+                    "failed": "Model request failed"}
         report(self.progress, {"analysis": "ai_request", "polish": "polish_request",
                                "publication": "publication_request", "translation": "translation_request"}.get(stage, "model_request"),
                message or messages[phase], request=RequestStatus(
@@ -73,7 +73,7 @@ class RunProvider:
             try:
                 while not (self._waiting[0] is ticket and self._active < self.limit):
                     if cancel is not None and cancel.is_set():
-                        raise LinkReadError("生成已取消", code="cancelled")
+                        raise LinkReadError("Generation was cancelled", code="cancelled")
                     self.condition.wait(timeout=0.5 if cancel is not None else None)
             except BaseException:
                 self._waiting.remove(ticket)
@@ -91,7 +91,7 @@ class RunProvider:
         output_chars = 0
         try:
             if cancel is not None and cancel.is_set():
-                raise LinkReadError("生成已取消", code="cancelled")
+                raise LinkReadError("Generation was cancelled", code="cancelled")
             with error_context(stage):
                 extra = {}
                 configured_effort = getattr(self.provider, "reasoning_effort", None)
@@ -134,7 +134,7 @@ class RunProvider:
         except BaseException:
             with self.condition:
                 self._validating -= 1
-                self._event(request_id, stage, "failed", message="模型结果未通过原文与结构校验")
+                self._event(request_id, stage, "failed", message="Response did not match original wording or schema")
             raise
         with self.condition:
             self._validating -= 1
@@ -155,7 +155,7 @@ def validated_call(
 ):
     """Never cache unverified model output; always revalidate stored checkpoints."""
     if cancel is not None and cancel.is_set():
-        raise LinkReadError("生成已取消", code="cancelled")
+        raise LinkReadError("Generation was cancelled", code="cancelled")
     path = None
     if cache_dir is not None:
         identity = getattr(provider, "identity", provider_identity(provider))
@@ -164,11 +164,11 @@ def validated_call(
                                         ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         folder = Path(cache_dir)
         if folder.is_symlink():
-            raise LinkReadError("模型批次缓存不可使用符号链接")
+            raise LinkReadError("The model batch cache cannot be a symbolic link")
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = folder / (fingerprint + ".json")
         if path.is_symlink():
-            raise LinkReadError("模型批次缓存不可使用符号链接")
+            raise LinkReadError("The model batch cache cannot be a symbolic link")
         if path.is_file() and path.stat().st_size < 8 * 1024**2:
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))

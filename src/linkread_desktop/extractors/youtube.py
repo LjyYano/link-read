@@ -105,12 +105,12 @@ def _cookie_options(
     cookies_from_browser: str | None, cookies_file: Path | None,
 ) -> dict:
     if cookies_from_browser is not None and cookies_file is not None:
-        raise ExtractionError("--cookies-from-browser 和 --cookies 只能选择一种")
+        raise ExtractionError("Use only one of --cookies-from-browser and --cookies")
     if cookies_from_browser is not None:
         browser = cookies_from_browser.strip().lower()
         if browser not in _SUPPORTED_BROWSERS:
             raise ExtractionError(
-                "不支持该浏览器；可选 chrome、edge、firefox、safari、brave 等",
+                "That browser is not supported; choose chrome, edge, firefox, safari, brave, etc.",
                 code="youtube_cookies_unavailable", action="settings",
             )
         # yt-dlp's Python API expects (browser, profile, keyring, container).
@@ -119,7 +119,7 @@ def _cookie_options(
         path = cookies_file.expanduser().resolve()
         if not path.is_file():
             raise ExtractionError(
-                "Cookie 文件不存在或不可读取；请检查 --cookies 路径",
+                "The cookie file is missing or unreadable; check the --cookies path",
                 code="youtube_cookies_unavailable", action="settings",
             )
         return {"cookiefile": str(path)}
@@ -140,16 +140,17 @@ def _exception_chain(exc: BaseException) -> list[BaseException]:
 def _browser_label(cookies_from_browser: str | None) -> str:
     browser = cookies_from_browser.strip().lower() if cookies_from_browser else None
     if not browser:
-        return "所选浏览器"
+        return "the selected browser"
     return _BROWSER_LABELS.get(browser, browser.capitalize())
 
 
 def _cookie_permission_error(cookies_from_browser: str | None) -> ExtractionError:
     browser_label = _browser_label(cookies_from_browser)
     return ExtractionError(
-        f"系统拒绝读取 {browser_label} 的 Cookie 目录（macOS 磁盘权限受限）。"
-        "请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限 / App 数据」中授权 LinkRead（或运行 dev.sh 的终端，授权后需重启该终端），"
-        "或在设置中切换浏览器 / 使用 cookies.txt。",
+        f"macOS denied permission to read the cookie folder of {browser_label} (disk access is restricted). "
+        "In System Settings → Privacy & Security → Full Disk Access / App Data, grant access to LinkRead "
+        "(or the terminal running dev.sh, then restart that terminal), "
+        "or switch browsers / use cookies.txt in Settings.",
         code="youtube_cookies_permission_denied", action="settings",
     )
 
@@ -157,23 +158,23 @@ def _cookie_permission_error(cookies_from_browser: str | None) -> ExtractionErro
 def _cookie_keychain_error(cookies_from_browser: str | None) -> ExtractionError:
     browser_label = _browser_label(cookies_from_browser)
     return ExtractionError(
-        f"无法解密 {browser_label} 的 Cookie（macOS 钥匙串访问被拒绝）。"
-        "请重新测试并在系统弹出的钥匙串密码窗口中输入开机密码后点「允许」或「始终允许」，"
-        "或在设置中切换浏览器 / 使用 cookies.txt。",
+        f"Could not decrypt the cookies of {browser_label} (macOS Keychain access was denied). "
+        "Test again, enter your Mac password in the Keychain prompt, then choose “Allow” or “Always Allow”, "
+        "or switch browsers / use cookies.txt in Settings.",
         code="youtube_cookies_keychain_denied", action="settings",
     )
 
 
 def _cookie_empty_error() -> ExtractionError:
     return ExtractionError(
-        "已读取 Cookie，但其中未找到有效的 youtube.com 登录会话。请先在该浏览器登录 YouTube（或完全退出并重启浏览器以刷新本地 Cookie），或重新导出 cookies.txt。",
+        "Cookies were read, but no active youtube.com sign-in session was found. Sign in to YouTube in that browser (and restart it to flush cookies to disk) or export a fresh cookies.txt.",
         code="youtube_cookies_empty", action="settings",
     )
 
 
 def _cookie_expired_error() -> ExtractionError:
     return ExtractionError(
-        "YouTube 拒绝了当前配置的 Cookie（浏览器会话可能已过期/被轮换，或当前代理网络触发了人机验证）。请重启浏览器确认已登录 YouTube，或在隐私窗口重新导出 cookies.txt / 切换代理节点后重试。",
+        "YouTube rejected the configured cookies (the browser session may be stale or rotated, or the current proxy/network triggered bot verification). Restart the browser and confirm you are signed in to YouTube, export a fresh cookies.txt from a private window, or try another proxy/network.",
         code="youtube_cookies_expired", action="settings",
     )
 
@@ -352,8 +353,7 @@ def _classify_cookie_load_error(
     )
     if browser == "safari" and (is_fs_permission or is_not_found):
         return ExtractionError(
-            "无法读取 Safari Cookie（macOS 默认限制读取 Safari 容器目录）。"
-            "请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」授权应用或启动终端，或在设置中改选 Chrome / 使用 cookies.txt。",
+            "macOS blocked access to Safari's cookies database. Grant Full Disk Access to LinkRead (or the terminal running dev.sh) in System Settings, or switch to Chrome or a cookies.txt file in Settings.",
             code="youtube_cookies_safari_permission", action="settings",
         )
     if not is_fs_permission and is_not_found and browser and browser != "safari":
@@ -366,16 +366,16 @@ def _classify_cookie_load_error(
         return _cookie_keychain_error(cookies_from_browser)
     if cookies_file is not None and ("netscape" in combined or "LoadError" in names):
         return ExtractionError(
-            "所选文件不是有效的 Netscape 格式 cookies.txt，请重新导出后在设置中选择。",
+            "The selected file is not a valid Netscape-format cookies.txt file. Export it again and reselect it in Settings.",
             code="youtube_cookies_format_invalid", action="settings",
         )
     if is_not_found:
         return ExtractionError(
-            f"未在本机找到 {browser_label} 的 Cookie 数据库，请确认已安装并登录过该浏览器，或在设置中改选其他浏览器 / cookies.txt。",
+            f"Could not find the {browser_label} cookies database on this Mac. Confirm the browser is installed and signed in, or pick another browser or cookies.txt in Settings.",
             code="youtube_cookies_not_found", action="settings",
         )
     return ExtractionError(
-        "无法读取所配置的 YouTube Cookie（数据库可能被占用或格式异常），请稍后重试、切换浏览器或改用 cookies.txt。",
+        "Could not read the configured YouTube cookies (the cookie database may be locked or restricted). Try again, switch browsers, or use cookies.txt in Settings.",
         code="youtube_cookies_unavailable", action="settings",
     )
 
@@ -386,14 +386,14 @@ def test_youtube_cookies(
     """Explicitly test reading local YouTube cookies without network calls or leaking values."""
     if cookies_from_browser is None and cookies_file is None:
         raise ExtractionError(
-            "请先选择浏览器或 cookies.txt 文件",
+            "Choose a browser or a cookies.txt file first",
             code="youtube_cookies_unavailable", action="settings",
         )
     cookie_options = _cookie_options(cookies_from_browser, cookies_file)
     try:
         from yt_dlp import YoutubeDL
     except ImportError as exc:
-        raise ExtractionError("读取 YouTube Cookie 需要 yt-dlp，请检查桌面版后端是否完整安装") from exc
+        raise ExtractionError("Reading YouTube cookies needs yt-dlp. Check that the desktop backend is fully installed") from exc
     diagnostic_logger = _CookieDiagnosticLogger()
     options = {
         "quiet": True,
@@ -416,7 +416,7 @@ def test_youtube_cookies(
         if classified is not None:
             raise classified from exc
         raise ExtractionError(
-            "无法读取所配置的 YouTube Cookie，请在设置中检查浏览器访问权限或重新选择 cookies.txt 文件。",
+            "Could not read the configured YouTube cookies. Check browser access permissions in Settings or select the cookies.txt file again.",
             code="youtube_cookies_unavailable", action="settings",
         ) from exc
     if not has_youtube_auth:
@@ -425,7 +425,7 @@ def test_youtube_cookies(
         if diagnostic_logger.keychain_denied or diagnostic_logger.decrypt_failed:
             raise _cookie_keychain_error(cookies_from_browser)
         raise _cookie_empty_error()
-    return {"ok": True, "message": "已读取到 YouTube 登录 Cookie（仅本地检查，实际有效性以 YouTube 验证为准）"}
+    return {"ok": True, "message": "YouTube cookies were read locally. Whether YouTube accepts them is confirmed only during generation."}
 
 
 def _language_rank(language: str) -> int:
@@ -516,7 +516,7 @@ def _validate_caption_url(url: str) -> str:
             raise ValueError
         return url
     except ValueError as exc:
-        raise ExtractionError("YouTube 字幕下载地址无效或不受信任", code="youtube_subtitle_invalid", retryable=True, action="retry") from exc
+        raise ExtractionError("The YouTube subtitle download URL is invalid or not trusted", code="youtube_subtitle_invalid", retryable=True, action="retry") from exc
 
 
 def _prune_non_youtube_cookies(jar: object) -> None:
@@ -548,7 +548,7 @@ def youtube_metadata(
     try:
         from yt_dlp import YoutubeDL
     except ImportError as exc:
-        raise ExtractionError("获取 YouTube 简介需要 yt-dlp，请检查桌面版后端是否完整安装") from exc
+        raise ExtractionError("Fetching the YouTube description needs yt-dlp. Check that the desktop backend is fully installed") from exc
     cookie_options = _cookie_options(cookies_from_browser, cookies_file)
     options = {"quiet": True, "no_warnings": True, "noplaylist": True,
                "skip_download": True, "writesubtitles": False, "writeautomaticsub": False,
@@ -560,7 +560,7 @@ def youtube_metadata(
             info = ydl.extract_info(url, download=False)
         if (not isinstance(info, dict) or info.get("_type") in {"playlist", "multi_video"}
                 or info.get("id") != expected_id):
-            raise ExtractionError("YouTube 返回的简介与当前视频不匹配")
+            raise ExtractionError("The description YouTube returned does not match this video")
         result = _source_info(info, url)
         # The known selected video, rather than a response-provided redirect,
         # remains the identity of this explicit metadata refresh.
@@ -568,7 +568,7 @@ def youtube_metadata(
     except ExtractionError:
         raise
     except Exception as exc:
-        raise ExtractionError("暂时无法读取 YouTube 简介，请检查网络或稍后重试") from exc
+        raise ExtractionError("The YouTube description cannot be read right now. Check the network or try again later") from exc
 
 
 def extract_youtube(
@@ -581,16 +581,16 @@ def extract_youtube(
     try:
         from yt_dlp import YoutubeDL
     except ImportError as exc:
-        raise ExtractionError("提取 YouTube 字幕需要 yt-dlp，请检查桌面版后端是否完整安装") from exc
+        raise ExtractionError("Extracting YouTube subtitles needs yt-dlp. Check that the desktop backend is fully installed") from exc
     cookie_options = _cookie_options(cookies_from_browser, cookies_file)
     lookup = _CaptionLookupLogger()
     loaded_jar = None
     try:
         if cookies_from_browser:
-            report(progress, "authentication", f"已选择从 {cookies_from_browser.lower()} 读取 Cookie（仅本次请求）")
+            report(progress, "authentication", f"Using the explicitly selected cookies from {cookies_from_browser.lower()}")
         elif cookies_file:
-            report(progress, "authentication", "已选择本地 Cookie 文件（仅本次请求）")
-        report(progress, "metadata", "正在获取 YouTube 视频元数据（首次访问可能较慢）")
+            report(progress, "authentication", "Using the explicitly selected cookies.txt file")
+        report(progress, "metadata", "Fetching YouTube video metadata (the first request may be slow)")
         options = {
             "quiet": True,
             "verbose": True,  # yt-dlp reports some skipped subtitle tracks only at debug level.
@@ -615,38 +615,38 @@ def extract_youtube(
                     loaded_jar = ydl.__dict__.get("cookiejar")
             if (not isinstance(info, dict) or info.get("_type") in {"playlist", "multi_video"}
                     or info.get("id") != expected_id):
-                raise ExtractionError("YouTube 返回的字幕来源与当前视频不匹配")
+                raise ExtractionError("The subtitle source YouTube returned does not match this video")
             source = _source_info(info, url).model_copy(update={"url": url})
-            report(progress, "metadata_done", f"已获取视频：{source.title}", source=source)
-            report(progress, "captions", "正在检查字幕列表")
+            report(progress, "metadata_done", f"Fetched video: {source.title}", source=source)
+            report(progress, "captions", "Checking available subtitles")
             selected = _choose_caption(info)
             if selected is None:
                 if info.get("availability") == "needs_auth":
                     if cookie_options:
                         raise _configured_cookie_auth_error(lookup, loaded_jar, cookies_from_browser)
                     raise ExtractionError(
-                        "YouTube 视频需要登录访问，请在设置中配置 YouTube Cookie 后重试。",
+                        "This YouTube video requires sign-in. Configure YouTube cookies in Settings and try again.",
                         code="youtube_verification_required", action="settings",
                     )
                 if info.get("availability") in ("private", "premium_only", "subscriber_only"):
-                    raise ExtractionError("YouTube 视频需要授权访问，请打开原视频查看。", code="source_permission_denied")
+                    raise ExtractionError("This YouTube video requires authorized access. Open the original video to view it", code="source_permission_denied")
                 catalog_empty = all(isinstance(info.get(field), dict) and not (info[field].keys() - {"live_chat"})
                                     for field in _CAPTION_FIELDS)
                 if lookup.incomplete or not catalog_empty:
-                    raise ExtractionError("YouTube 字幕列表不完整或包含无法读取的字幕轨，请重新检查来源。",
+                    raise ExtractionError("YouTube's subtitle list was incomplete or included unreadable tracks. Check the source again.",
                                           code="youtube_subtitles_unconfirmed", retryable=True, action="retry")
-                raise SubtitleUnavailableError("该 YouTube 视频没有公开字幕；可启用 ASR", source=source)
+                raise SubtitleUnavailableError("This YouTube video has no public subtitles; speech recognition can be enabled", source=source)
             language, track, is_auto = selected
             caption_type = "自动字幕" if is_auto else "人工字幕"
-            report(progress, "captions_done", f"选定字幕：{language}（{caption_type} / {track['ext'].upper()}）")
-            report(progress, "download", "正在下载字幕文本（不下载视频或音频）")
+            report(progress, "captions_done", f"Selected subtitles: {language} ({caption_type} / {track['ext'].upper()})")
+            report(progress, "download", "Downloading subtitle text (no video or audio is downloaded)")
             caption_url = _validate_caption_url(track["url"])
             if cookie_options:
                 _prune_non_youtube_cookies(loaded_jar)
             with ydl.urlopen(caption_url) as response:
                 raw_bytes = response.read(_MAX_CAPTION_BYTES + 1)
                 if len(raw_bytes) > _MAX_CAPTION_BYTES:
-                    raise ExtractionError("YouTube 返回的字幕文件过大，已停止读取。",
+                    raise ExtractionError("The subtitle file YouTube returned is too large. Reading stopped",
                                           code="youtube_subtitle_invalid", retryable=True, action="retry")
                 content = raw_bytes.decode("utf-8-sig", errors="replace")
     except (ExtractionError, SubtitleUnavailableError):
@@ -662,9 +662,7 @@ def extract_youtube(
             raise _configured_cookie_auth_error(lookup, loaded_jar, cookies_from_browser) from exc
         if is_verification:
             raise ExtractionError(
-                "YouTube 要求验证登录状态或触发了反机器人风控。"
-                "请先前往设置配置 YouTube Cookie（选择已登录浏览器或 cookies.txt），或导入已有字幕。"
-                "命令行可显式添加 --cookies-from-browser chrome（或 edge/firefox/safari）授权读取本机浏览器会话。",
+                "YouTube requires sign-in verification before this video can be accessed. Configure YouTube cookies in Settings, open the original video, or import a subtitle file.",
                 code="youtube_verification_required", action="settings",
             ) from exc
         if cookie_options:
@@ -674,14 +672,14 @@ def extract_youtube(
             )
             if classified is not None:
                 raise classified from exc
-        raise ExtractionError("YouTube 字幕提取失败，请检查来源或稍后重试。") from exc
-    report(progress, "parse", "正在解析字幕时间戳和文本")
+        raise ExtractionError("Could not extract subtitles from this source. Check the source or try again.") from exc
+    report(progress, "parse", "Parsing subtitle text and timestamps")
     try:
         segments = parse_srt_vtt(content, rolling=is_auto or has_rolling_caption_markers(content))
     except (ExtractionError, SubtitleUnavailableError) as exc:
-        raise ExtractionError("YouTube 已列出字幕轨，但返回的字幕正文为空或格式无效。请重新检查来源。",
+        raise ExtractionError("YouTube listed a subtitle track, but the downloaded captions were empty or invalid. Check the source again.",
                               code="youtube_subtitle_invalid", retryable=True, action="retry") from exc
-    report(progress, "parsed", f"字幕解析完成：{len(segments)} 个片段")
+    report(progress, "parsed", f"Subtitles parsed: {len(segments)} segments")
     return TranscriptDocument(
         source=source,
         transcript_source="subtitle",

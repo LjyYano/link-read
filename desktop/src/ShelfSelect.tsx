@@ -60,7 +60,7 @@ export function ShelfSelect<T extends string>({ label, value, options, onChange 
       }}>
       <button ref={trigger} className="shelf-select-trigger" type="button" data-active={current.key !== options[0].key}
         aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
-        aria-label={tr("{0}：{1}", label, current.label)}
+        aria-label={tr("{0}: {1}", label, current.label)}
         onClick={() => setOpen(wasOpen => !wasOpen)}>
         <OptionIcon icon={current.icon} />
         <span>{current.label}</span>

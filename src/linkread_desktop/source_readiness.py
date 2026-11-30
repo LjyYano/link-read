@@ -30,16 +30,16 @@ def _check(source: str, *, cookies_from_browser: str | None = None, cookies_file
         extract(source, asr=None, **auth)
     except SubtitleUnavailableError:
         return {"status": "needs_asr", "code": "subtitles_unavailable",
-                "message": "未找到可读取的公开字幕；可启用语音识别。生成时仍会检查音频是否可用，本次检查未下载音频。"}
+                "message": "No readable public subtitles were found; speech recognition can be enabled. Audio availability is still checked during generation, and this check downloaded no audio."}
     except SubtitleLoginRequiredError:
         return {"status": "needs_asr", "code": "subtitle_login_required",
-                "message": "B 站要求登录后查看字幕。生成时可使用语音识别转写公开音轨。"}
+                "message": "Bilibili requires sign-in to view subtitles. Generation can transcribe publicly accessible audio."}
     except LinkReadError as exc:
         failure = error_details(exc)
         return {"status": "blocked" if failure["code"] in _BLOCKED_CODES else "unknown",
                 "code": failure["code"], "message": failure["message"]}
     return {"status": "captions", "code": "public_captions",
-            "message": "已读取并校验该内容的公开字幕，可以开始生成。"}
+            "message": "Public subtitles for this content were read and verified. You can start generating."}
 
 
 def check_source(
@@ -66,10 +66,10 @@ def check_source(
         result = results.get(timeout=timeout)
     except Empty:
         result = {"status": "unknown", "code": "source_check_timeout",
-                  "message": "来源检查暂时超时，尚未确认内容是否可用；可以重试检查或查看来源。"}
+                  "message": "The source check timed out and availability is unconfirmed. Check again or view the source."}
     if isinstance(result, Exception):
         # Extractors normally provide a safe LinkReadError. Unknown exceptions
         # must not leak remote bodies, signed media URLs or dependency output.
         result = {"status": "unknown", "code": "source_check_failed",
-                  "message": "暂时无法完成来源检查，请重试检查或查看来源。"}
+                  "message": "The source check could not be completed right now. Check again or view the source."}
     return {**result, "source": source, "checkedAt": int(time.time() * 1000)}

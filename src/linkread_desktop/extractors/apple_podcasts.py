@@ -135,7 +135,7 @@ def _page_episode(content: bytes, *, show_id: str, episode_id: str, url: str) ->
         model = next(row for row in candidates if str(row.get("id")) == episode_id
                      and str(row.get("showAdamId")) == show_id)
         if model.get("entitlementState") != "free":
-            raise ExtractionError("该播客单集需要订阅或登录，无法读取公开音源")
+            raise ExtractionError("This podcast episode requires a subscription or sign-in, so its public audio cannot be read")
         offer = model.get("playAction", {}).get("episodeOffer", {})
         show = offer.get("showOffer", {})
         if str(show.get("adamId")) != show_id or str(offer.get("contentId")) != episode_id:
@@ -162,7 +162,7 @@ def _page_episode(content: bytes, *, show_id: str, episode_id: str, url: str) ->
                                 isinstance(row, dict) and "transcriptInfo" in row
                                 and row["transcriptInfo"] is None for row in enclosures))
     except (ValueError, KeyError, TypeError, AttributeError, StopIteration) as exc:
-        raise _PageFormatError("未能在 Apple Podcasts 页面确认该单集，请检查链接或稍后重试") from exc
+        raise _PageFormatError("Could not confirm this episode on its Apple Podcasts page. Check the link or try again later") from exc
 
 
 def _lookup_episode(url: str, *, session=None) -> AppleEpisode:
@@ -187,7 +187,7 @@ def _lookup_episode(url: str, *, session=None) -> AppleEpisode:
         if len(episodes) > 1 or len(shows) > 1:
             raise ValueError
         if not episodes:
-            raise ExtractionError("Apple Podcasts 目录中未能确认该单集，请检查链接或稍后重试")
+            raise ExtractionError("Could not confirm this episode in the Apple Podcasts catalog. Check the link or try again later")
         item = episodes[0]
         show = shows[0] if shows else {}
         title = _string(item.get("trackName"))
@@ -204,7 +204,7 @@ def _lookup_episode(url: str, *, session=None) -> AppleEpisode:
         return AppleEpisode(source, show_id, episode_id, _string(item.get("episodeGuid")),
                             _string(show.get("feedUrl")), public_url(audio, resolve=False))
     except (ValueError, KeyError, TypeError) as exc:
-        raise ExtractionError("Apple Podcasts 返回了无效的单集信息") from exc
+        raise ExtractionError("Apple Podcasts returned invalid episode information") from exc
 
 
 def _direct_episode(url: str, *, session=None,
@@ -243,7 +243,7 @@ def preview_episode(url: str, *, session=None) -> SourceInfo:
     try:
         result = results.get(timeout=_PREVIEW_SECONDS)
     except Empty as exc:
-        raise ExtractionError("播客预览暂时超时，可重试预览或直接开始生成") from exc
+        raise ExtractionError("The podcast preview timed out. Retry the preview or start generating directly") from exc
     if isinstance(result, Exception):
         raise result
     return result
@@ -282,36 +282,36 @@ def _check_empty_feed(root, episode: AppleEpisode) -> None:
     """
     channels = root.findall("channel")
     if root.get("version") != "2.0" or len(channels) != 1 or next(root.iter("item"), None) is not None:
-        raise ExtractionError("播客 RSS 结构不完整，无法确认该集字幕")
+        raise ExtractionError("The podcast RSS structure is incomplete, so this episode's subtitles cannot be confirmed")
     channel = channels[0]
     if not all(_string(channel.findtext(tag)) for tag in ("title", "link", "description")):
-        raise ExtractionError("播客 RSS 频道信息不完整，无法确认该集字幕")
+        raise ExtractionError("The podcast RSS channel information is incomplete, so this episode's subtitles cannot be confirmed")
     public_url(_string(channel.findtext("link")), resolve=False)
     # itunes:block controls Apple directory inclusion, not HTTP access. Exclude
     # it only from this new empty-directory recovery; ordinary matched feeds
     # retain their existing public-caption behavior.
     if (_string(channel.findtext(f"{{{_ITUNES}}}block")) or "").lower() == "yes":
-        raise ExtractionError("该 RSS 当前未列出单集，并设置了 Apple 目录屏蔽标记；未自动切换语音识别")
+        raise ExtractionError("This RSS currently lists no episodes and sets Apple's directory block flag; speech recognition was not switched on automatically")
     links = [row for row in channel.findall(f"{{{_ATOM}}}link") if row.get("rel") == "self"]
     if len(links) != 1 or not _same_feed_url(episode.feed_url, links[0].get("href")):
-        raise ExtractionError("播客 RSS 来源发生变化，无法确认该集字幕")
+        raise ExtractionError("The podcast RSS source has changed, so this episode's subtitles cannot be confirmed")
     if _string(channel.findtext(f"{{{_ITUNES}}}new-feed-url")):
-        raise ExtractionError("发布方声明了新的 RSS 地址，请使用更新后的节目单集链接")
+        raise ExtractionError("The publisher declared a new RSS address. Use the episode link from the updated show")
     if not episode.page_verified_free_audio or not episode.audio_url:
-        raise ExtractionError("节目 RSS 暂未列出单集，且未能核验该集的公开音源")
-    raise _VerifiedEmptyFeed("发布方 RSS 当前未列出单集，无法从订阅源读取该集字幕")
+        raise ExtractionError("The show's RSS lists no episodes yet, and this episode's public audio could not be verified")
+    raise _VerifiedEmptyFeed("The publisher's RSS currently lists no episodes, so this episode's subtitles cannot be read from the feed")
 
 
 def _feed_item(content: bytes, episode: AppleEpisode):
     declarations = re.sub(rb"<!\[CDATA\[.*?\]\]>", b"", content.replace(b"\x00", b""), flags=re.S).lower()
     if b"<!doctype" in declarations or b"<!entity" in declarations:
-        raise ExtractionError("播客 RSS 含有不支持的 XML 声明")
+        raise ExtractionError("The podcast RSS contains an unsupported XML declaration")
     try:
         root = ElementTree.fromstring(content)
     except (ElementTree.ParseError, RecursionError) as exc:
-        raise ExtractionError("播客 RSS 内容无效，无法确认该集字幕") from exc
+        raise ExtractionError("The podcast RSS content is invalid, so this episode's subtitles cannot be confirmed") from exc
     if root.tag != "rss" or root.find("channel") is None:
-        raise ExtractionError("未获取到有效的播客 RSS 订阅源")
+        raise ExtractionError("No valid podcast RSS feed was obtained")
     items = root.findall("./channel/item")
     if not items:
         _check_empty_feed(root, episode)
@@ -321,7 +321,7 @@ def _feed_item(content: bytes, episode: AppleEpisode):
         matches = [item for item in items if any(
             row.get("url") == episode.audio_url for row in item.findall("enclosure"))]
     if len(matches) != 1:
-        raise ExtractionError("公开 RSS 中未能唯一定位该单集；不会改为读取其他集数")
+        raise ExtractionError("This episode could not be uniquely located in the public RSS; no other episode will be read instead")
     return root, matches[0]
 
 
@@ -385,7 +385,7 @@ def _json_transcript(content: bytes) -> list[TranscriptSegment]:
             raise ValueError
         return sorted(segments, key=lambda row: row.start_ms)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise ExtractionError("播客 JSON 字幕缺少有效的逐句文本或时间戳") from exc
+        raise ExtractionError("The podcast JSON subtitles lack valid per-sentence text or timestamps") from exc
 
 
 def _timed_transcript(content: bytes) -> list[TranscriptSegment]:
@@ -404,14 +404,14 @@ def _timed_transcript(content: bytes) -> list[TranscriptSegment]:
         first = lines[0].strip()
         if index == 0 and (first == "WEBVTT" or first.startswith(("WEBVTT ", "WEBVTT\t"))):
             if any("-->" in line for line in lines):
-                raise ExtractionError("播客 VTT 头部与字幕之间缺少分隔，无法完整解析")
+                raise ExtractionError("The podcast VTT has no separator between the header and the cues, so it cannot be fully parsed")
             continue
         if (first in {"NOTE", "STYLE", "REGION"}
                 or first.startswith(("NOTE ", "NOTE\t"))):
             continue
         position = next((i for i, line in enumerate(lines) if "-->" in line), -1)
         if position not in {0, 1} or any("-->" in line for line in lines[position + 1:]):
-            raise ExtractionError("播客字幕含有缺失时间戳的片段，未生成不完整文章")
+            raise ExtractionError("The podcast subtitles contain a segment with missing timestamps; no incomplete article was generated")
         cue = "\n".join(lines[position:])
         if not any(line.strip() for line in lines[position + 1:]):
             # Validate timestamp syntax via parse_srt_vtt by probing with placeholder, skipping only truly blank cues.
@@ -422,39 +422,39 @@ def _timed_transcript(content: bytes) -> list[TranscriptSegment]:
                 continue
         segments.extend(parse_srt_vtt(cue))
     if not segments:
-        raise ExtractionError("播客公开字幕没有可读取的句子")
+        raise ExtractionError("The public podcast subtitles contain no readable sentences")
     return sorted(segments, key=lambda segment: segment.start_ms)
 
 
 def extract_apple_podcasts(url: str, *, session=None, progress=None) -> TranscriptDocument:
     client = session or requests.Session()
-    report(progress, "metadata", "正在获取 Apple Podcasts 单集信息")
+    report(progress, "metadata", "Fetching Apple Podcasts episode information")
     episode = resolve_episode(url, session=client)
-    report(progress, "metadata_done", f"已获取播客：{episode.source.title}", source=episode.source)
+    report(progress, "metadata_done", f"Fetched podcast: {episode.source.title}", source=episode.source)
     if not episode.feed_url:
         if (episode.page_verified_free_audio and episode.audio_url
                 and episode.page_declares_no_feed and episode.page_declares_no_transcript):
-            report(progress, "captions", "该单集未提供公开 RSS，正在检查对应音源")
+            report(progress, "captions", "This episode has no public RSS feed. Checking its audio source")
             # Free playback can still use protected HLS. Identify that limit
             # before suggesting ASR; never pass a playlist off as an MP3 file.
             check_audio_source(episode.audio_url, session=client)
             raise SubtitleUnavailableError(
-                "该单集未提供公开 RSS 或字幕，可在设置中启用语音识别处理对应的免费音源",
+                "This episode has no public RSS feed or subtitles. Enable speech recognition in Settings to process its free audio",
                 source=episode.source,
             )
-        raise ExtractionError("已识别该单集，但未能确认可读取的公开字幕来源；请查看来源或导入已有字幕")
-    report(progress, "captions", "正在检查该单集发布的公开字幕")
+        raise ExtractionError("The episode was recognized, but no readable public subtitle source could be confirmed. View the source or import existing subtitles")
+    report(progress, "captions", "Checking the public subtitles published for this episode")
     content = get_bytes(client, episode.feed_url, max_bytes=_MAX_FEED,
                         accept="application/rss+xml, application/xml, text/xml")
     try:
         feed, item = _feed_item(content, episode)
     except _VerifiedEmptyFeed as exc:
         check_audio_source(episode.audio_url, session=client)
-        report(progress, "captions", "发布方 RSS 当前未列出单集，无法读取该集字幕；已核验 Apple 对应单集的公开音源")
+        report(progress, "captions", "The publisher's RSS feed lists no episodes, so this episode's subtitles cannot be read. The public audio of the matching Apple episode was verified")
         # The main dispatcher alone decides whether ASR is explicitly enabled.
         # Keep the selected Apple episode URL; do not select another feed item.
         raise SubtitleUnavailableError(
-            "发布方 RSS 当前未列出单集，无法读取该集字幕；可在设置中启用语音识别处理该单集",
+            "The publisher's RSS feed lists no episodes, so this episode's subtitles cannot be read. Enable speech recognition in Settings to process this episode",
             source=episode.source,
         ) from exc
     source = _rss_source_description(episode.source, item)
@@ -466,25 +466,25 @@ def extract_apple_podcasts(url: str, *, session=None, progress=None) -> Transcri
         kind = row.get("type", "").split(";", 1)[0].strip().lower()
         if kind in _TIMED_TYPES:
             if not row.get("url"):
-                raise ExtractionError("该集的公开字幕地址缺失，请稍后重试")
+                raise ExtractionError("The public subtitle URL for this episode is missing. Try again later")
             language = row.get("language", "").lower()
             preferred = publisher_language and language.split("-")[0] == publisher_language
             fallback = 0 if language.startswith("zh") else 1 if language.startswith("en") else 2
             candidates.append((not preferred, fallback, _TIMED_TYPES[kind], row, kind))
     if not candidates:
         check_audio_source(episode.audio_url, session=client)
-        raise SubtitleUnavailableError("该播客单集未发布可读取的带时间戳字幕，可在设置中启用语音识别", source=source)
+        raise SubtitleUnavailableError("This podcast episode has no readable timestamped subtitles. Enable speech recognition in Settings", source=source)
     _, _, _, selected, kind = min(candidates, key=lambda row: row[:3])
-    report(progress, "captions_done", "已找到该单集的公开字幕")
-    report(progress, "download", "正在下载播客字幕（不下载音频）")
+    report(progress, "captions_done", "Public subtitles found for this episode")
+    report(progress, "download", "Downloading podcast subtitles (no audio is downloaded)")
     content = get_bytes(client, selected.get("url"), max_bytes=_MAX_TRANSCRIPT, accept=kind)
-    report(progress, "parse", "正在解析播客字幕时间戳和文本")
+    report(progress, "parse", "Parsing podcast subtitle text and timestamps")
     try:
         segments = _json_transcript(content) if kind == "application/json" else _timed_transcript(content)
     except (SubtitleUnavailableError, UnicodeError) as exc:
         # A declared subtitle that is broken/empty is not proof of its absence.
-        raise ExtractionError("该集公开字幕内容无效，请重试；未自动提交语音识别") from exc
-    report(progress, "parsed", f"字幕解析完成：{len(segments)} 个片段")
+        raise ExtractionError("The public subtitle content for this episode is invalid. Try again; speech recognition was not started automatically") from exc
+    report(progress, "parsed", f"Subtitles parsed: {len(segments)} segments")
     return TranscriptDocument(source=source, transcript_source="subtitle", segments=segments,
                               language=selected.get("language") or feed_language or None)
 
@@ -497,11 +497,11 @@ def download_episode_audio(url, folder: Path, config, *, progress=None, session=
     client = session or requests.Session()
     episode = resolve_episode(url, session=client)
     if not episode.audio_url:
-        raise AsrError("该单集没有可下载的公开音源")
+        raise AsrError("This episode has no downloadable public audio")
     check_audio_source(episode.audio_url, session=client)
     duration = episode.source.duration_ms
     if not duration or duration > config.max_minutes * 60_000:
-        raise AsrError(f"无法确认播客时长，或超过 {config.max_minutes} 分钟转写上限；未下载或提交转写")
+        raise AsrError(f"The podcast duration is unknown or exceeds the {config.max_minutes}-minute transcription limit; nothing was downloaded or submitted for transcription")
     if config.chunk_minutes and duration > config.chunk_minutes * 60_000:
         ffmpeg_path = getattr(config, "ffmpeg_path", "")
         ffmpeg_binary(ffmpeg_path) if ffmpeg_path else ffmpeg_binary()
@@ -513,8 +513,8 @@ def download_episode_audio(url, folder: Path, config, *, progress=None, session=
     target = folder / ("audio" + extension)
     temporary = folder / ("audio" + extension + ".part")
     if folder.is_symlink() or target.is_symlink() or temporary.is_symlink():
-        raise AsrError("播客音频缓存不可使用符号链接")
-    report(progress, "audio_download", "正在下载该播客单集的公开音频")
+        raise AsrError("The podcast audio cache cannot be a symbolic link")
+    report(progress, "audio_download", "Downloading the public audio of this podcast episode")
     try:
         with public_response(client, episode.audio_url, accept="audio/*, application/octet-stream") as response:
             kind = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
@@ -524,7 +524,7 @@ def download_episode_audio(url, folder: Path, config, *, progress=None, session=
                 manifest = b"".join(chunks(response, max_bytes=256 * 1024, max_seconds=8))
                 reject_hls_audio(manifest)
             if kind and not (kind.startswith("audio/") or kind in {"application/octet-stream", "video/mp4"}):
-                raise AsrError("播客音源未返回可用的音频文件")
+                raise AsrError("The podcast audio source returned no usable audio file")
             stream = chunks(response, max_bytes=limit, max_seconds=1800)
             prefix = []
             prefix_size = 0
@@ -544,11 +544,11 @@ def download_episode_audio(url, folder: Path, config, *, progress=None, session=
                     output.write(chunk)
                     total += len(chunk)
                     if time.monotonic() - last > 1:
-                        report(progress, "audio_download", f"下载播客音频：{total / 1048576:.1f} MB")
+                        report(progress, "audio_download", f"Downloading podcast audio: {total / 1048576:.1f} MB")
                         last = time.monotonic()
         os.replace(temporary, target)
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
-    report(progress, "audio_download_done", "播客音频下载完成")
+    report(progress, "audio_download_done", "Podcast audio downloaded")
     return target, episode.source

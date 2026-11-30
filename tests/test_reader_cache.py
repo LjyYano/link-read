@@ -109,7 +109,7 @@ def test_reader_refuses_changed_invalid_source_and_symlink_cache(tmp_path):
     external = tmp_path / "outside.html"
     external.write_text("do not overwrite")
     cached.symlink_to(external)
-    with pytest.raises(LinkReadError, match="缓存"):
+    with pytest.raises(LinkReadError, match="reading cache"):
         desktop._prepared_reader(article)
     assert external.read_text() == "do not overwrite"
 
@@ -279,7 +279,7 @@ def test_prepared_reader_still_rejects_continuously_mutating_archive(tmp_path, m
 
     monkeypatch.setattr(desktop, "_reader_source", mutating_reader_source)
     monkeypatch.setattr(desktop.time, "sleep", lambda _: None)
-    with pytest.raises(LinkReadError, match="文章正在更新"):
+    with pytest.raises(LinkReadError, match="is being updated"):
         desktop._prepared_reader(article)
     assert counter["n"] == 3
 

@@ -6,7 +6,6 @@ from linkread_desktop.ai.provider import ProviderError
 from linkread_desktop.desktop import _article_markdown, _prepared_reader
 from linkread_desktop.extractors.youtube import _choose_caption
 from linkread_desktop.generation import generate_article
-from linkread_desktop.messages import localize_event
 from linkread_desktop.ai.models import lexical_content
 from linkread_desktop.translation import EDITION_FILE, load_edition, prepare_edition, reading_translation
 
@@ -75,7 +74,7 @@ def test_translation_recovers_verified_batches_and_prefers_saved_original(tmp_pa
     all_batches = TranslationProvider()
     prepare_edition(tmp_path / "normal", raw, "zh-CN", all_batches, **{**options, "cache_dir": tmp_path / "independent"})
     failed = TranslationProvider(fail_at=9)
-    with pytest.raises(ProviderError, match="索引无效"):
+    with pytest.raises(ProviderError, match="has invalid indexes"):
         prepare_edition(tmp_path / "resume", raw, "zh-CN", failed, **options)
     assert not (tmp_path / "resume" / EDITION_FILE).exists()
     retried = TranslationProvider()
@@ -98,26 +97,28 @@ def test_youtube_prefers_original_track_over_automatic_translation():
     assert "tlang" not in selected[1]["url"]
 
 
-def test_english_diagnostics_keep_counts_metadata_and_recovery_fields(monkeypatch):
-    monkeypatch.setenv("LINKREAD_UI_LANGUAGE", "en")
-    progress = {"stage": "translation_done", "message": "已翻译 2/3 批字幕",
+def test_translation_progress_counts_finished_batches(tmp_path):
+    raw = make_transcript(3, "The original remains." * 75).model_copy(update={"language": "en"})
+    events = []
+    prepare_edition(tmp_path / "edition", raw, "zh-CN", TranslationProvider(), max_chars=1000, timeout_seconds=10,
+                    workers=1, progress=events.append, cache_dir=tmp_path / "cache")
+    finished = [event for event in events if event.stage == "translation_done"]
+    assert finished[-1].completed == finished[-1].total
+    assert [event.message for event in finished] == [
+        "Translated %d/%d subtitle batches" % (event.completed, event.total) for event in finished]
+
+
+def test_sidecar_emits_english_messages_with_their_counts_and_metadata(capsys):
+    from linkread_desktop.desktop import _emit
+
+    progress = {"stage": "translation_done", "message": "Translated 2/3 subtitle batches",
                 "completed": 2, "total": 3, "metadata": {"title": "原始标题"}}
-    assert localize_event("progress", progress) == {**progress, "message": "Translation batch complete (2/3)"}
-    failure = {"code": "model_timeout", "message": "请求超时", "retryable": True, "action": "retry"}
-    assert localize_event("error", failure) == {**failure,
-        "message": "The model request timed out. Retry to resume from verified batches."}
-    validation_fail = {
-        "stage": "polish_request",
-        "message": "模型结果未通过原文与结构校验",
-        "request": {"phase": "failed", "stage": "polish"},
-    }
-    assert localize_event("progress", validation_fail)["message"] == "Response did not match original wording or schema"
-    network_fail = {
-        "stage": "polish_request",
-        "message": "本次模型请求未完成",
-        "request": {"phase": "failed", "stage": "polish"},
-    }
-    assert localize_event("progress", network_fail)["message"] == "Model request failed"
+    failure = {"code": "model_timeout", "retryable": True, "action": "retry",
+               "message": "The API request timed out (10 seconds). Check the network or increase the timeout"}
+    _emit("progress", **progress)
+    _emit("error", **failure)
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [
+        {"type": "progress", **progress}, {"type": "error", **failure}]
 
 
 def test_bilibili_simplified_ai_zh_skips_redundant_zh_cn_translation(tmp_path):

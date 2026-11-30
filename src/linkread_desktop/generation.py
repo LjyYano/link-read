@@ -61,11 +61,11 @@ def _run_note(
     for path in (folder / "note-polished.json", note_path):
         if path.exists() or path.is_symlink():
             if path.is_symlink() or not path.is_file():
-                raise LinkReadError(f"笔记路径不可用：{path}")
+                raise LinkReadError(f"The notes path is unavailable: {path}")
             try:
                 note = load_document(path)
                 if not isinstance(note, NoteDocument) or note.transcript != raw:
-                    raise LinkReadError(f"已保存的笔记与原始字幕不匹配：{path}")
+                    raise LinkReadError(f"The saved notes do not match the original subtitles: {path}")
             except LinkReadError:
                 if allow_corrupt_replace:
                     continue
@@ -119,11 +119,13 @@ def generate_article(
     if asr is not None:
         auth_options["asr"] = asr
         auth_options["asr_cache_dir"] = asr_cache_dir or root / ".asr"
-    report(progress, "extract", "正在检查已归档的字幕")
+    report(progress, "extract", "Checking saved subtitles")
     with error_context("extract"):
         folder, raw, reused = _run_input(source, root, output, progress, auth_options)
-    status = "已复用原始字幕" if reused else "已保存原始字幕"
-    report(progress, "saved_transcript", f"{status}：{folder / 'transcript.json'}", work_dir=str(folder))
+    transcript = folder / "transcript.json"
+    message = (f"Reused the original transcript: {transcript}" if reused
+               else f"Original transcript saved: {transcript}")
+    report(progress, "saved_transcript", message, work_dir=str(folder))
     cover_thread: Thread | None = None
     if find_local_cover(folder) is None:
         candidates = cover_candidates(raw.source)
@@ -161,7 +163,7 @@ def generate_article(
             progress=progress, workers=workers, cache_dir=cache_dir, cancel=cancel_event, **language_options,
         )
         _save_json(result, note_path)
-        report(progress, "ai_saved", "AI 提炼完成，已保存可复用的笔记")
+        report(progress, "ai_saved", "AI analysis complete. Reusable notes saved")
         return result
 
     def publish(document):
@@ -191,20 +193,20 @@ def generate_article(
         if translating and not edition_ready and jobs >= 2:
             # Translation depends only on raw cues; overlap it with analysis and
             # publication inside the same shared global concurrency budget.
-            report(progress, "parallel_start", "提炼与字幕翻译同时开始，使用统一并发上限")
+            report(progress, "parallel_start", "Starting AI analysis and subtitle translation together under one concurrency limit")
             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="linkread-translate") as pool:
                 translation_future = pool.submit(translate, jobs)
                 if note is None:
                     note = analyze(min(3, jobs))
                 else:
-                    report(progress, "reuse", "已复用完整的 AI 提炼结果")
+                    report(progress, "reuse", "Reused the complete AI analysis")
                 publication = pool.submit(publish, note)
                 completed = publication.result()
                 edition = translation_future.result()
         elif note is None and effective_polish and jobs >= 3:
             # Punctuation edits depend only on source text, not its AI summary. Start
             # immediately, then split verified text at the real chapter boundaries.
-            report(progress, "parallel_start", "提炼与正文校对同时开始，使用统一并发上限")
+            report(progress, "parallel_start", "Starting AI analysis and transcript proofreading together under one concurrency limit")
             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="linkread-stages") as pool:
                 early_reading = pool.submit(
                     polish_reading, reading_seed(raw, agent), agent,
@@ -220,11 +222,11 @@ def generate_article(
             if note is None:
                 note = analyze(jobs)
             else:
-                report(progress, "reuse", "已复用完整的 AI 提炼结果")
+                report(progress, "reuse", "Reused the complete AI analysis")
             needs_polish = effective_polish and not note.analysis.reading_paragraphs
             needs_publication = any(getattr(extras, name) is None for name in ("reading", "mindmap", "quotes", "catalog"))
             if needs_polish and needs_publication and jobs >= 2:
-                report(progress, "parallel_start", "并行执行全文校对与阅读信息生成")
+                report(progress, "parallel_start", "Running independent AI stages in parallel")
                 with ThreadPoolExecutor(max_workers=2, thread_name_prefix="linkread-publish") as pool:
                     publication = pool.submit(publish, note)
                     proof = polish_reading(
@@ -247,18 +249,18 @@ def generate_article(
                 completed = publish(note)
             if not needs_polish:
                 report(progress, "polish_reuse" if effective_polish else "polish_skipped",
-                       "已复用完整校对正文" if effective_polish else "已跳过全文校对")
+                       "Reused the proofread transcript" if effective_polish else "Skipped proofreading")
     except BaseException:
         cover_cancel.set()
         if cancel_event.is_set():
             sibling_cancel.set()
         raise
-    report(progress, "article_ai_done", "AI 整理与阅读信息生成完成")
+    report(progress, "article_ai_done", "AI analysis and reading details complete")
     completed = load_extras(note_path)
     if edition is None:
         edition = translate(jobs)
 
-    report(progress, "render", "正在保存文章归档" if output is None else "正在生成独立 HTML 阅读页")
+    report(progress, "render", "Saving the article archive" if output is None else "Rendering the offline HTML article")
     # The archived page carries the cover when it arrives within the existing budget.
     if cover_thread is not None:
         cover_thread.join(timeout=12)
@@ -275,12 +277,12 @@ def generate_article(
         overview = completed.reading or note_overview(note)
         chapters = overview.sections if overview else []
         if chapters and chapters[-1].start_segment_index >= len(raw.segments):
-            raise LinkReadError("文章目录的字幕索引超出当前文稿范围")
+            raise LinkReadError("The subtitle indexes in the article contents are outside the current transcript")
         if completed.quotes:
             try:
                 completed.quotes.verify_source(raw)
             except ValueError as exc:
-                raise LinkReadError(f"金句文件无效：{exc}") from exc
+                raise LinkReadError(f"The quotes file is invalid: {exc}") from exc
         article = write_manifest(folder, has_analysis=True)
         html_seconds = 0.0
     else:
@@ -307,10 +309,10 @@ def generate_article(
                "prompt_chars_sum": agent.prompt_chars, "prompt_chars_max": agent.max_prompt_chars,
                "output_json_chars_sum": agent.output_chars, "output_json_chars_max": agent.max_output_chars}
     write_text(folder / ".performance.json", json.dumps(metrics, ensure_ascii=False, indent=2))
-    report(progress, "performance", f"本次用时 {metrics['wall_seconds']:.1f} 秒，模型请求 {agent.calls} 次，复用 {agent.cache_hits} 批")
-    report(progress, "saved_article", f"已保存文章归档：{article}" if output is None else f"已生成阅读文件：{article}")
+    report(progress, "performance", f"Elapsed: {metrics['wall_seconds']:.1f} s, model requests: {agent.calls}, batches reused: {agent.cache_hits}")
+    report(progress, "saved_article", f"Article archive saved: {article}" if output is None else f"Reading page saved: {article}")
     if site is not None:
-        report(progress, "site", "正在更新阅读书架")
+        report(progress, "site", "Updating the offline library")
         count = build_site(root, site, language=page_locale(raw, page_language))
-        report(progress, "saved_site", f"已更新阅读书架：{site / 'index.html'}（{count} 篇文章）")
+        report(progress, "saved_site", f"Offline library updated: {site / 'index.html'} ({count} articles)")
     return article

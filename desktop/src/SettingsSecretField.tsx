@@ -69,30 +69,30 @@ export function SettingsSecretField({ id, label, value, savedValue, onChange, on
   return <div className="settings-field">
     <label className="settings-label" htmlFor={saved && !editing ? `${id}-change` : id}>{label}</label>
     <div className="settings-field-control">
-      {saved && !editing ? <div className="settings-secret settings-secret-saved" aria-label={tr("{0}已保存", label)}>
+      {saved && !editing ? <div className="settings-secret settings-secret-saved" aria-label={tr("{0} saved", label)}>
         <span className="settings-secret-mask" aria-hidden="true">••••••••</span>
-        <span className="settings-secret-state">{tr("已保存")}</span>
+        <span className="settings-secret-state">{tr("Saved")}</span>
         <div className="settings-secret-actions">
           <button ref={changeTrigger} id={`${id}-change`} type="button" className="text-button" disabled={disabled}
-            aria-label={tr("更换{0}", label)} onClick={() => edit()}>{tr("更换")}</button>
+            aria-label={tr("Replace {0}", label)} onClick={() => edit()}>{tr("Replace")}</button>
           <div ref={menu} className="settings-secret-menu">
             <button ref={menuTrigger} className="icon-button" type="button" disabled={disabled}
-              aria-label={tr("{0}更多操作", label)} title={tr("更多操作")} aria-expanded={menuOpen} aria-controls={`${id}-menu`}
+              aria-label={tr("More options for {0}", label)} title={tr("More actions")} aria-expanded={menuOpen} aria-controls={`${id}-menu`}
               onClick={() => setMenuOpen(value => !value)}><MoreHorizontal size={18} aria-hidden="true" /></button>
-            {menuOpen && <div id={`${id}-menu`} className="settings-secret-popover" role="group" aria-label={tr("{0}操作", label)}>
-              <button type="button" className="plain" disabled={disabled} onClick={() => edit(true)}>{tr("显示密钥")}</button>
+            {menuOpen && <div id={`${id}-menu`} className="settings-secret-popover" role="group" aria-label={tr("Actions for {0}", label)}>
+              <button type="button" className="plain" disabled={disabled} onClick={() => edit(true)}>{tr("Show key")}</button>
               {onClear && <button type="button" className="plain settings-secret-delete" disabled={disabled || clearDisabled}
-                onClick={() => { setMenuOpen(false); onClear() }}>{tr("删除已保存密钥…")}</button>}
+                onClick={() => { setMenuOpen(false); onClear() }}>{tr("Delete saved key…")}</button>}
             </div>}
           </div>
         </div>
       </div> : <>
         <div className="settings-secret">
           <input ref={input} id={id} aria-label={label} type={visible ? "text" : "password"}
-            value={value} disabled={disabled} placeholder={tr("输入{0}", label)} autoComplete="new-password" spellCheck={false}
+            value={value} disabled={disabled} placeholder={tr("Enter {0}", label)} autoComplete="new-password" spellCheck={false}
             onChange={event => onChange(event.target.value)} />
           <button className="icon-button settings-secret-toggle" type="button" disabled={disabled}
-            aria-label={tr(visible ? "隐藏{0}" : "显示{0}", label)} title={tr(visible ? "隐藏密钥" : "显示密钥")}
+            aria-label={tr(visible ? "Hide {0}" : "Show {0}", label)} title={tr(visible ? "Hide key" : "Show key")}
             onClick={() => setVisible(value => !value)}>
             {visible ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
           </button>
@@ -101,7 +101,7 @@ export function SettingsSecretField({ id, label, value, savedValue, onChange, on
           onClick={() => {
             onChange(savedValue); setEditing(false); setVisible(false)
             requestAnimationFrame(() => changeTrigger.current?.focus({ preventScroll: true }))
-          }}>{saved ? tr("收起") : tr("撤销密钥修改")}</button>}
+          }}>{saved ? tr("Collapse") : tr("Undo key changes")}</button>}
       </>}
     </div>
   </div>

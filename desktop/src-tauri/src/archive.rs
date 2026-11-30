@@ -23,14 +23,14 @@ pub fn lock_archive(dir: &Path) -> AppResult<fs::File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(dir.join(".article-state.lock"))
-        .map_err(|error| details("无法锁定资料库", error))?;
+        .map_err(|error| details("Could not lock the library", error))?;
     loop {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
             return Ok(lock);
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
-            return Err(details("无法锁定资料库", error));
+            return Err(details("Could not lock the library", error));
         }
     }
 }
@@ -43,7 +43,7 @@ pub fn try_lock_file(path: &Path) -> AppResult<Option<fs::File>> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
-        .map_err(|error| details("无法锁定暂存目录", error))?;
+        .map_err(|error| details("Could not lock staging directory", error))?;
     loop {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(Some(lock));
@@ -55,7 +55,7 @@ pub fn try_lock_file(path: &Path) -> AppResult<Option<fs::File>> {
         if error.kind() == io::ErrorKind::WouldBlock {
             return Ok(None);
         }
-        return Err(details("无法锁定暂存目录", error));
+        return Err(details("Could not lock staging directory", error));
     }
 }
 
@@ -117,12 +117,12 @@ fn cached_reading_key(folder: &Path, cache_dir: Option<&Path>, id: &str) -> Opti
 fn remove_dir_if_real(path: &Path) -> AppResult<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_dir() => {
-            fs::remove_dir_all(path).map_err(|error| details("删除本地文件失败", error))?;
+            fs::remove_dir_all(path).map_err(|error| details("Could not delete the local file", error))?;
             Ok(true)
         }
-        Ok(_) => Err("本地目录路径不可用".into()),
+        Ok(_) => Err("The local folder path is unavailable".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(details("无法检查本地目录", error)),
+        Err(error) => Err(details("Could not inspect the local folder", error)),
     }
 }
 
@@ -162,7 +162,7 @@ fn cleanup_source_caches_locked(
             let _legacy_guard = if fs::symlink_metadata(&legacy_lock_path).is_ok() {
                 match try_lock_file(&legacy_lock_path)? {
                     Some(guard) => Some(guard),
-                    None => return Err("暂存目录正在处理中，请等待当前任务结束后再试".into()),
+                    None => return Err("A staging directory is currently in use. Wait for the active task to finish and try again.".into()),
                 }
             } else {
                 None
@@ -187,7 +187,7 @@ fn cleanup_source_caches_locked(
                             let stage_lock = stages.join(format!(".{stage_name}.lock"));
                             let Some(_stage_guard) = try_lock_file(&stage_lock)? else {
                                 return Err(
-                                    "该来源的暂存目录正在处理中，请等待当前任务结束后再试".into(),
+                                    "This source's staging directory is currently in use. Wait for the active task to finish and try again.".into(),
                                 );
                             };
                             let still_matched =
@@ -200,7 +200,7 @@ fn cleanup_source_caches_locked(
                                     .unwrap_or(false);
                             if still_matched {
                                 fs::remove_dir_all(&path)
-                                    .map_err(|error| details("删除暂存缓存失败", error))?;
+                                    .map_err(|error| details("Could not delete the staging cache", error))?;
                             }
                         }
                     }
@@ -228,7 +228,7 @@ fn cleanup_source_caches_locked(
                             .unwrap_or(false);
                         if matched {
                             fs::remove_dir_all(&path)
-                                .map_err(|error| details("删除原文预览缓存失败", error))?;
+                                .map_err(|error| details("Could not delete the transcript preview cache", error))?;
                         }
                     }
                 }
@@ -248,7 +248,7 @@ fn cleanup_source_caches_locked(
                             .is_some_and(|found| found == key);
                         if matched {
                             fs::remove_dir_all(&path)
-                                .map_err(|error| details("删除语音转写缓存失败", error))?;
+                                .map_err(|error| details("Could not delete the transcription cache", error))?;
                         }
                     }
                 }
@@ -269,10 +269,10 @@ pub async fn delete_article(
     {
         let guard = lock_unpoisoned(&state.0);
         if guard.active.is_some() {
-            return Err("正在生成文章，请在当前任务结束后再删除".into());
+            return Err("An article is being generated. Wait for it to finish before deleting".into());
         }
         if guard.storage_changing {
-            return Err("正在切换保存位置，请稍后再删除文章".into());
+            return Err("Switching library location. Try deleting again in a moment.".into());
         }
     }
     let library = locations.library();
@@ -298,7 +298,7 @@ pub async fn delete_article(
         result
     })
     .await
-    .map_err(|error| details("删除文章失败", error))?
+    .map_err(|error| details("Could not delete the article", error))?
 }
 
 #[cfg(test)]
@@ -314,19 +314,19 @@ pub fn remove_article_files_with_cache(
     let lock_root = match cache_dir {
         Some(dir) => {
             if dir.is_symlink() {
-                return Err("本地缓存目录不可用".into());
+                return Err("The local cache folder is unavailable".into());
             }
-            fs::create_dir_all(dir).map_err(|error| details("无法创建本地缓存目录", error))?;
+            fs::create_dir_all(dir).map_err(|error| details("Could not create the local cache folder", error))?;
             dir
         }
         None => library,
     };
     let _lock = lock_archive(lock_root)?;
     let path = article_file(library, id)?;
-    let folder = path.parent().ok_or("文章目录无效")?;
+    let folder = path.parent().ok_or("The article folder is invalid")?;
     let source_key =
         folder_source_key(id).or_else(|| transcript_source_key(&folder.join("transcript.json")));
-    fs::remove_dir_all(folder).map_err(|error| details("删除文章失败", error))?;
+    fs::remove_dir_all(folder).map_err(|error| details("Could not delete the article", error))?;
     let backups = library.join(".linkread-backups");
     if fs::symlink_metadata(&backups).is_ok_and(|meta| meta.file_type().is_dir()) {
         let _ = remove_dir_if_real(&backups.join(id));
@@ -385,7 +385,7 @@ pub async fn delete_task_data(
                 || candidate_key.is_none()
                 || active.source_key == candidate_key
             {
-                return Err("正在处理该来源的任务，请等待当前任务结束后再删除".into());
+                return Err("This source is currently being processed. Wait for it to finish before deleting.".into());
             }
         }
     }
@@ -402,5 +402,5 @@ pub async fn delete_task_data(
         )
     })
     .await
-    .map_err(|error| details("删除任务记录失败", error))?
+    .map_err(|error| details("Could not remove task record", error))?
 }

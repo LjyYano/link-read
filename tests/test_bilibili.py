@@ -158,7 +158,7 @@ def test_bilibili_blocks_untrusted_subtitle_host():
     session = Session(player_data={"subtitle": {"subtitles": [
         {"lan": "zh-CN", "subtitle_url": "//evil.example/zh.json"},
     ]}})
-    with pytest.raises(ExtractionError, match="受信任"):
+    with pytest.raises(ExtractionError, match="not a trusted"):
         extract_bilibili("https://www.bilibili.com/video/BV1rxqmBhE91", session=session)
     assert not any("evil.example" in url for url, _ in session.calls)
 

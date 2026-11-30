@@ -54,8 +54,8 @@ def canonical_video_url(source: str, session=None) -> str:
         p = urlsplit(url)
         if p.scheme != "https" or p.username or p.password or p.port:
             if hop > 0:
-                raise UnsupportedSourceError("B 站短链接跳转到非受信任的 HTTPS 地址，已拒绝访问")
-            raise UnsupportedSourceError("请输入支持的视频或播客单集 HTTPS 链接")
+                raise UnsupportedSourceError("The Bilibili short link redirected to an untrusted HTTPS address and was blocked")
+            raise UnsupportedSourceError("Enter a supported video or podcast episode HTTPS link")
         if hop == 0 and p.hostname in APPLE_PODCAST_HOSTS:
             return canonical_link(url)
         if hop == 0 and p.hostname in _YOUTUBE_DOMAINS:
@@ -65,19 +65,19 @@ def canonical_video_url(source: str, session=None) -> str:
             return f"https://www.bilibili.com/video/{bvid}?p={part}"
         if p.hostname not in BILIBILI_SHORT_HOSTS:
             if hop > 0:
-                raise UnsupportedSourceError("B 站短链接跳转到非 B 站域名，已拒绝访问")
-            raise UnsupportedSourceError("仅支持 B 站、YouTube 视频和 Apple Podcasts 单集链接")
+                raise UnsupportedSourceError("The Bilibili short link redirected to a non-Bilibili domain and was blocked")
+            raise UnsupportedSourceError("Only Bilibili, YouTube video, and Apple Podcasts episode links are supported")
         try:
             response = client.get(url, headers=_HEADERS, timeout=10, allow_redirects=False)
             if response.status_code not in {301, 302, 303, 307, 308}:
-                raise ExtractionError("B 站短链接没有返回可用的视频跳转")
+                raise ExtractionError("The Bilibili short link did not return a usable video redirect")
             location = response.headers.get("Location", "")
             if not isinstance(location, str) or not location.strip() or any(ord(c) < 32 for c in location):
-                raise ExtractionError("B 站短链接没有返回可用的视频跳转")
+                raise ExtractionError("The Bilibili short link did not return a usable video redirect")
             url = urljoin(url, location.strip())
         except requests.RequestException as exc:
-            raise ExtractionError("暂时无法解析 B 站短链接") from exc
-    raise ExtractionError("B 站短链接跳转次数过多")
+            raise ExtractionError("The Bilibili short link cannot be resolved right now") from exc
+    raise ExtractionError("The Bilibili short link redirected too many times")
 
 
 def video_metadata(source: str, *, session=None) -> VideoMetadata:
@@ -93,12 +93,12 @@ def video_metadata(source: str, *, session=None) -> VideoMetadata:
         info = _fetch_json(client, "https://api.bilibili.com/x/web-interface/view", params={"bvid": bvid})
         pages = info.get("pages") or []
         if info.get("bvid", bvid) != bvid or not isinstance(pages, list):
-            raise ExtractionError("B 站返回了不匹配的视频信息")
+            raise ExtractionError("Bilibili returned mismatched video information")
         if part > max(1, len(pages)):
-            raise UnsupportedSourceError(f"视频不存在第 {part} P")
+            raise UnsupportedSourceError(f"Part {part} does not exist in this video")
         page = pages[part - 1] if pages else info
         if not isinstance(page, dict) or page.get("page", part) != part:
-            raise ExtractionError("B 站返回了不匹配的分 P 信息")
+            raise ExtractionError("Bilibili returned mismatched part information")
         cover = thumbnail_url(info.get("pic"))
         return VideoMetadata(source=bilibili_source_info(info, url, bvid, part, pages, page),
                              thumbnail_url=cover)
@@ -113,7 +113,7 @@ def video_metadata(source: str, *, session=None) -> VideoMetadata:
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title missing")
     except (requests.RequestException, ValueError, AttributeError) as exc:
-        raise ExtractionError("暂未获取到视频信息，仍可直接开始生成") from exc
+        raise ExtractionError("Video information is not available yet. You can still start generating right away") from exc
     video_id = url.rsplit("=", 1)[1]
     cover = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
     return VideoMetadata(source=SourceInfo(platform="youtube", title=title.strip(), url=url,

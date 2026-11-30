@@ -105,7 +105,7 @@ export function ConfirmDialog({
           disabled={pending}
           onClick={onCancel}
         >
-          {cancelLabel ?? tr("取消")}
+          {cancelLabel ?? tr("Cancel")}
         </button>
         <button
           ref={confirmButton}
@@ -115,7 +115,7 @@ export function ConfirmDialog({
           onClick={() => void handleConfirm()}
         >
           {pending && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
-          {confirmLabel ?? tr("确认")}
+          {confirmLabel ?? tr("Confirm")}
         </button>
       </footer>
     </dialog>

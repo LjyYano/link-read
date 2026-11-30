@@ -102,15 +102,15 @@ class CliSpec:
 
 
 def _cancelled() -> ProviderError:
-    return ProviderError("生成已取消", code="cancelled", retryable=False)
+    return ProviderError("Generation was cancelled", code="cancelled", retryable=False)
 
 
 def _invalid(label: str) -> ProviderError:
-    return ProviderError(f"{label} 没有返回有效 JSON；请检查 CLI 版本与模型输出", code="model_output_invalid")
+    return ProviderError(f"The {label} CLI did not return valid JSON; check the CLI version and model output", code="model_output_invalid")
 
 
 def _tool_executed(label: str) -> ProviderError:
-    return ProviderError(f"{label} 执行了工具调用，这次结果已放弃", code="model_output_invalid", retryable=False)
+    return ProviderError(f"The {label} CLI made tool calls; this result was discarded", code="model_output_invalid", retryable=False)
 
 
 def json_from_text(text: str, label: str) -> dict:
@@ -162,13 +162,13 @@ def _run(
                     stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True,
                 )
             except OSError:
-                raise ProviderError(f"启动 {spec.label} 失败，请检查程序路径", code="provider_start_failed",
+                raise ProviderError(f"Could not start {spec.label}. Check the program path", code="provider_start_failed",
                                     retryable=False, action="setup") from None
             _active_groups.add(process.pid)
         try:
             while not _stopping:
                 if time.monotonic() >= deadline:
-                    raise ProviderError(f"{spec.label} 调用超过 {call.timeout_seconds} 秒", code="model_timeout")
+                    raise ProviderError(f"The {spec.label} call exceeded {call.timeout_seconds} seconds", code="model_timeout")
                 if os.fstat(stdout.fileno()).st_size > _MAX_OUTPUT:
                     raise _invalid(spec.label)
                 try:
@@ -208,7 +208,7 @@ class AgentCliProvider:
         spec = self.spec
         executable = shutil.which(self.executable)
         if not executable:
-            raise ProviderError(f"没有找到 {spec.label}。请安装 {spec.label} 并完成登录",
+            raise ProviderError(f"Could not find {spec.label}. Install {spec.label} and sign in",
                                 code="dependency_missing", retryable=False, action="setup")
         with _private_workspace(self.name) as work:
             schema_file = work / "schema.json"
@@ -276,7 +276,7 @@ def _parse_antigravity(call: CliCall) -> dict:
     if not isinstance(result, dict) or not result:
         raise _invalid("Antigravity")
     if result.get("status") != "SUCCESS":
-        raise _known_failure(ANTIGRAVITY, call.stderr_tail, json.dumps(result)) or ProviderError("Antigravity 的模型调用失败")
+        raise _known_failure(ANTIGRAVITY, call.stderr_tail, json.dumps(result)) or ProviderError("The Antigravity model call failed")
     if isinstance(result.get("structured_output"), dict):
         return result["structured_output"]
     response = result.get("response")
@@ -289,9 +289,9 @@ ANTIGRAVITY = CliSpec(
     "antigravity", _antigravity_args, _parse_antigravity,
     stdin=lambda call: json.dumps({"event": "user", "message": {"content": call.prompt}}, ensure_ascii=False) + "\n",
     failures=(
-        (("login", "not authenticated", "unauthorized"), "Antigravity 未登录或登录已过期，请在终端运行 agy 完成登录", "authentication_missing"),
-        (("usage limit", "quota", "rate limit"), "Antigravity 额度已用完，请稍后再试", "rate_or_quota_limited"),
-        (("unknown flag", "unrecognized", "invalid value for setting"), "Antigravity CLI 版本与 LinkRead 不兼容，请运行 agy update", "configuration_invalid"),
+        (("login", "not authenticated", "unauthorized"), "Antigravity is not signed in or the sign-in expired. Run agy in a terminal to sign in", "authentication_missing"),
+        (("usage limit", "quota", "rate limit"), "The Antigravity quota is used up. Try again later", "rate_or_quota_limited"),
+        (("unknown flag", "unrecognized", "invalid value for setting"), "The Antigravity CLI version is not compatible with LinkRead. Run agy update", "configuration_invalid"),
     ),
 )
 
@@ -318,7 +318,7 @@ def _parse_copilot(call: CliCall) -> dict:
         if event.get("type") == "tool.execution_complete" and data.get("success") is True:
             raise _tool_executed("GitHub Copilot")
         if event.get("type") == "result" and data.get("exitCode", 0) != 0:
-            raise _known_failure(COPILOT, call.stderr_tail, json.dumps(data)) or ProviderError("GitHub Copilot 的模型调用失败")
+            raise _known_failure(COPILOT, call.stderr_tail, json.dumps(data)) or ProviderError("The GitHub Copilot model call failed")
         if event.get("type") == "assistant.message" and isinstance(data.get("content"), str) and data["content"].strip():
             result = data["content"]
     return json_from_text(result, "GitHub Copilot")
@@ -346,9 +346,9 @@ COPILOT = CliSpec(
     env_remove=("COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL", "COPILOT_PLAN_THEN_AUTOPILOT",
                 "COPILOT_ENABLE_INTERRUPTED_SESSION_RESTORE", "COPILOT_SKILLS_DIRS"),
     failures=(
-        (("login", "not authenticated", "unauthorized", "401"), "GitHub Copilot 未登录或登录已过期，请在终端运行 copilot login", "authentication_missing"),
-        (("usage limit", "quota", "rate limit"), "GitHub Copilot 额度已用完，请稍后再试", "rate_or_quota_limited"),
-        (("unknown option", "unexpected argument", "invalid value"), "GitHub Copilot CLI 版本与 LinkRead 不兼容，请检查 CLI 版本", "configuration_invalid"),
+        (("login", "not authenticated", "unauthorized", "401"), "GitHub Copilot is not signed in or the sign-in expired. Run copilot login in a terminal", "authentication_missing"),
+        (("usage limit", "quota", "rate limit"), "The GitHub Copilot quota is used up. Try again later", "rate_or_quota_limited"),
+        (("unknown option", "unexpected argument", "invalid value"), "The GitHub Copilot CLI version is not compatible with LinkRead. Check the CLI version", "configuration_invalid"),
     ),
     cleanup=_delete_copilot_session,
 )

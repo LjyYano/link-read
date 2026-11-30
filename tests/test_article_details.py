@@ -102,7 +102,7 @@ def test_link_save_detects_archive_change_during_public_lookup(tmp_path, monkeyp
         return video_preview(url)
 
     monkeypatch.setattr(desktop, "video_metadata", preview_after_concurrent_edit)
-    with pytest.raises(LinkReadError, match="文章已更新"):
+    with pytest.raises(LinkReadError, match="This article changed. Reopen Edit details and save again."):
         desktop._update_article_details(tmp_path, folder.name, {"title": None, "category": None, "sourceUrl": VIDEO})
     record = desktop._article_record(folder / "article.html")
     assert record["title"] == "别处刚改的标题" and record["sourceUrl"] is None
@@ -270,7 +270,7 @@ def test_corrupt_manual_metadata_blocks_regeneration_before_replacement(tmp_path
     old = make_archive(tmp_path)
     (old / name).write_text("{broken")
     stage = make_archive(tmp_path / ".stage", title="New source", html="new html")
-    with pytest.raises(LinkReadError, match="已保留旧文章"):
+    with pytest.raises(LinkReadError, match="existing details were kept"):
         desktop._publish_replacement(stage / "article.html", tmp_path)
     assert (old / "article.html").read_text() == "old"
     assert (old / name).read_text() == "{broken"
@@ -278,7 +278,7 @@ def test_corrupt_manual_metadata_blocks_regeneration_before_replacement(tmp_path
 
 def test_replacement_cannot_operate_on_original_archive_as_its_own_stage(tmp_path):
     old = make_archive(tmp_path)
-    with pytest.raises(LinkReadError, match="独立的暂存目录"):
+    with pytest.raises(LinkReadError, match="Regenerating must use a separate staging folder. The existing article was kept"):
         desktop._publish_replacement(old / "article.html", tmp_path)
     assert (old / "article.html").read_text() == "old"
 

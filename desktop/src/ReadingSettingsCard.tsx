@@ -67,29 +67,29 @@ export function ReadingSettingsCard({
   }
 
   const themeOptions: ReadonlyArray<{ id: ReaderThemePreference; label: string }> = [
-    { id: "auto", label: tr("跟随应用") },
-    { id: "light", label: tr("浅色") },
-    { id: "sepia", label: tr("暖纸") },
-    { id: "dark", label: tr("深色") },
+    { id: "auto", label: tr("Match app") },
+    { id: "light", label: tr("Light") },
+    { id: "sepia", label: tr("Sepia") },
+    { id: "dark", label: tr("Dark") },
   ]
   const fontOptions: ReadonlyArray<{ id: ReaderFontFamily; label: string }> = [
-    { id: "sans", label: tr("黑体") },
-    { id: "serif", label: tr("宋体") },
-    { id: "custom", label: tr("系统字体") },
+    { id: "sans", label: tr("Sans") },
+    { id: "serif", label: tr("Serif") },
+    { id: "custom", label: tr("System font") },
   ]
   const widthOptions: ReadonlyArray<{ id: ReaderLineWidth; label: string }> = [
-    { id: "narrow", label: tr("窄") },
-    { id: "standard", label: tr("标准") },
-    { id: "wide", label: tr("宽") },
+    { id: "narrow", label: tr("Narrow") },
+    { id: "standard", label: tr("Standard") },
+    { id: "wide", label: tr("Wide") },
   ]
   const spacingOptions: ReadonlyArray<{ id: ReaderLineSpacing; label: string }> = [
-    { id: "compact", label: tr("紧凑") },
-    { id: "standard", label: tr("标准") },
-    { id: "relaxed", label: tr("宽松") },
+    { id: "compact", label: tr("Compact") },
+    { id: "standard", label: tr("Standard") },
+    { id: "relaxed", label: tr("Relaxed") },
   ]
   const tabOptions: ReadonlyArray<{ id: ReaderDefaultTab; label: string }> = [
-    { id: "transcript", label: tr("正文") },
-    { id: "summary", label: tr("摘要") },
+    { id: "transcript", label: tr("Transcript") },
+    { id: "summary", label: tr("Summary") },
   ]
 
   const currentCustomFont = value.customFont || recommended[0] || others[0] || "PingFang SC"
@@ -97,7 +97,7 @@ export function ReadingSettingsCard({
 
   return <section className="settings-card" aria-labelledby="settings-reading-heading">
     <header className="settings-card-header">
-      <h2 id="settings-reading-heading">{tr("阅读与排版")}</h2>
+      <h2 id="settings-reading-heading">{tr("Reading & typography")}</h2>
       <div className="settings-card-header-actions">
         {saveStatus?.text && (
           <span className="settings-auto-save" role="status" data-state={saveStatus.saved ? "saved" : undefined}>
@@ -106,32 +106,32 @@ export function ReadingSettingsCard({
         )}
         <button className="text-button" type="button" disabled={disabled || isDefault}
           onClick={() => onChange(defaultReadingPreferences())}>
-          <RotateCcw size={13} aria-hidden="true" />{tr("恢复默认排版")}
+          <RotateCcw size={13} aria-hidden="true" />{tr("Reset defaults")}
         </button>
       </div>
     </header>
     <div className="settings-card-body">
-      <div className="reading-preview-card" data-preview-theme={effectiveTheme} data-preview-width={value.lineWidth} aria-label={tr("排版效果预览")}>
+      <div className="reading-preview-card" data-preview-theme={effectiveTheme} data-preview-width={value.lineWidth} aria-label={tr("Typography preview")}>
         <div className="reading-preview-inner">
           <div className={`reading-preview-hero${value.showCover ? " has-cover" : ""}`}>
             {value.showCover && <span className="reading-preview-cover" aria-hidden="true" />}
-            <span className="reading-preview-title">{tr("文章阅读效果预览")}</span>
+            <span className="reading-preview-title">{tr("Reading preview")}</span>
           </div>
           <p className="reading-preview-sample" style={{
             fontFamily: previewFont,
             fontSize: `${value.fontSize}px`,
             lineHeight: lineHeightValues[value.lineSpacing],
           }}>
-            {tr("归档仅保留纯数据 JSON，打开阅读、在浏览器查看和导出 HTML 时都会按此设置实时渲染。")}
+            {tr("Archives store pure JSON data. Reading in the app, opening in a browser, and exporting HTML all render on demand with these preferences. ")}
             <strong className={value.showHighlights ? "reading-preview-highlight" : "reading-preview-plain"}>
-              {tr("重点原话会在此处高亮展示。")}
+              {tr("Highlighted quotes appear emphasized like this.")}
             </strong>
           </p>
         </div>
       </div>
 
       <div className="settings-field">
-        <span className="settings-label" id="reading-theme-label">{tr("阅读主题")}</span>
+        <span className="settings-label" id="reading-theme-label">{tr("Reader theme")}</span>
         <div className="settings-field-control">
           <div className="settings-segmented reading-segmented-wide" role="radiogroup" aria-labelledby="reading-theme-label" id="reading-theme">
             {themeOptions.map(option => {
@@ -147,7 +147,7 @@ export function ReadingSettingsCard({
       </div>
 
       <div className="settings-field">
-        <span className="settings-label" id="reading-font-label">{tr("正文字体")}</span>
+        <span className="settings-label" id="reading-font-label">{tr("Body font")}</span>
         <div className="settings-field-control">
           <div className="settings-segmented" role="radiogroup" aria-labelledby="reading-font-label" id="reading-font-family">
             {fontOptions.map(option => {
@@ -164,15 +164,15 @@ export function ReadingSettingsCard({
 
       {value.fontFamily === "custom" && (
         <label className="settings-field">
-          <span className="settings-label">{tr("系统字体")}</span>
+          <span className="settings-label">{tr("System font")}</span>
           <span className="settings-select settings-field-control">
             <select id="reading-custom-font" value={currentCustomFont} disabled={disabled}
               onChange={event => patch({ fontFamily: "custom", customFont: event.target.value })}>
               {!customFontInList && <option value={currentCustomFont}>{currentCustomFont}</option>}
-              {recommended.length > 0 && <optgroup label={tr("推荐阅读字体")}>
+              {recommended.length > 0 && <optgroup label={tr("Recommended reading fonts")}>
                 {recommended.map(font => <option key={`rec-${font}`} value={font}>{font}</option>)}
               </optgroup>}
-              {others.length > 0 && <optgroup label={tr("全部已安装字体")}>
+              {others.length > 0 && <optgroup label={tr("All installed fonts")}>
                 {others.map(font => <option key={font} value={font}>{font}</option>)}
               </optgroup>}
             </select>
@@ -180,32 +180,32 @@ export function ReadingSettingsCard({
           </span>
           <small className="settings-field-hint">
             {fontsLoaded
-              ? tr("仅使用本机已安装字体，完全离线；导出 HTML 在其他设备缺少该字体时会自动回退到系统字体。")
-              : tr("正在读取本机已安装字体…")}
+              ? tr("Uses fonts installed on this Mac offline. Exported HTML falls back cleanly to system fonts on devices without the chosen font.")
+              : tr("Loading installed fonts…")}
           </small>
         </label>
       )}
 
       <div className="settings-field">
-        <span className="settings-label" id="reading-size-label">{tr("正文字号")}</span>
+        <span className="settings-label" id="reading-size-label">{tr("Font size")}</span>
         <div className="settings-field-control reading-size-row" role="group" aria-labelledby="reading-size-label">
           <button className="secondary reading-size-step" type="button"
             disabled={disabled || value.fontSize <= minReaderFontSize}
-            aria-label={tr("减小字号")}
+            aria-label={tr("Decrease font size")}
             onClick={() => patch({ fontSize: Math.max(minReaderFontSize, value.fontSize - 1) })}>A−</button>
           <input className="reading-size-slider" type="range" min={minReaderFontSize} max={maxReaderFontSize} step={1}
-            value={value.fontSize} disabled={disabled} aria-label={tr("正文字号")}
+            value={value.fontSize} disabled={disabled} aria-label={tr("Font size")}
             onChange={event => patch({ fontSize: Number(event.target.value) })} />
           <button className="secondary reading-size-step" type="button"
             disabled={disabled || value.fontSize >= maxReaderFontSize}
-            aria-label={tr("增大字号")}
+            aria-label={tr("Increase font size")}
             onClick={() => patch({ fontSize: Math.min(maxReaderFontSize, value.fontSize + 1) })}>A+</button>
           <span className="reading-size-value" aria-live="polite">{value.fontSize} px</span>
         </div>
       </div>
 
       <div className="settings-field">
-        <span className="settings-label" id="reading-width-label">{tr("内容栏宽度")}</span>
+        <span className="settings-label" id="reading-width-label">{tr("Line width")}</span>
         <div className="settings-field-control">
           <div className="settings-segmented" role="radiogroup" aria-labelledby="reading-width-label" id="reading-line-width">
             {widthOptions.map(option => {
@@ -221,7 +221,7 @@ export function ReadingSettingsCard({
       </div>
 
       <div className="settings-field">
-        <span className="settings-label" id="reading-spacing-label">{tr("行距")}</span>
+        <span className="settings-label" id="reading-spacing-label">{tr("Line spacing")}</span>
         <div className="settings-field-control">
           <div className="settings-segmented" role="radiogroup" aria-labelledby="reading-spacing-label" id="reading-line-spacing">
             {spacingOptions.map(option => {
@@ -237,7 +237,7 @@ export function ReadingSettingsCard({
       </div>
 
       <div className="settings-field">
-        <span className="settings-label" id="reading-tab-label">{tr("默认打开页")}</span>
+        <span className="settings-label" id="reading-tab-label">{tr("Default tab")}</span>
         <div className="settings-field-control">
           <div className="settings-segmented" role="radiogroup" aria-labelledby="reading-tab-label" id="reading-default-tab">
             {tabOptions.map(option => {
@@ -250,24 +250,24 @@ export function ReadingSettingsCard({
             })}
           </div>
         </div>
-        <small className="settings-field-hint">{tr("首次打开未读文章时生效；已有阅读进度的文章仍会回到上次位置。")}</small>
+        <small className="settings-field-hint">{tr("Applies the first time you open an unread article. Articles with saved progress still resume where you left off.")}</small>
       </div>
 
       <label className="settings-field reading-toggle-field">
-        <span className="settings-label">{tr("显示文章封面")}</span>
+        <span className="settings-label">{tr("Article cover")}</span>
         <div className="settings-field-control reading-toggle-control">
           <input className="settings-toggle" id="reading-show-cover" type="checkbox" checked={value.showCover} disabled={disabled}
             onChange={event => patch({ showCover: event.target.checked })} />
-          <span>{tr("在阅读页标题旁显示来源封面图")}</span>
+          <span>{tr("Show the source cover beside the article title")}</span>
         </div>
       </label>
 
       <label className="settings-field reading-toggle-field">
-        <span className="settings-label">{tr("正文重点标红")}</span>
+        <span className="settings-label">{tr("Body highlights")}</span>
         <div className="settings-field-control reading-toggle-control">
           <input className="settings-toggle" id="reading-show-highlights" type="checkbox" checked={value.showHighlights} disabled={disabled}
             onChange={event => patch({ showHighlights: event.target.checked })} />
-          <span>{tr("保留正文中的加粗与重点标红标注")}</span>
+          <span>{tr("Show bold and red emphasis markers in the transcript")}</span>
         </div>
       </label>
 
