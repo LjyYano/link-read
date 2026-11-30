@@ -52,8 +52,8 @@ async function check(name, run) {
   }
 }
 
-async function openApp({ width = 1060, height = 640, scheme = 'light', init = {} } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, reducedMotion: 'reduce', locale: 'zh-CN' })
+async function openApp({ width = 1060, height = 640, scheme = 'light', init = {}, storageState } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, reducedMotion: 'reduce', locale: 'zh-CN', storageState })
   await context.addInitScript(init => {
     window.__settingsFixture = init
     // Test hook: once armed, the next frame callback runs as a microtask, i.e. before React
@@ -442,6 +442,22 @@ async function toolListChecks() {
     return widths.join(' · ')
   })
 
+  await check('Claude Code 的 GLM 配置只建议当前网关模型', async () => {
+    const app = await openApp({ init: { claudeUsesGlm: true, modelCatalogDelayMs: 800 } })
+    try {
+      await openSettings(app.page)
+      await app.page.click('#settings-tab-ai')
+      await app.page.click('#ai-tool-claude')
+      await app.page.click('#claude-model')
+      const labels = app.page.locator('.cli-model-option-label')
+      assert.deepEqual(await labels.allTextContents(), ['CLI 默认'])
+      await app.page.getByRole('option', { name: 'glm-5.3-flash', exact: true }).waitFor()
+      assert.deepEqual(await labels.allTextContents(), ['CLI 默认', 'glm-5.4', 'glm-5.3-flash'])
+      await app.page.getByRole('option', { name: 'glm-5.3-flash', exact: true }).click()
+      assert.match(await app.page.textContent('#claude-model'), /glm-5\.3-flash/)
+    } finally { await closeApp(app) }
+  })
+
   await check('提前读取模型列表并复用缓存，刷新失败时显示上次结果', async () => {
     const app = await openApp({ init: {
       foundTools: ['codex', 'claude', 'copilot', 'antigravity'],
@@ -485,6 +501,8 @@ async function toolListChecks() {
       await app.page.getByRole('button', { name: '刷新模型列表' }).click()
       await customPathModel.waitFor()
       await app.page.locator('.cli-model-catalog-status').filter({ hasText: '显示上次获取的模型列表' }).waitFor()
+      const saved = await app.page.evaluate(() => JSON.parse(localStorage.getItem('linkread-cli-model-catalog-v1-copilot')))
+      assert.equal(saved.models[0].id, 'copilot-custom')
       const refreshedPaths = await app.page.evaluate(() => window.__settingsFixture.calls
         .filter(call => call.command === 'list_cli_models' && call.args.provider === 'copilot')
         .map(call => call.args.executable))
@@ -497,6 +515,45 @@ async function toolListChecks() {
       await app.page.getByRole('option', { name: /manual-model/ }).click()
       assert.match(await app.page.textContent('#antigravity-model'), /manual-model/)
     } finally { await closeApp(app) }
+  })
+
+  await check('重启后先显示本地模型列表，再后台刷新过期缓存', async () => {
+    const init = {
+      foundTools: ['codex', 'claude', 'copilot', 'antigravity'],
+      antigravityModelListAvailable: true,
+    }
+    const tools = [
+      ['copilot', 'copilot-default-path'],
+      ['antigravity', 'agy-example'],
+    ]
+    const keys = tools.map(([tool]) => `linkread-cli-model-catalog-v1-${tool}`)
+    const original = await openApp({ init })
+    let storageState
+    try {
+      await openSettings(original.page)
+      await original.page.click('#settings-tab-ai')
+      await original.page.waitForFunction(cacheKeys => cacheKeys.every(key => localStorage.getItem(key)), keys)
+      storageState = await original.context.storageState()
+    } finally { await closeApp(original) }
+
+    const entries = storageState.origins.find(item => item.origin === origin).localStorage
+    for (const key of keys) {
+      const entry = entries.find(item => item.name === key)
+      const saved = JSON.parse(entry.value)
+      entry.value = JSON.stringify({ ...saved, savedAt: Date.now() - 301_000 })
+    }
+    const reopened = await openApp({ storageState, init: { ...init, modelCatalogDelayMs: 5000 } })
+    try {
+      await openSettings(reopened.page)
+      await reopened.page.click('#settings-tab-ai')
+      for (const [tool, model] of tools) {
+        await reopened.page.click(`#ai-tool-${tool}`)
+        await reopened.page.click(`#${tool}-model`)
+        const status = reopened.page.locator('.cli-model-catalog-status').filter({ hasText: '正在刷新模型列表' })
+        assert.equal(await status.isVisible(), true, `${tool} is still refreshing`)
+        assert.equal(await reopened.page.getByRole('option', { name: model }).isVisible(), true, `${tool} already shows cached models`)
+      }
+    } finally { await closeApp(reopened) }
   })
 
   await check('换一个工具保存后生效', async () => {

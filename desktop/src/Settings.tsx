@@ -322,7 +322,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     let active = true
     listCliModels(provider).then(
       catalog => {
-        if (!active || !catalog?.models?.length) return
+        if (!active || !catalog || (provider === "codex" && !catalog.models.length)) return
         setCliCatalogs(current => ({ ...current, [provider]: catalog }))
       },
       () => { /* Keep builtin fallback catalog when native cache lookup is unavailable. */ },

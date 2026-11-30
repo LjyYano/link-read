@@ -8,6 +8,8 @@ type FixtureState = {
   asrEnabled: boolean
   modelCatalogDelayMs?: number
   failCopilotModelList?: boolean
+  antigravityModelListAvailable?: boolean
+  claudeUsesGlm?: boolean
   calls: Array<{ command: string; args: unknown }>
   unknown: string[]
 }
@@ -56,11 +58,23 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
   switch (command) {
     case "list_cli_models":
       result = null
-      if (args.provider === "copilot") {
+      if (args.provider === "claude" && s.claudeUsesGlm) {
+        if (s.modelCatalogDelayMs) await new Promise(resolve => setTimeout(resolve, s.modelCatalogDelayMs))
+        result = {
+          source: "cache", defaultModel: "glm-5.4[1m]", supportedEfforts: [],
+          models: [
+            { id: "glm-5.4[1m]", label: "glm-5.4", efforts: [] },
+            { id: "glm-5.3-flash[1m]", label: "glm-5.3-flash", efforts: [] },
+          ],
+        }
+      } else if (args.provider === "copilot") {
         if (s.modelCatalogDelayMs) await new Promise(resolve => setTimeout(resolve, s.modelCatalogDelayMs))
         if (s.failCopilotModelList) break
         const model = args.executable === "/fixture/copilot" ? "copilot-custom" : "copilot-default-path"
         result = { source: "cli", models: [{ id: model, label: model, efforts: [] }], supportedEfforts: [] }
+      } else if (args.provider === "antigravity" && s.antigravityModelListAvailable) {
+        if (s.modelCatalogDelayMs) await new Promise(resolve => setTimeout(resolve, s.modelCatalogDelayMs))
+        result = { source: "cli", models: [{ id: "agy-example", label: "agy-example", efforts: [] }], supportedEfforts: [] }
       }
       break
     case "load_preferences":

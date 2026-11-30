@@ -33,10 +33,17 @@ test("reconcileEffortForModel preserves supported efforts and clears unsupported
   assert.equal(reconcileEffortForModel("codex", codexCatalog, "gpt-6-luna", "ultra"), "")
   assert.equal(reconcileEffortForModel("codex", codexCatalog, "gpt-6-luna", ""), "")
 
-  const claudeCatalog = builtinCliCatalog("claude")
+  const claudeCatalog = {
+    ...builtinCliCatalog("claude"),
+    models: [{ id: "haiku", label: "Claude Haiku", efforts: ["low", "medium", "high"] }],
+  }
   assert.deepEqual(effortsForSelection("claude", claudeCatalog, "haiku"), ["low", "medium", "high"])
   assert.equal(reconcileEffortForModel("claude", claudeCatalog, "haiku", "max"), "")
   assert.equal(reconcileEffortForModel("claude", claudeCatalog, "opus", "max"), "max")
+})
+
+test("Claude model suggestions start empty until the current configuration is discovered", () => {
+  assert.deepEqual(builtinCliCatalog("claude").models, [])
 })
 
 test("loadCliPreferences sanitizes invalid models and efforts while preserving valid ones", () => {

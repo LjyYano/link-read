@@ -464,90 +464,85 @@ fn parse_claude_additional_models(text: &str) -> Vec<CliModelOption> {
     results
 }
 
-fn parse_claude_settings_models(text: &str) -> (Option<String>, Vec<CliModelOption>) {
-    let Ok(root) = serde_json::from_str::<Value>(text) else {
-        return (None, Vec::new());
+fn configured_claude_models(
+    setting: &impl Fn(&str) -> Option<String>,
+) -> (Option<String>, Vec<CliModelOption>) {
+    let option = |model: String, name: Option<String>| {
+        let id = model.trim();
+        valid_cli_model(id).then(|| CliModelOption {
+            id: id.to_owned(),
+            label: name
+                .as_deref()
+                .and_then(|value| clean_label(value, 128))
+                .unwrap_or_else(|| id.to_owned()),
+            efforts: CLAUDE_EFFORTS.iter().map(|effort| (*effort).to_owned()).collect(),
+            default_effort: Some("high".into()),
+            description: None,
+        })
     };
-    let Some(env_map) = root.get("env").and_then(Value::as_object) else {
-        return (None, Vec::new());
-    };
-    let mut results = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push_model = |raw_id: Option<&Value>, raw_name: Option<&Value>| -> Option<String> {
-        let id = raw_id.and_then(Value::as_str).map(str::trim)?;
-        if !valid_cli_model(id) {
-            return None;
-        }
-        let label = raw_name
-            .and_then(Value::as_str)
-            .and_then(|v| clean_label(v, 128))
-            .unwrap_or_else(|| id.to_owned());
-        if seen.insert(id.to_owned()) {
-            results.push(CliModelOption {
-                id: id.to_owned(),
-                label,
-                efforts: CLAUDE_EFFORTS.iter().map(|e| (*e).to_owned()).collect(),
-                default_effort: Some("high".into()),
-                description: None,
-            });
-        }
-        Some(id.to_owned())
-    };
-    let default_model = push_model(env_map.get("ANTHROPIC_MODEL"), None);
-    for (model_key, name_key) in [
+    let mut models: Vec<_> = [
         ("ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME"),
         ("ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"),
         ("ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME"),
         ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME"),
-    ] {
-        let _ = push_model(env_map.get(model_key), env_map.get(name_key));
-    }
-    // Prefer friendly display name if ANTHROPIC_MODEL matches one of the named tier models.
-    if let Some(ref active_id) = default_model {
-        for (model_key, name_key) in [
-            ("ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME"),
-            ("ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"),
-            ("ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME"),
-            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME"),
-        ] {
-            if env_map.get(model_key).and_then(Value::as_str).map(str::trim) == Some(active_id.as_str()) {
-                if let Some(name) = env_map.get(name_key).and_then(Value::as_str).and_then(|v| clean_label(v, 128)) {
-                    if let Some(first) = results.iter_mut().find(|item| item.id == *active_id) {
-                        first.label = name;
-                    }
-                    break;
-                }
+    ]
+    .into_iter()
+    .filter_map(|(model, name)| option(setting(model)?, setting(name)))
+    .collect();
+    let default_model = setting("ANTHROPIC_MODEL")
+        .and_then(|value| option(value, None))
+        .map(|mut model| {
+            if let Some(named) = models.iter().find(|entry| entry.id == model.id) {
+                model.label = named.label.clone();
             }
-        }
-    }
-    (default_model, results)
+            let id = model.id.clone();
+            models.insert(0, model);
+            id
+        });
+    (default_model, models)
 }
 
-pub fn discover_claude_models_in(home: Option<&Path>, config_dir: Option<&Path>) -> CliModelCatalog {
-    let (default_model, configured) = config_dir
-        .and_then(|dir| read_bounded_utf8(&dir.join("settings.json"), MAX_CACHE_BYTES))
-        .map(|text| parse_claude_settings_models(&text))
-        .unwrap_or((None, Vec::new()));
-    let cached = home
-        .and_then(|dir| read_bounded_utf8(&dir.join(".claude.json"), MAX_CACHE_BYTES))
-        .map(|text| parse_claude_additional_models(&text))
-        .unwrap_or_default();
-    let source = if configured.is_empty() && cached.is_empty() {
-        "builtin"
-    } else {
-        "cache"
-    };
-    let mut models = Vec::new();
-    let mut seen = HashSet::new();
-    for item in configured
+fn discover_claude_models_in(
+    home: Option<&Path>,
+    config_dir: Option<&Path>,
+    launch_env: impl Fn(&str) -> Option<String>,
+) -> CliModelCatalog {
+    // The bare-mode adapter inherits process variables and only imports settings.json env
+    // when the launch environment did not supply an API key or auth token.
+    let launch_has_auth = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
         .into_iter()
-        .chain(cached)
-        .chain(builtin_claude_models())
-    {
-        if seen.insert(item.id.clone()) {
-            models.push(item);
+        .any(|key| launch_env(key).is_some_and(|value| !value.is_empty()));
+    let settings = if launch_has_auth {
+        None
+    } else {
+        config_dir
+            .and_then(|dir| read_bounded_utf8(&dir.join("settings.json"), MAX_CACHE_BYTES))
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    };
+    let file_env = settings.as_ref().and_then(|root| root.get("env"));
+    let setting = |key: &str| {
+        launch_env(key)
+            .or_else(|| file_env?.get(key)?.as_str().map(str::to_owned))
+            .filter(|value| !value.trim().is_empty() && !value.chars().any(char::is_control))
+    };
+    let custom_endpoint = setting("ANTHROPIC_BASE_URL").is_some_and(|base| {
+        !url::Url::parse(base.trim()).is_ok_and(|url| url.host_str() == Some("api.anthropic.com"))
+    });
+    let (default_model, mut models) = configured_claude_models(&setting);
+    let mut source = "cache";
+    if !custom_endpoint {
+        let cached = home
+            .and_then(|dir| read_bounded_utf8(&dir.join(".claude.json"), MAX_CACHE_BYTES))
+            .map(|text| parse_claude_additional_models(&text))
+            .unwrap_or_default();
+        if models.is_empty() && cached.is_empty() {
+            source = "builtin";
         }
+        models.extend(cached);
+        models.extend(builtin_claude_models());
     }
+    let mut seen = HashSet::new();
+    models.retain(|item| seen.insert(item.id.clone()));
     let supported_efforts = union_efforts(&models, CLAUDE_EFFORTS, CLAUDE_EFFORTS);
     CliModelCatalog {
         models,
@@ -724,7 +719,7 @@ pub fn list_local_models(provider: &Provider) -> CliModelCatalog {
         "claude" => {
             let home = home_dir();
             let config = claude_config_dir();
-            discover_claude_models_in(home.as_deref(), config.as_deref())
+            discover_claude_models_in(home.as_deref(), config.as_deref(), |key| env::var(key).ok())
         }
         _ => cli_catalog(provider, Vec::new()),
     }
@@ -857,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_discovery_merges_settings_and_additional_options_with_builtin_models() {
+    fn claude_discovery_only_lists_models_configured_for_the_gateway() {
         let dir = tempfile::tempdir().unwrap();
         let claude_dir = dir.path().join(".claude");
         fs::create_dir_all(&claude_dir).unwrap();
@@ -888,16 +883,49 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let catalog = discover_claude_models_in(Some(dir.path()), Some(&claude_dir));
+        let catalog = discover_claude_models_in(Some(dir.path()), Some(&claude_dir), |_| None);
         assert_eq!(catalog.source, "cache");
         assert_eq!(catalog.default_model.as_deref(), Some("glm-5.4[1m]"));
+        assert_eq!(catalog.models.len(), 2);
         assert_eq!(catalog.models[0].id, "glm-5.4[1m]");
         assert_eq!(catalog.models[0].label, "glm-5.4");
         assert_eq!(catalog.models[1].id, "glm-5.3-flash[1m]");
-        assert_eq!(catalog.models[2].id, "claude-fable-5-2[1m]");
-        assert!(catalog.models.iter().any(|m| m.id == "sonnet"));
-        assert!(catalog.models.iter().any(|m| m.id == "opus"));
-        assert!(!catalog.models.iter().any(|m| m.id == "--injected"));
+        assert_eq!(catalog.models[1].label, "glm-5.3-flash");
+    }
+
+    #[test]
+    fn claude_discovery_keeps_builtin_and_cached_models_for_anthropic() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(".claude.json"),
+            r#"{"additionalModelOptionsCache":[{"value":"claude-fable-5-2[1m]","label":"Fable"},{"value":"--injected","label":"Bad"}]}"#,
+        )
+        .unwrap();
+        let catalog = discover_claude_models_in(Some(dir.path()), None, |key| {
+            (key == "ANTHROPIC_BASE_URL").then(|| "https://api.anthropic.com".to_owned())
+        });
+        assert_eq!(catalog.models[0].id, "claude-fable-5-2[1m]");
+        assert!(catalog.models.iter().any(|model| model.id == "sonnet"));
+        assert!(!catalog.models.iter().any(|model| model.id == "--injected"));
+    }
+
+    #[test]
+    fn claude_discovery_does_not_mix_file_settings_into_launch_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"env":{"ANTHROPIC_BASE_URL":"https://file.example","ANTHROPIC_DEFAULT_OPUS_MODEL":"file-model"}}"#,
+        )
+        .unwrap();
+        let catalog = discover_claude_models_in(None, Some(dir.path()), |key| {
+            match key {
+                "ANTHROPIC_BASE_URL" => Some("https://launch.example".to_owned()),
+                "ANTHROPIC_AUTH_TOKEN" => Some("fixture-token".to_owned()),
+                _ => None,
+            }
+        });
+        assert!(catalog.models.is_empty());
+        assert!(catalog.default_model.is_none());
     }
 
     #[test]

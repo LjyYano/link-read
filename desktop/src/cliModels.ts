@@ -113,22 +113,6 @@ export function builtinCliCatalog(provider: CliProvider): CliModelCatalog {
       ],
     }
   }
-  if (provider === "claude") {
-    return {
-      source: "builtin",
-      defaultModel: null,
-      defaultEffort: null,
-      supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
-      models: [
-        { id: "sonnet", label: "Claude Sonnet", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
-        { id: "opus", label: "Claude Opus", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
-        { id: "haiku", label: "Claude Haiku", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-        { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
-        { id: "claude-opus-4-6", label: "Claude Opus 4.6", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
-        { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-      ],
-    }
-  }
   return {
     source: "builtin",
     defaultModel: null,
