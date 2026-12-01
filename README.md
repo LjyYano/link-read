@@ -4,6 +4,10 @@
 <p align="center"><strong>English</strong> · <a href="README_CN.md">简体中文</a></p>
 <p align="center"><a href="https://github.com/LjyYano/link-read/releases/latest/download/LinkRead-macos-arm64.dmg"><strong>Download for Mac (Apple Silicon)</strong></a> · <a href="https://github.com/LjyYano/link-read/releases/latest">Release notes</a></p>
 
+![LinkRead demo showing article generation and the reader’s summary, mind map, transcript, highlights, and show notes.](docs/images/linkread-demo.webp)
+
+[Watch the demo in HD (MP4)](docs/images/linkread-demo.mp4)
+
 ## Why LinkRead?
 
 - **Find the part worth reading.** Skim the summary of a long interview, then click a chapter to jump to the speaker’s words. The mind map lets you explore how the topics fit together.
@@ -19,8 +23,6 @@
 4. **Start reading.** Once generation finishes, the finished article appears in your library. For future articles, **Settings → Language → Generated page language** lets you keep the subtitle language or choose English or Simplified Chinese.
 
 **Try it with a 35-second example.** Open the sample on GitHub and choose **Download raw file**. Drag it into Home and choose **Generate article**. In the original transcript, press **⌘F** and search for `bell` to find both mentions of the bicycle bell. [Soundwalk.vtt](docs/examples/Soundwalk.vtt)
-
-![The LinkRead reader showing both matches for “bell” in the Soundwalk transcript.](docs/images/reader-search.png)
 
 ## Common questions
 

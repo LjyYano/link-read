@@ -4,6 +4,10 @@
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 <p align="center"><a href="https://github.com/LjyYano/link-read/releases/latest/download/LinkRead-macos-arm64.dmg"><strong>下载 Mac 版（M 系列芯片）</strong></a> · <a href="https://github.com/LjyYano/link-read/releases/latest">更新日志</a></p>
 
+![LinkRead 操作演示，展示文章生成，以及阅读器中的摘要、思维导图、原文、摘录和节目简介。](docs/images/linkread-demo.webp)
+
+[观看高清演示（MP4）](docs/images/linkread-demo.mp4)
+
 ## 用 LinkRead 可以做什么？
 
 - **挑感兴趣的章节读。** 一期访谈很长，可以先看摘要，再点进某一章读说话人的原话。想理清几个话题之间的关系，可以展开思维导图。
@@ -19,8 +23,6 @@
 4. **开始阅读。** 生成完成后，文章会出现在书架里。如果想用中文读英文节目，可以在生成前打开「设置 → 语言 → 生成网页语言」，选「简体中文」。这里也可以选英文或沿用原字幕语言。
 
 **用 35 秒的示例试一遍。** 打开示例文件，在 GitHub 页面点「Download raw file」下载字幕。把文件拖到首页，点「生成文章」。在英文原文中按 **⌘F** 搜索 `bell`，就能找到两处提到自行车铃的原句。[Soundwalk.vtt](docs/examples/Soundwalk.vtt)
-
-![在 LinkRead 中搜索 bell，示例字幕 Soundwalk 的两处匹配都已高亮。](docs/images/reader-search.png)
 
 ## 常见问题
 
