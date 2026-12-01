@@ -88,7 +88,6 @@ document.addEventListener('click',event=>{
   const changed=cue!==undefined?goCue(Number(cue)):goSection(action.dataset.goSection||hash.slice(1));
   if(changed)event.preventDefault();
 });
-window.addEventListener('linkread-source-jump',event=>{if(event.detail&&Number.isSafeInteger(event.detail.cue))goCue(event.detail.cue)});
 const validTheme=value=>value==='light'||value==='sepia'||value==='dark';
 function currentTheme(){const current=document.documentElement.dataset.theme;return validTheme(current)?current:'light'}
 function syncThemeButtons(){const active=currentTheme();$$('button[data-theme-choice]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.themeChoice===active)))}

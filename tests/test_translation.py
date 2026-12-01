@@ -192,7 +192,7 @@ def test_english_original_uses_english_prompts_and_arabic_section_numbers(tmp_pa
                     "lead": "How to build high-trust agent environments for high-velocity engineering.",
                     "sections": [{"index": 0, "title": "Building High Trust", "label": "High Trust", "summary": "Introduces the core thesis."}],
                 },
-                "mindmap": {"root": "High-Trust Agents", "nodes": [{"parent": 0, "text": "Deterministic Checks", "index": 0}]},
+                "mindmap": {"root": "High-Trust Agents", "nodes": [{"level": 1, "text": "Deterministic Checks"}]},
                 "quotes": [],
                 "catalog": {"category": "Technology & AI", "tags": ["AI Agents", "Code Quality"]},
             }

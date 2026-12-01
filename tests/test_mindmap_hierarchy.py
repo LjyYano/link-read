@@ -4,19 +4,20 @@ import pytest
 
 from linkread_desktop.ai.publication import _FIELDS, _INSTRUCTIONS, _make_mindmap
 from linkread_desktop.models import SourceInfo, TranscriptDocument, TranscriptSegment
-from linkread_desktop.renderers.extras import load_extras, validate_mindmap
+from linkread_desktop.reader_cache import archive_signature
+from linkread_desktop.renderers.extras import is_extra_json, load_extras, validate_mindmap
 from linkread_desktop.renderers.html import render_html
 
 
 def test_mindmap_can_follow_five_levels_and_mixed_branch_depths():
     tree = {"root": "计算改变社会", "nodes": [
-        {"parent": 0, "text": "计算需求"},
-        {"parent": 1, "text": "炮兵的弹道问题"},
-        {"parent": 2, "text": "大量重复计算"},
-        {"parent": 3, "text": "推动电子计算机"},
-        {"parent": 0, "text": "能力扩散"},
-        {"parent": 5, "text": "航天与商业应用"},
-        {"parent": 0, "text": "算力成为基础设施"},
+        {"level": 1, "text": "计算需求"},
+        {"level": 2, "text": "炮兵的弹道问题"},
+        {"level": 3, "text": "大量重复计算"},
+        {"level": 4, "text": "推动电子计算机"},
+        {"level": 1, "text": "能力扩散"},
+        {"level": 2, "text": "航天与商业应用"},
+        {"level": 1, "text": "算力成为基础设施"},
     ]}
     markdown = _make_mindmap(tree)
     assert "##### 推动电子计算机" in markdown
@@ -25,32 +26,30 @@ def test_mindmap_can_follow_five_levels_and_mixed_branch_depths():
     validate_mindmap(markdown)
 
 
-def test_parent_order_does_not_require_depth_first_model_output():
+def test_skipped_levels_place_nodes_at_the_deepest_available_level():
     markdown = _make_mindmap({"root": "Root", "nodes": [
-        {"parent": 0, "text": "First"}, {"parent": 0, "text": "Second"},
-        {"parent": 1, "text": "First detail"}, {"parent": 2, "text": "Second detail"},
+        {"level": 3, "text": "First"}, {"level": 5, "text": "First detail"},
+        {"level": 1, "text": "Second"}, {"level": 2, "text": "Second detail"},
     ]})
     assert markdown == "# Root\n## First\n### First detail\n## Second\n### Second detail\n"
 
 
 def test_short_content_does_not_need_artificial_branches_or_details():
-    assert _make_mindmap({"root": "One idea", "nodes": [{"parent": 0, "text": "Its consequence"}]}) == (
+    assert _make_mindmap({"root": "One idea", "nodes": [{"level": 1, "text": "Its consequence"}]}) == (
         "# One idea\n## Its consequence\n"
     )
-    assert "nodes" in _FIELDS["mindmap"]["properties"]
+    assert _FIELDS["mindmap"]["properties"]["nodes"]["items"]["required"] == ["level", "text"]
     assert "不固定为三级" in _INSTRUCTIONS["mindmap"]
 
 
 @pytest.mark.parametrize("nodes", [
-    [{"parent": 1, "text": "Self"}],
-    [{"parent": 2, "text": "Future"}, {"parent": 1, "text": "Cycle"}],
-    [{"parent": -1, "text": "Negative"}],
-    [{"parent": True, "text": "Not an integer parent"}],
-    [{"parent": 0, "text": "Two\nlines"}],
-    [{"parent": 0, "text": " "}],
-    [{"parent": 0, "text": "x" * 101}],
-    [{"parent": n, "text": f"Nested {n}"} for n in range(6)],
-    [{"parent": 0, "text": f"Item {n}"} for n in range(81)],
+    [{"level": 0, "text": "Invalid depth"}],
+    [{"level": True, "text": "Not an integer level"}],
+    [{"level": 1, "text": "Two\nlines"}],
+    [{"level": 1, "text": " "}],
+    [{"level": 1, "text": "x" * 101}],
+    [{"level": 6, "text": "Too deep"}],
+    [{"level": 1, "text": f"Item {n}"} for n in range(81)],
 ])
 def test_malformed_or_unbounded_proposals_fail_without_discarding_nodes(nodes):
     with pytest.raises(ValueError):
@@ -76,6 +75,12 @@ def test_existing_large_heading_map_still_loads_and_renders_without_regeneration
     ) + "## Second branch\n### Final point\n"
     stored = tmp_path / "mindmap.md"
     stored.write_text(outline, encoding="utf-8")
+    original_signature = archive_signature(tmp_path)
+    legacy_links = tmp_path / "mindmap-links.json"
+    legacy_links.write_text('{"links":[{"path":"0.0","start_segment_index":0}]}', encoding="utf-8")
+    assert is_extra_json(legacy_links)
+    assert is_extra_json(tmp_path / "episode.mindmap-links.json")
+    assert archive_signature(tmp_path) == original_signature
     extras = load_extras(tmp_path / "transcript.json")
     assert extras.mindmap == outline
     transcript = TranscriptDocument(
@@ -85,4 +90,7 @@ def test_existing_large_heading_map_still_loads_and_renders_without_regeneration
     markup = render_html(transcript, extras=extras)
     assert "Legacy detail 89" in markup and "Final point" in markup
     assert 'id="tab-mindmap"' in markup
+    assert 'data-mindmap-expand' in markup and 'data-mindmap-fullscreen' in markup
+    assert 'linkread-mindmap-links' not in markup and 'data-mindmap-read' not in markup
     assert stored.read_text(encoding="utf-8") == outline
+    assert legacy_links.read_text(encoding="utf-8") == '{"links":[{"path":"0.0","start_segment_index":0}]}'

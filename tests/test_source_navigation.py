@@ -2,16 +2,14 @@
 
 from html.parser import HTMLParser
 import json
-import re
 
 import pytest
 
 from linkread_desktop.ai.models import NoteAnalysis, NoteDocument
-from linkread_desktop.ai.publication import _FIELDS, _make_mindmap, _make_mindmap_links, complete_extras
+from linkread_desktop.ai.publication import complete_extras
 from linkread_desktop.models import SourceInfo, TranscriptDocument, TranscriptSegment
 from linkread_desktop.renderers.extras import (
-    ArticleExtras, MindmapLink, MindmapLinks, ReadingOverview, ReadingSection,
-    is_extra_json, load_extras, save_missing_extras,
+    ArticleExtras, ReadingOverview, ReadingSection, load_extras, save_missing_extras,
 )
 from linkread_desktop.renderers.html import render_html
 from linkread_desktop.renderers.shownotes import description_html, description_markdown
@@ -123,79 +121,20 @@ def test_publisher_links_code_and_urls_keep_original_meaning_and_never_nest_anch
     assert len(internal(plain)) == 1 and 'href="https://example.org/watch?t=00:30"' in plain
 
 
-def map_value():
-    # Breadth-first model order deliberately differs from rendered heading order.
-    return {"root": "文章主线", "nodes": [
-        {"parent": 0, "text": "第一个观点", "index": 0},
-        {"parent": 0, "text": "最终结论", "index": 1},
-        {"parent": 1, "text": "跨章节综合", "index": None},
-    ]}
 
-
-def test_mindmap_mapping_resolves_candidate_ids_to_exact_cues_and_tree_paths():
-    value = map_value()
-    markdown = _make_mindmap(value)
-    links = _make_mindmap_links(value, [1, 3], note(), markdown)
-    assert links.verified(markdown, raw()) == {"0.0": 1, "0.1": 3}
-    assert "0.0.0" not in links.verified(markdown, raw())
-    markup = render_html(raw(), extras=ArticleExtras(mindmap=markdown, mindmap_links=links))
-    data = re.search(r'id="linkread-mindmap-links">(.*?)</script>', markup, re.S)[1]
-    assert json.loads(data) == {"0.0": 1, "0.1": 3}
-    assert _FIELDS["mindmap"]["properties"]["nodes"]["items"]["properties"]["index"]["type"] == ["integer", "null"]
-
-
-@pytest.mark.parametrize("index", [-1, True, 0.5, "0", 2])
-def test_invalid_model_source_indices_fail_instead_of_pointing_to_an_unrelated_cue(index):
-    value = map_value()
-    value["nodes"][0]["index"] = index
-    with pytest.raises(ValueError):
-        markdown = _make_mindmap(value)
-        _make_mindmap_links(value, [1, 3], note(), markdown)
-
-
-def test_old_unmapped_mindmaps_do_not_gain_guessed_source_links():
-    value = map_value()
-    for item in value["nodes"]:
-        del item["index"]
-    markdown = _make_mindmap(value)
-    assert _make_mindmap_links(value, [1, 3], note(), markdown) is None
-    markup = render_html(raw(), extras=ArticleExtras(mindmap=markdown))
-    assert 'id="linkread-mindmap-links">{}</script>' in markup
-
-
-def test_mapping_invalidates_for_changed_text_times_source_or_map_but_not_display_metadata():
-    value = map_value()
-    markdown = _make_mindmap(value)
-    links = _make_mindmap_links(value, [1, 3], note(), markdown)
-    for change in ("text", "time", "source"):
-        doc = raw()
-        if change == "text":
-            doc.segments[0].text = "替换的原文。"
-        elif change == "time":
-            doc.segments[0].end_ms += 1
-        else:
-            doc.source.url = doc.source.url.replace("1000757475500", "1000757475501")
-            doc.source.video_id = "1000757475501"
-        assert links.verified(markdown, doc) == {}
-    assert links.verified(markdown.replace("最终结论", "另一个结论"), raw()) == {}
-    doc = raw(description="后来补充的简介")
-    doc.source.title = "展示标题修改"
-    assert links.verified(markdown, doc) == {"0.0": 1, "0.1": 3}
-    invalid_path = links.model_copy(update={"links": [MindmapLink(path="0.77", start_segment_index=1)]})
-    assert invalid_path.verified(markdown, raw()) == {}
-    invalid_cue = links.model_copy(update={"links": [MindmapLink(path="0.0", start_segment_index=999)]})
-    assert invalid_cue.verified(markdown, raw()) == {}
-
-
-def test_new_publication_persists_mapping_without_an_extra_model_call(tmp_path):
+def test_mindmap_only_publication_uses_saved_summaries_and_creates_no_navigation_file(tmp_path):
     class Provider:
         name = "codex"
         calls = 0
 
         def generate(self, prompt, schema, *, timeout_seconds):
             self.calls += 1
-            assert "section_candidates" in prompt and "无法确定" in prompt
-            return {"mindmap": {"root": "主线", "nodes": [{"parent": 0, "text": "真实原文", "index": 0}]}}
+            assert schema["required"] == ["mindmap"]
+            inputs = json.loads(prompt.split("素材 JSON：\n")[1])
+            assert inputs == {"title": "原文节目", "summaries": ["概括整篇节目。"]}
+            return {"mindmap": {"root": "主线", "nodes": [
+                {"level": 1, "text": "主题"}, {"level": 2, "text": "论据"}, {"level": 1, "text": "结论"},
+            ]}}
 
     from linkread_desktop.quotes import QuoteCards
     from linkread_desktop.renderers.catalog import CatalogMetadata
@@ -203,22 +142,8 @@ def test_new_publication_persists_mapping_without_an_extra_model_call(tmp_path):
     previous = ArticleExtras(reading=ReadingOverview(lead="导语。"), quotes=QuoteCards(cards=[]),
                              catalog=CatalogMetadata(category="测试", tags=["主题"]))
     completed = complete_extras(note(), previous, provider, timeout_seconds=20)
-    assert provider.calls == 1 and completed.mindmap_links is not None
+    assert provider.calls == 1
     source = tmp_path / "note.json"
     save_missing_extras(source, previous, completed)
-    loaded = load_extras(source)
-    assert loaded.mindmap_links.verified(loaded.mindmap, raw()) == {"0.0": 0}
-    assert is_extra_json(tmp_path / "mindmap-links.json")
-    assert is_extra_json(tmp_path / "episode.mindmap-links.json")
-    # Invalid optional navigation cannot stop reading the saved article itself.
-    (tmp_path / "mindmap-links.json").write_text('{"invalid":true}', encoding="utf-8")
-    assert load_extras(source).mindmap == completed.mindmap
-    assert load_extras(source).mindmap_links is None
-
-
-def test_duplicate_mapping_paths_are_rejected():
-    value = map_value()
-    markdown = _make_mindmap(value)
-    links = _make_mindmap_links(value, [1, 3], note(), markdown)
-    with pytest.raises(ValueError):
-        MindmapLinks.model_validate({**links.model_dump(), "links": [links.links[0].model_dump()] * 2})
+    assert [path.name for path in tmp_path.iterdir()] == ["mindmap.md"]
+    assert load_extras(source).mindmap == "# 主线\n## 主题\n### 论据\n## 结论\n"

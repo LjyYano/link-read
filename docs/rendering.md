@@ -54,7 +54,7 @@ count = build_site(source_path, output_dir)
 
 渲染与书架 API 从输入 JSON 的同目录读取 `mindmap.md` 和 `quotes.json`。同名文件优先，例如 `note.mindmap.md`、`note.quotes.json`。生成编排读取视频目录中的已有数据，并将缺失的摘要、导图和金句卡片合并为一次模型调用。没有 `quotes.json` 的旧笔记会使用其中的原句摘录。静态书架 API 的目录扫描跳过文章附属数据、旧 Anki 文件和隐藏目录。
 
-`mindmap.md` 使用一个一级根标题与至少一个分支，不再要求凑够两个分支或五个节点。生成采用按父节点索引表示的树，每个分支可有不同深度，最多使用 Markdown 的六级标题和 80 个分支节点；短语概括主要脉络。旧三层提案仍兼容，已有导图不被自动重写。初始概览折叠深层细节，支持逐节点展开、Expand all、Fit 与 Fullscreen。
+`mindmap.md` 使用一个一级根标题与至少一个分支。模型按大纲顺序给出节点文字和层级，每个分支可有不同深度，最多六层和 80 个分支节点。遇到跳级时，程序使用当前可达的最深标题层级保留该节点。已有导图直接读取归档。初始概览折叠深层细节，支持逐节点展开、Expand all、Fit 与 Fullscreen。
 
 `quotes.json` 的 `cards` 包含按字幕顺序排列的 1–8 张卡片。每张卡片包含 `title`、`start_segment_index`、`end_segment_index`、`front` 和 `back`。字幕索引从零开始，包含区间两端。`front` 是区间内的原句，`back` 附上区间前后各最多两条字幕。`bold` 和 `red` 可选，各填最多两段连续原文。渲染时核对原句和上下文，时间从字幕读取。卡片支持展开、富文本复制和跳转到文稿。
 

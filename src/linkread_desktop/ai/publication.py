@@ -13,8 +13,7 @@ from ..progress import ProgressCallback, report
 from ..quotes import QuoteCard, QuoteCards, context_bounds, cue_text
 from ..renderers.catalog import CatalogMetadata
 from ..renderers.extras import (
-    MAX_READING_SECTIONS, ArticleExtras, MindmapLink, MindmapLinks, ReadingOverview, ReadingSection,
-    mindmap_digest, mindmap_source_digest, validate_mindmap,
+    MAX_READING_SECTIONS, ArticleExtras, ReadingOverview, ReadingSection, validate_mindmap,
 )
 from ..storage import write_text
 from .models import NoteDocument, lexical_content, source_emphasis
@@ -39,10 +38,8 @@ _FIELDS = {
     "reading": _object(lead=_TEXT, sections={"type": "array", "items": _object(
         index=_INDEX, title=_TEXT, label=_TEXT, summary=_TEXT,
     )}),
-    # A flat adjacency list keeps the model's JSON schema small and lets each
-    # branch have its own depth without recursive-schema compatibility issues.
     "mindmap": _object(root=_TEXT, nodes={"type": "array", "minItems": 1, "maxItems": 80, "items": _object(
-        parent=_INDEX, text=_TEXT, index={"type": ["integer", "null"]},
+        level={"type": "integer", "minimum": 1, "maximum": 5}, text=_TEXT,
     )}),
     "quotes": {"type": "array", "items": _object(
         index=_INDEX, title=_TEXT, front=_TEXT, back=_TEXT, bold=_PHRASES, red=_PHRASES,
@@ -56,10 +53,8 @@ _INSTRUCTIONS = {
         "label 是简短主题标签（中文不超过 12 字，英文不超过 4 个词，最多 55 字符），summary 用一句话说明该节要点（最多 380 字符）。"
     ),
     "mindmap": (
-        "mindmap：提炼这篇内容的主要脉络，不复制目录或堆砌细节。root 是核心主题；nodes 是按先父后子的顺序排列的节点。"
-        "root 的编号为 0，nodes 第 1 项的编号为 1，后续依次编号；每项 parent 填父节点编号，text 填节点文字。"
-        "index 只可填写 section_candidates 中直接支持该节点的候选 index；综合多个部分或无法确定对应原文时必须填 null。"
-        "不要按节点顺序猜原文索引，不要引用与当前节点无关的候选。"
+        "mindmap：提炼这篇内容的主要脉络，不复制目录或堆砌细节。root 是核心主题；nodes 按大纲的阅读顺序排列。"
+        "每项填写层级 level 和节点文字 text。一级分支的 level 为 1，子节点加 1。写完一个分支的所有子节点再写下一个分支。"
         "按内容采用问题→原因→结论、时间演进、观点→论据等最合适的逻辑关系，不强行套统一模板。"
         "主要分支通常 3–6 个，素材简单可更少；重要论证可继续分出原因、机制、证据或行动，不固定为三级。"
         "不同分支可有不同深度：能一句概括就不再拆分，只在层级关系确有信息时深入；含根节点最多六层，总节点不超过 80。"
@@ -87,9 +82,8 @@ _INSTRUCTIONS_EN = {
     ),
     "mindmap": (
         "mindmap: capture the main logical flow in English without copying the table of contents or padding branches. "
-        "root is the central theme; nodes are ordered parent-before-child. "
-        "root is node 0, nodes[0] is node 1, nodes[1] is node 2, and so on; each item has parent (an earlier node number < its own number), text, and index. "
-        "Set index ONLY to a section_candidates index that directly supports that node; use null when synthesizing multiple parts or uncertain. "
+        "root is the central theme; list nodes in outline order. "
+        "Each item has a level and text. A main branch has level 1 and each child adds 1. Finish all children of a branch before starting the next branch. "
         "Use the most fitting logical structure (problem->cause->solution, timeline, thesis->evidence, etc.) rather than a rigid 3-level template. "
         "Use 3-6 main branches when warranted (fewer for simple material), varying branch depth naturally up to 6 total levels including root and at most 80 nodes. "
         "Each node must be a single-line concise English phrase (3-12 words, max 100 characters). Do not add outside facts."
@@ -154,9 +148,8 @@ class _LegacyMindMap(BaseModel):
 class _MapNode(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    parent: int = Field(ge=0)
+    level: int = Field(ge=1, le=5)
     text: str
-    index: int | None = Field(default=None, ge=0)
 
 
 class _MindMap(BaseModel):
@@ -266,28 +259,11 @@ def _make_mindmap(value: dict) -> str:
             headings.extend((3, detail) for detail in branch.details)
     else:
         proposal = _MindMap.model_validate(value)
-        children: list[list[int]] = [[] for _ in range(len(proposal.nodes) + 1)]
-        labels = [proposal.root, *(node.text for node in proposal.nodes)]
-        for index, node in enumerate(proposal.nodes, 1):
-            if node.parent >= index:
-                raise PublicationValidationError(
-                    f"Mindmap parent nodes must come before their children and cannot reference themselves or form a loop (node {index}, parent={node.parent})",
-                    prompt_hint=f'思维导图父节点必须先于子节点，不能自引用或循环（第 {index} 个节点 parent={node.parent}）',
-                )
-            children[node.parent].append(index)
-        headings = []
-
-        def walk(index: int, depth: int) -> None:
-            if depth > 6:
-                raise PublicationValidationError(
-                    f"The mindmap allows at most six levels; merge duplicate or overly detailed nodes (node {index} exceeds the depth limit)",
-                    prompt_hint=f'思维导图最多六层，请合并重复或过细的节点（第 {index} 个节点超出层级）',
-                )
-            headings.append((depth, labels[index]))
-            for child in children[index]:
-                walk(child, depth + 1)
-
-        walk(0, 1)
+        headings = [(1, proposal.root)]
+        for node in proposal.nodes:
+            # Use the deepest available heading when the model skips a level.
+            depth = min(node.level + 1, headings[-1][0] + 1)
+            headings.append((depth, node.text))
     lines = []
     for node_no, (level, text) in enumerate(headings):
         label = text.strip()
@@ -308,47 +284,6 @@ def _make_mindmap(value: dict) -> str:
     except ConstraintError as exc:
         raise PublicationValidationError(str(exc), prompt_hint=exc.prompt_hint) from exc
     return markdown
-
-
-def _make_mindmap_links(value: dict, starts: list[int], note: NoteDocument, markdown: str) -> MindmapLinks | None:
-    """Resolve model-selected candidate IDs, never infer mappings for old maps."""
-    if "nodes" not in value:
-        return None
-    proposal = _MindMap.model_validate(value)
-    children: list[list[int]] = [[] for _ in range(len(proposal.nodes) + 1)]
-    for number, node in enumerate(proposal.nodes, 1):
-        if node.parent >= number:
-            raise PublicationValidationError(
-                f"Mindmap parent nodes must come before their children and cannot reference themselves or form a loop (node {number}, parent={node.parent})",
-                prompt_hint=f'思维导图父节点必须先于子节点，不能自引用或循环（第 {number} 个节点 parent={node.parent}）',
-            )
-        if node.index is not None and node.index >= len(starts):
-            raise PublicationValidationError(
-                f"Mindmap source indexes must be within the current transcript candidates (node {number}, index={node.index}, valid range 0-{len(starts) - 1})",
-                prompt_hint=f'思维导图来源索引必须在当前原文候选范围内（第 {number} 个节点 index={node.index}，有效范围 0~{len(starts) - 1}）',
-            )
-        children[node.parent].append(number)
-    links = []
-
-    def walk(number: int, path: str) -> None:
-        if number:
-            node = proposal.nodes[number - 1]
-            if node.index is not None:
-                links.append(MindmapLink(path=path, start_segment_index=starts[node.index]))
-        for index, child in enumerate(children[number]):
-            walk(child, f"{path}.{index}")
-
-    walk(0, "0")
-    if not links:
-        return None
-    result = MindmapLinks(map_hash=mindmap_digest(markdown), source_hash=mindmap_source_digest(note.transcript),
-                          links=links)
-    if len(result.verified(markdown, note.transcript)) != len(links):
-        raise PublicationValidationError(
-            "The mindmap source indexes do not match the current transcript",
-            prompt_hint='思维导图来源索引与当前文稿不一致',
-        )
-    return result
 
 
 def _make_quotes(
@@ -477,7 +412,7 @@ def complete_extras(
     all_summaries = [_preview(text, 400) for text in _evenly(analysis.summary.split("\n\n"), 30)]
     starts: list[int] = []
     section_candidates: list[dict] = []
-    if "reading" in missing or "mindmap" in missing:
+    if "reading" in missing:
         starts, section_candidates = _section_candidates(note)
     spans: list[tuple[int, int]] = []
     quote_candidates: list[dict] = []
@@ -499,7 +434,7 @@ def complete_extras(
         }
         if "catalog" in fields:
             data["keywords"] = analysis.keywords
-        if "reading" in fields or "mindmap" in fields:
+        if "reading" in fields:
             data["section_candidates"] = section_candidates
         if "quotes" in fields:
             data["quote_candidates"] = quote_candidates
@@ -552,9 +487,7 @@ def complete_extras(
                 if name == "reading":
                     accepted_values["reading"] = _make_overview(raw_value, starts)
                 elif name == "mindmap":
-                    mindmap = _make_mindmap(raw_value)
-                    accepted_values["mindmap"] = mindmap
-                    accepted_values["mindmap_links"] = _make_mindmap_links(raw_value, starts, note, mindmap)
+                    accepted_values["mindmap"] = _make_mindmap(raw_value)
                 elif name == "quotes":
                     accepted_values["quotes"] = _make_quotes(raw_value, note, spans, progress)
                 elif name == "catalog":
@@ -571,7 +504,6 @@ def complete_extras(
         return ArticleExtras(
             reading=values.get("reading", existing.reading),
             mindmap=values.get("mindmap", existing.mindmap),
-            mindmap_links=values.get("mindmap_links", existing.mindmap_links),
             quotes=values.get("quotes", existing.quotes),
             catalog=values.get("catalog", existing.catalog),
         )

@@ -7,19 +7,11 @@
   const labelsForPage = JSON.parse(document.getElementById('linkread-reader-labels')?.textContent || '{}');
   const t = label => Object.prototype.hasOwnProperty.call(labelsForPage, label) ? labelsForPage[label] : label;
   const MINDMAP_MD = JSON.parse(data.textContent);
-  const sourceData = JSON.parse(document.getElementById('linkread-mindmap-links')?.textContent || '{}');
-  const cueRanges = Array.from(document.querySelectorAll('.reading-paragraph'), paragraph =>
-    [Number(paragraph.dataset.cueStart), Number(paragraph.dataset.cueEnd)]);
-  const sourceLinks = new Map(Object.entries(sourceData).filter(([path, cue]) =>
-    /^0(?:\.[0-9]+){1,5}$/.test(path) && Number.isSafeInteger(cue) && cue >= 0 &&
-    cueRanges.some(([start, end]) => start <= cue && end >= cue)));
   const position = window.linkreadReadingPosition;
   const signature = window.LinkReadReadingPosition.fingerprint(MINDMAP_MD.replace(/\r\n/g, '\n').trim());
   const colors = ['#7c5cfc','#0ea5e9','#f59e0b','#22c55e','#ef4444','#8b5cf6'];
   const wrap = svgEl.closest('.mindmap-wrap');
   const fullscreenBtn = wrap?.querySelector('[data-mindmap-fullscreen]');
-  const sourceBar = wrap.querySelector('[data-mindmap-source]');
-  let selectedSource = null;
   let instance = null, fallback = null, started = false, ready = false, rootData = null;
   let mode = 'overview', lastViewport = null, operation = 0, resizeFrame = 0;
   let exitingFullscreen = false, wasNativeFullscreen = false, nativeEscapePending = false, nativeEscapeReleased = false, nativeEscapeTimer = 0;
@@ -37,32 +29,6 @@
     const {width, height} = svgEl.getBoundingClientRect();
     return {width, height};
   };
-  function selectSource(path, label) {
-    if (!sourceLinks.has(path)) return;
-    selectedSource = path;
-    sourceBar.hidden = false;
-    sourceBar.querySelector('[data-mindmap-source-label]').textContent = label;
-    svgEl.querySelectorAll('[data-source-path]').forEach(element =>
-      element.setAttribute('aria-pressed', String(element.dataset.sourcePath === path)));
-  }
-  svgEl.addEventListener('click', event => {
-    const label = event.target.closest('[data-source-path]');
-    if (!label) return;
-    event.preventDefault(); event.stopPropagation();
-    selectSource(label.dataset.sourcePath, label.textContent);
-  });
-  // Buttons in foreignObject labels should not start D3's drag gesture.
-  svgEl.addEventListener('mousedown', event => {
-    if (event.target.closest('[data-source-path]')) event.stopPropagation();
-  }, true);
-  sourceBar.querySelector('[data-mindmap-read]').addEventListener('click', async () => {
-    const cue = sourceLinks.get(selectedSource);
-    if (!Number.isSafeInteger(cue)) return;
-    remember(false);
-    await exitMapFullscreen(false);
-    if (panel.hidden) return;
-    window.dispatchEvent(new CustomEvent('linkread-source-jump', {detail: {cue}}));
-  });
   function setMode(value) {
     mode = value;
     wrap.querySelector('[data-mindmap-overview]')?.setAttribute('aria-pressed', String(mode === 'overview'));
@@ -187,7 +153,7 @@
     document.body.classList.toggle('mindmap-fullscreen-open', wrap.classList.contains('is-fullscreen'));
     resizeView();
   }
-  async function exitMapFullscreen(restoreFocus = true) {
+  async function exitMapFullscreen() {
     if (exitingFullscreen) return;
     exitingFullscreen = true;
     clearTimeout(wheelTimer); wheelTimer = 0;
@@ -198,7 +164,7 @@
       }
       wrap.classList.remove('is-fullscreen');
       syncFullscreen();
-      if (restoreFocus) fullscreenBtn?.focus({preventScroll: true});
+      fullscreenBtn?.focus({preventScroll: true});
     } finally { exitingFullscreen = false; }
   }
   function closeMindmapLayer() {
@@ -261,17 +227,11 @@
   });
   if (window.ResizeObserver) new ResizeObserver(resizeView).observe(svgEl);
   else window.addEventListener('resize', resizeView);
-  function plainTextLabels(node, labels, path = '0') {
-    const label = document.createElement(sourceLinks.has(path) ? 'button' : 'span');
+  function plainTextLabels(node, labels) {
+    const label = document.createElement('span');
     label.textContent = labels[Number(node.content) - 1] || '';
-    if (sourceLinks.has(path)) {
-      label.type = 'button'; label.className = 'mindmap-source-label'; label.dataset.sourcePath = path;
-      label.setAttribute('aria-pressed', String(selectedSource === path));
-      label.setAttribute('aria-label', t('Show source for ') + label.textContent);
-      label.title = t('Show source section');
-      node.content = label.outerHTML;
-    } else node.content = label.innerHTML;
-    node.children?.forEach((child, index) => plainTextLabels(child, labels, path + '.' + index));
+    node.content = label.innerHTML;
+    node.children?.forEach(child => plainTextLabels(child, labels));
   }
   function treeAtDepth(node, depth = 0, expanded = false, branch = 0, path = '0', saved = null) {
     const fold = saved ? saved.folded.includes(path) : !expanded && depth >= 2;
@@ -460,17 +420,6 @@
         const group = node('g', {'class': 'yano-fallback-node',
           role: 'treeitem', 'aria-label': entry.text, ...(entry.children.length ? {'aria-expanded': String(!entry.closed)} : {})});
         const label = node('text', {x: entry.x, y: entry.y, 'font-weight': entry.depth < 2 ? 650 : 450}, entry.text);
-        if (sourceLinks.has(entry.path)) {
-          label.classList.add('mindmap-source-label'); label.dataset.sourcePath = entry.path;
-          label.setAttribute('tabindex', '0'); label.setAttribute('role', 'button');
-          label.setAttribute('aria-label', t('Show source for ') + entry.text);
-          label.setAttribute('aria-pressed', String(selectedSource === entry.path));
-          label.addEventListener('keydown', event => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault(); event.stopPropagation(); selectSource(entry.path, entry.text);
-            }
-          });
-        }
         group.append(label,
           node('path', {d: 'M ' + entry.x + ' ' + (entry.y + 7) + ' h ' + Math.max(60, entry.width - 24),
             stroke: color, 'stroke-width': entry.depth === 0 ? 3 : 1.7, opacity: .92}));

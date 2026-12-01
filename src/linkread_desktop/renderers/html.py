@@ -187,9 +187,8 @@ def render_html(
     mindmap_style = ""
     mindmap_scripts = ""
     if extras and extras.mindmap:
-        links = extras.mindmap_links.verified(extras.mindmap, transcript) if extras.mindmap_links else {}
         panels["mindmap"] = fill_template("mindmap.html", {
-            "MINDMAP_DATA": json_data(extras.mindmap), "MINDMAP_LINKS": json_data(links),
+            "MINDMAP_DATA": json_data(extras.mindmap),
         }, language=language)
         css = resources.joinpath("mindmap.css").read_text(encoding="utf-8")
         mindmap_style = f'<style id="yano-car-cost-mindmap-style">\n{css}</style>'
