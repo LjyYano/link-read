@@ -276,7 +276,7 @@ def enrich(
                 return validated_call(
                     provider, prompt, CHUNK_SCHEMA, validate,
                     timeout_seconds=timeout_seconds, cache_dir=cache_dir, stage="analysis", cancel=cancel,
-                    cache_fallback_prompt=legacy_prompt,
+                    cache_fallbacks=((legacy_prompt, CHUNK_SCHEMA, validate),) if legacy_prompt is not None else (),
                 )
             except (ValidationError, ValueError) as first_error:
                 hint = _chunk_validation_hint(first_error)

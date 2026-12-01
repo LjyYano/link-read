@@ -143,7 +143,7 @@ def generate_article(
     target_language = _output_language(raw, page_language)
     language_options = {"language": target_language} if target_language else {}
     translating = needs_translation(raw, page_language)
-    # Full translated editions render the target-language cues directly, so
+    # Full translated editions render the target-language text directly, so
     # spending extra batches proofreading the original-language text is unnecessary.
     effective_polish = polish and not translating
     polish_max_chars = 5000 if max_chars is None else max_chars

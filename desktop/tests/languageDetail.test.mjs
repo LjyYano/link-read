@@ -79,6 +79,27 @@ test('English diagnostics translate to Chinese, including Rust details and neste
     translateDetail('Structure validation failed for mindmap, bookshelf category and tags (mindmap: The mindmap must be a JSON object; catalog: Bookshelf tags must be short, non-empty and unique); retrying once with the constraints'),
     '思维导图、书架分类和标签未通过结构校验（mindmap：思维导图必须是 JSON 对象；catalog：书架标签必须简短、非空且不重复），正在按约束重试一次',
   )
+  assert.equal(
+    translateDetail('Structure validation failed for bookshelf category and tags (catalog: Bookshelf tags must be short, non-empty and unique)'),
+    '书架分类和标签未通过结构校验（catalog：书架标签必须简短、非空且不重复）',
+  )
+  assert.equal(
+    translateDetail('Subtitle translation batch 2/5 failed validation (Expected 18 translated fragments, received 17)'),
+    '第 2/5 批字幕翻译未通过校验（应返回 18 段译文，实际收到 17 段）',
+  )
+  assert.equal(translateDetail('Retrying subtitle translation batch 2/5'), '正在重试第 2/5 批字幕翻译')
+  assert.equal(
+    translateDetail('Retrying 1 passage(s) in subtitle translation batch 20/36'),
+    '正在补译第 20/36 批字幕中的 1 个段落',
+  )
+  assert.equal(
+    translateDetail('Subtitle translation batch 20/36 failed validation (Missing or invalid translations for passage labels 1, 4)'),
+    '第 20/36 批字幕翻译未通过校验（以下段落的译文缺失或无效：1, 4）',
+  )
+  assert.equal(
+    translateDetail('Subtitle translation batch 2/5 failed validation (Translation ranges must cover indexes 0 to 112 exactly once (check index 109))'),
+    '第 2/5 批字幕翻译未通过校验（译文须完整覆盖索引 0 至 112，每个索引恰好出现一次（请检查索引 109））',
+  )
   assert.equal(translateDetail('Reused the original transcript: Complete'), '已复用原始字幕：Complete')
   assert.equal(translateDetail('Original transcript saved: Could not read the library'), '已保存原始字幕：Could not read the library')
   assert.equal(

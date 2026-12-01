@@ -7,7 +7,7 @@ from typing import Literal
 from ..ai.models import NoteDocument
 from ..ai.polish import group_source_blocks
 from ..models import TranscriptDocument
-from ..translation import ReadingEdition, page_locale, reading_translation
+from ..translation import ReadingEdition, page_locale
 from .formatting import display_title, duration_label, source_link, time_label, group_paragraphs
 from .shownotes import description_markdown
 
@@ -45,7 +45,7 @@ def render_markdown(document: TranscriptDocument | NoteDocument, *,
     def label(text: str) -> str:
         return _EN.get(text, text) if language == "en" else text
 
-    translations = edition.cues if edition else None
+    translated = edition is not None and edition.is_translated
     colon = ": " if language == "en" else "："
     title = _single_line(title if title is not None else display_title(document))
     source = document.source
@@ -53,7 +53,7 @@ def render_markdown(document: TranscriptDocument | NoteDocument, *,
     if document.transcript_source == "asr":
         metadata.extend(["> " + label("本文稿来自语音识别，可能存在识别误差；请结合原始音视频核对。"), ""])
     fallback = sum(not paragraph.edited for paragraph in note.analysis.reading_paragraphs) if note else 0
-    if fallback and translations is None:
+    if fallback and not translated:
         metadata.extend(["> " + label("{count} 段沿用原字幕：为避免 AI 改写，已保留原文。").format(count=fallback), ""])
     if source.author:
         metadata.append(f"- **{label('作者')}**{colon}{_single_line(source.author)}")
@@ -106,7 +106,10 @@ def render_markdown(document: TranscriptDocument | NoteDocument, *,
             blocks.append((start, end, paragraph.text, None))
             start = end + 1
     chapters = note.analysis.chapters if note else []
-    if translations is not None:
+    if translated:
+        blocks = [(start, end, escape(translation, quote=False), None)
+                  for start, end, _, translation in edition.paragraphs(
+                      document, ((start, end, text) for start, end, text, _ in blocks))]
         metadata.extend(["## " + label("译文"), ""])
     elif not chapters:
         metadata.extend(["## " + label("阅读正文"), ""])
@@ -115,18 +118,13 @@ def render_markdown(document: TranscriptDocument | NoteDocument, *,
         while next_chapter < len(chapters) and chapters[next_chapter].start_segment_index <= end:
             metadata.extend([f"## {_single_line(chapters[next_chapter].title)}", ""])
             next_chapter += 1
-        if subheading and translations is None:
+        if subheading:
             metadata.extend([f"### {_single_line(subheading)}", ""])
-        if translations is not None:
-            body = reading_translation(
-                [cue.text for cue in document.segments[start:end + 1]],
-                translations[start:end + 1], language, body,
-            )
         for paragraph in body.split("\n\n"):
             if paragraph.strip():
                 metadata.extend([paragraph.strip(), ""])
     if include_timestamped:
-        metadata.extend(["---", "", "## " + label("原始字幕" if translations is not None else "完整字幕"), ""])
+        metadata.extend(["---", "", "## " + label("原始字幕" if translated else "完整字幕"), ""])
         for cue in document.segments:
             label = time_label(cue.start_ms)
             metadata.append(f"**[{label}]** {cue.text}")

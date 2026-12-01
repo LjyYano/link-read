@@ -5,7 +5,7 @@ from html import escape
 from ..ai.models import NoteDocument
 from ..models import TranscriptDocument
 from ..quotes import QuoteCard, context_bounds, cue_text
-from ..translation import ReadingEdition, join_translation
+from ..translation import ReadingEdition
 from .emphasis import render_emphasis
 from .extras import ReadingOverview
 from .formatting import display_title, source_link, time_label, video_link
@@ -82,8 +82,8 @@ def highlights_panel(document: TranscriptDocument, cards: list[QuoteCard], *, ti
             time += f"–{time_label(end_ms)}"
         source_label = page_label(language, "Original episode" if document.source.platform == "apple_podcasts" else "Original video")
         translation = ""
-        if edition and edition.cues is not None:
-            excerpt = join_translation(edition.cues[card.start_segment_index:card.end_segment_index + 1], edition.language)
+        excerpt = edition.excerpt(card.start_segment_index, card.end_segment_index) if edition else None
+        if excerpt:
             translation = (f'<p class="quote-translation" lang="{edition.language}">'
                            f'<span>{page_label(language, "Translation")}</span>{escape(excerpt)}</p>')
         rendered.append(fill_template("quote-card.html", {

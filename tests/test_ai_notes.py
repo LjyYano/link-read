@@ -48,10 +48,8 @@ class FakeProvider:
                 ]},
             }
             if "quotes" in fields:
-                candidate = inputs["quote_candidates"][0]
                 material["quotes"] = [{
-                    "index": 0, "title": "开篇观点", "front": candidate["front"] + "！", "back": candidate["back"],
-                    "bold": ["用于学习"], "red": ["原始字幕"],
+                    "index": 0, "title": "开篇观点", "bold": ["用于学习"], "red": ["原始字幕"],
                 }]
             assert set(fields) <= material.keys()
             if "reading" in fields and len(inputs["section_candidates"]) > 1:
@@ -443,7 +441,7 @@ def test_run_publishes_all_files_and_refreshes_bookshelf_without_repeating_ai(tm
         0, note.analysis.reading_paragraphs[-1].start_segment_index,
     ]
     card = extras.quotes.cards[0]
-    assert card.front == ' '.join(item.text for item in doc.segments[:2]) + '！'
+    assert card.front == ' '.join(item.text for item in doc.segments[:2])
     assert card.back == ' '.join(item.text for item in doc.segments[:4])
     assert '00:00–00:01' in article
     body = article.split('<article class="article-body">', 1)[1].split('</article>', 1)[0]
@@ -556,6 +554,24 @@ def test_ai_catalog_rejects_empty_tags_duplicates_and_invented_dates(bad_catalog
         complete_extras(note, ArticleExtras(), BadCatalog(), timeout_seconds=30)
 
 
+def test_publication_keeps_top_four_valid_catalog_tags_without_retry():
+    class ExcessTags(FakeProvider):
+        def generate(self, prompt, schema, *, timeout_seconds):
+            tags = schema["properties"]["catalog"]["properties"]["tags"]
+            assert tags["minItems"] == 1 and tags["maxItems"] == 4
+            assert tags["items"]["maxLength"] == 60
+            assert "标签按相关性从高到低排列" in prompt
+            result = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
+            result["catalog"]["tags"] = ["首选 ", "第二", "第三", "第四", "第五"]
+            return result
+
+    note = enrich(make_transcript(), FakeProvider())
+    provider = ExcessTags()
+    extras = complete_extras(note, ArticleExtras(), provider, timeout_seconds=30)
+    assert extras.catalog.tags == ["首选", "第二", "第三", "第四"]
+    assert provider.calls == [["reading", "mindmap", "quotes", "catalog"]]
+
+
 def test_generate_quote_without_existing_highlights_for_one_cue():
     doc = make_transcript(num=1, text='一句有时间戳的字幕')
     doc.segments[0].start_ms = 5500
@@ -569,12 +585,14 @@ def test_generate_quote_without_existing_highlights_for_one_cue():
     assert '<span class="small-time quote-time">00:05</span>' in render_html(note, extras=extras)
 
 
-def test_quote_punctuation_falls_back_on_word_changes():
+def test_quote_cards_render_original_wording_and_context_from_indexes():
     class RewrittenQuote(FakeProvider):
         def generate(self, prompt, schema, *, timeout_seconds):
             result = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
             if 'quotes' in result:
-                result['quotes'][0].update(front='编造的原句。', red=['编造'])
+                fields = schema['properties']['quotes']['items']['properties']
+                assert set(fields) == {'index', 'title', 'bold', 'red'}
+                result['quotes'][0].update(front='编造的原句。', back='编造的上下文。', red=['原始字幕', '编造'])
             return result
 
     raw = make_transcript(text='原始字幕')
@@ -583,8 +601,33 @@ def test_quote_punctuation_falls_back_on_word_changes():
     extras = complete_extras(note, ArticleExtras(), RewrittenQuote(), timeout_seconds=30, progress=events.append)
     card = extras.quotes.cards[0]
     assert card.front == ' '.join(segment.text for segment in raw.segments[:2])
-    assert not card.red
-    assert any(event.stage == 'quote_warning' for event in events)
+    assert card.back == ' '.join(segment.text for segment in raw.segments[:4])
+    assert card.red == ['原始字幕']
+    assert not any(event.stage == 'quote_warning' for event in events)
+
+
+def test_publication_reuses_legacy_quote_and_catalog_checkpoint(tmp_path, monkeypatch):
+    from linkread_desktop.ai import publication
+    from linkread_desktop.ai.checkpoints import RunProvider
+
+    class LegacyProvider(FakeProvider):
+        def generate(self, prompt, schema, *, timeout_seconds):
+            assert 'front' in schema['properties']['quotes']['items']['required']
+            result = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
+            result['quotes'][0].update(front='原始字幕。', back='上下文。')
+            return result
+
+    note = enrich(make_transcript(), FakeProvider())
+    with monkeypatch.context() as patch:
+        patch.setattr(publication, '_FIELDS', publication._FIELDS | publication._LEGACY_FIELDS)
+        patch.setattr(publication, '_UPDATED_INSTRUCTIONS', {})
+        complete_extras(note, ArticleExtras(), LegacyProvider(), timeout_seconds=30, cache_dir=tmp_path)
+
+    resumed = RunProvider(FakeProvider())
+    extras = complete_extras(note, ArticleExtras(), resumed, timeout_seconds=30, cache_dir=tmp_path)
+    assert extras.quotes.cards[0].front == ' '.join(cue.text for cue in note.transcript.segments[:2])
+    assert extras.catalog.tags == ['字幕阅读', '知识整理']
+    assert resumed.calls == 0 and resumed.cache_hits == 1
 
 
 def test_publication_accepts_english_lengths_and_retries_only_failed_fields(tmp_path):

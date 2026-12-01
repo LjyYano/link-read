@@ -9,7 +9,7 @@ from ..errors import LinkReadError
 from ..models import TranscriptDocument
 from ..quotes import QuoteCard, context_bounds
 from ..reading_preferences import normalize_reading_preferences
-from ..translation import ReadingEdition, page_locale, reading_translation, source_language
+from ..translation import ReadingEdition, page_locale, source_language
 from .emphasis import render_emphasis
 from .extras import ArticleExtras, ReadingSection
 from .formatting import display_title, duration_label, group_paragraphs, source_link, video_link
@@ -72,10 +72,19 @@ def _article(
     source_paragraphs = []
     source_lang = source_language(document)
     original_lang = f' lang="{escape(source_lang, quote=True)}"' if source_lang else ""
-    translations = edition.cues if edition is not None else None
+    translated = edition is not None and edition.is_translated
+    source = _reading_paragraphs(document, note)
+    if translated:
+        blocks = (
+            (start, end, text, None, False, [], [], translation)
+            for start, end, text, translation in edition.paragraphs(
+                document, ((start, end, text) for start, end, text, *_ in source))
+        )
+    else:
+        blocks = ((*block, None) for block in source)
     marked = [(context_bounds(document, card.start_segment_index, card.end_segment_index), card)
               for card in cards if card.bold or card.red]
-    for index, (start, end, text, subheading, fallback, bold, red) in enumerate(_reading_paragraphs(document, note), 1):
+    for index, (start, end, text, subheading, fallback, bold, red, translation) in enumerate(blocks, 1):
         # A stored paragraph is indivisible. Put a heading before the first
         # paragraph that reaches its source index, even for older notes.
         while next_chapter < len(chapters) and chapters[next_chapter].start_segment_index <= end:
@@ -89,15 +98,11 @@ def _article(
             toc.append(f'<button type="button" data-go-section="{target}">{title}</button>')
         if not sections:
             sections.append('<section class="transcript-section" id="opening">')
-        if translations is not None:
+        if translation is not None:
             # Retain source-based reading positions without embedding a second body.
             original = lexical_content(text.replace("\0", ""))
             source_paragraphs.append(original)
-            translated = reading_translation(
-                [cue.text for cue in document.segments[start:end + 1]],
-                translations[start:end + 1], edition.language, text,
-            )
-            rendered = "<br><br>".join(escape(part) for part in translated.split("\n\n"))
+            rendered = "<br><br>".join(escape(part) for part in translation.split("\n\n"))
             sections.append(
                 f'<p class="reading-paragraph" id="para-{index}" data-cue-start="{start}" data-cue-end="{end}" '
                 f'lang="{edition.language}" data-reading-token="{position_fingerprint(original)}">'
@@ -119,7 +124,7 @@ def _article(
                 f"{render_emphasis(chunk, bold, red, match_lexical=True)}</p>"
             )
     sections.append("</section>")
-    signature = position_fingerprint("".join(source_paragraphs)) if translations is not None else ""
+    signature = position_fingerprint("".join(source_paragraphs)) if translated else ""
     return "\n".join(sections), "".join(toc), signature
 
 
@@ -262,7 +267,7 @@ def render_html(
                         if toc else ""),
         "MOBILE_TOC": (f'<details class="mobile-toc"><summary>{label("Contents")}</summary><nav>{toc}</nav></details>'
                        if toc else ""),
-        "READING_NOTICE": "" if edition and edition.cues is not None else _reading_notice(note, language),
+        "READING_NOTICE": "" if edition and edition.is_translated else _reading_notice(note, language),
         "READING_SIGNATURE": f' data-reading-signature="{signature}"' if signature else "",
         "ARTICLE": article,
         "SUMMARY_PANEL": panels.get("summary", ""),

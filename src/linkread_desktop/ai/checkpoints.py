@@ -1,12 +1,13 @@
 """Bounded model calls and validated, source-specific batch checkpoints."""
 from collections import deque
+from collections.abc import Callable
 from hashlib import sha256
 import json
 from pathlib import Path
 from threading import Condition
 import time
 
-from ..errors import LinkReadError, error_context
+from ..errors import ConstraintError, LinkReadError, error_context
 from ..progress import RequestStatus, report
 from ..storage import write_text
 
@@ -131,10 +132,11 @@ class RunProvider:
         try:
             with error_context(stage):
                 result = validate(payload)
-        except BaseException:
+        except BaseException as exc:
             with self.condition:
                 self._validating -= 1
-                self._event(request_id, stage, "failed", message="Response did not match original wording or schema")
+                message = str(exc) if isinstance(exc, ConstraintError) else "Response did not match original wording or schema"
+                self._event(request_id, stage, "failed", message=message)
             raise
         with self.condition:
             self._validating -= 1
@@ -151,7 +153,8 @@ class RunProvider:
 
 def validated_call(
     provider, prompt, schema, validate, *, timeout_seconds, cache_dir=None, stage=None, cancel=None,
-    cache_key_prompt=None, cache_fallback_prompt: str | None = None,
+    cache_key_prompt=None, cache_fallbacks: tuple[tuple[str, dict, Callable], ...] = (),
+    recover: Callable[[ConstraintError], dict] | None = None,
 ):
     """Never cache unverified model output; always revalidate stored checkpoints."""
     if cancel is not None and cancel.is_set():
@@ -164,25 +167,25 @@ def validated_call(
             raise LinkReadError("The model batch cache cannot be a symbolic link")
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-        def checkpoint_path(key_prompt: str) -> Path:
-            fingerprint = sha256(json.dumps(["validated-v1", identity, key_prompt, schema],
+        def checkpoint_path(key_prompt: str, key_schema: dict) -> Path:
+            fingerprint = sha256(json.dumps(["validated-v1", identity, key_prompt, key_schema],
                                             ensure_ascii=False, sort_keys=True).encode()).hexdigest()
             return folder / (fingerprint + ".json")
 
-        path = checkpoint_path(prompt if cache_key_prompt is None else cache_key_prompt)
+        path = checkpoint_path(prompt if cache_key_prompt is None else cache_key_prompt, schema)
         if path.is_symlink():
             raise LinkReadError("The model batch cache cannot be a symbolic link")
-        candidates = [path]
-        if cache_fallback_prompt is not None:
-            legacy_path = checkpoint_path(cache_fallback_prompt)
+        candidates = [(path, validate)]
+        for legacy_prompt, legacy_schema, legacy_validate in cache_fallbacks:
+            legacy_path = checkpoint_path(legacy_prompt, legacy_schema)
             if not legacy_path.is_symlink():
-                candidates.append(legacy_path)
-        for candidate in candidates:
+                candidates.append((legacy_path, legacy_validate))
+        for candidate, validate_cached in candidates:
             if not candidate.is_file() or candidate.stat().st_size >= 8 * 1024**2:
                 continue
             try:
                 payload = json.loads(candidate.read_text(encoding="utf-8"))
-                result = validate(payload)
+                result = validate_cached(payload)
                 if isinstance(provider, RunProvider):
                     provider.cache_hit(stage)
                 return result
@@ -196,11 +199,16 @@ def validated_call(
         payload = value
         return result
     with error_context(stage):
-        if isinstance(provider, RunProvider):
-            result = provider.execute(prompt, schema, checked, timeout_seconds=timeout_seconds, stage=stage, cancel=cancel)
-        else:
-            extra = {"cancel": cancel} if cancel is not None and getattr(provider, "supports_cancel", False) else {}
-            result = checked(provider.generate(prompt, schema, timeout_seconds=timeout_seconds, **extra))
+        try:
+            if isinstance(provider, RunProvider):
+                result = provider.execute(prompt, schema, checked, timeout_seconds=timeout_seconds, stage=stage, cancel=cancel)
+            else:
+                extra = {"cancel": cancel} if cancel is not None and getattr(provider, "supports_cancel", False) else {}
+                result = checked(provider.generate(prompt, schema, timeout_seconds=timeout_seconds, **extra))
+        except ConstraintError as error:
+            if recover is None:
+                raise
+            result = checked(recover(error))
     if path is not None:
         write_text(path, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
     return result

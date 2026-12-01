@@ -7,7 +7,7 @@ from linkread_desktop.ai.provider import ProviderError
 from linkread_desktop.ai.publication import _make_quotes, complete_extras
 from linkread_desktop.metadata import thumbnail_url, video_metadata
 from linkread_desktop.models import SourceInfo, TranscriptDocument, TranscriptSegment
-from linkread_desktop.quotes import QuoteCards, context_bounds, cue_text
+from linkread_desktop.quotes import QuoteCards
 from linkread_desktop.renderers.extras import ArticleExtras
 from linkread_desktop.renderers.html import render_html
 from test_ai_notes import FakeProvider
@@ -29,10 +29,8 @@ def test_quotes_do_not_have_a_fixed_count_and_round_trip(count):
     source = raw()
     note = NoteDocument(transcript=source, provider='codex', analysis=NoteAnalysis(summary='正文摘要'))
     spans = [(i*4, i*4+1) for i in range(15)]
-    proposals = [{'index': i, 'title': f'观点{i}', 'front': cue_text(source, *spans[i]),
-                  'back': cue_text(source, *context_bounds(source, *spans[i])), 'bold': [], 'red': []}
-                 for i in range(count)]
-    cards = _make_quotes(proposals, note, spans, None)
+    proposals = [{'index': i, 'title': f'观点{i}', 'bold': [], 'red': []} for i in range(count)]
+    cards = _make_quotes(proposals, note, spans)
     cards.verify_source(source)
     assert len(cards.cards) == count
     assert QuoteCards.model_validate_json(cards.model_dump_json()) == cards

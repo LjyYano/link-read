@@ -26,3 +26,7 @@
 - M3 创建独立的 `NoteDocument`（摘要、金句、章节、思维导图），引用原始 `start_ms`，不可编造时间戳。
 - 后续 ASR 可增加 `transcript_source=asr` 作为兼容的下一版本变更。
 - 生成的 HTML 与 Markdown 只是可再生的展示层，JSON 才是数据资产。桌面端归档以 `manifest.json`（`document_type: "linkread_manifest"`）标记发布完成，HTML 在阅读与导出时按需渲染，同时向后兼容旧归档中的 `article.html`。
+
+## 阅读译文
+
+`.reading-edition.json` 通过 `source_digest` 绑定原始字幕。旧版 `version: 1` 的逐条译文以 `cues` 保存。新版译文使用 `version: 2` 和 `spans`，每段包含从 0 开始的 `start_index`、含末尾的 `end_index` 和非空 `text`。按原文顺序保存，各区间连续且不重叠，覆盖全部字幕。程序预先给相邻字幕分段并确定每段的起止索引，译文可以在段内自由组织句子。正文以原始索引定位，金句卡片仅在其原文区间正好对应完整译文区间时显示译文。
