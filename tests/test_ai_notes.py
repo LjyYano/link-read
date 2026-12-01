@@ -1,5 +1,7 @@
 import json
+import re
 import subprocess
+from html import unescape
 from pathlib import Path
 
 import pytest
@@ -166,7 +168,7 @@ def test_compact_prompt_indexes_map_back_to_all_source_cues():
                   {"start_index": 0, "title": "z", "summary": "y"}]},
     {"highlights": [{"start_index": 0, "end_index": 999}]},
     {"highlights": [{"start_index": 5, "end_index": 4}]},
-    {"highlights": [{"start_index": 0, "end_index": 16}]},
+    {"highlights": [{"start_index": 0, "end_index": 18}, {"start_index": 18, "end_index": 19}]},
 ])
 def test_invalid_ai_references_fail_without_writing_anything(bad):
     class BadProvider(FakeProvider):
@@ -186,27 +188,38 @@ def test_missing_ai_fields_rejected():
         enrich(make_transcript(), Missing())
 
 
-def test_enrich_allows_short_asr_highlight_up_to_16_cues_and_verifies_quote_card():
-    from linkread_desktop.quotes import QuoteCard, context_bounds, cue_text
-
-    class TwelveCueHighlightProvider(FakeProvider):
+def test_enrich_accepts_more_entries_and_preserves_full_highlight_through_rendering():
+    class DetailedProvider(FakeProvider):
         def generate(self, prompt, schema, *, timeout_seconds):
             data = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
-            data["highlights"] = [{"start_index": 0, "end_index": 11}]
+            if schema == CHUNK_SCHEMA:
+                data.update(
+                    chapters=[{"start_index": i, "title": f"主题 {i}", "summary": "章节概览。"} for i in range(5)],
+                    takeaways=[f"具体观点 {i}" for i in range(6)],
+                    keywords=[f"关键词 {i}" for i in range(9)],
+                    highlights=[{"start_index": 0, "end_index": 18}],
+                )
             return data
 
-    transcript = make_transcript(num=20)
-    note = enrich(transcript, TwelveCueHighlightProvider())
-    assert len(note.analysis.highlights) == 1
-    assert note.analysis.highlights[0].end_segment_index == 11
-    card = QuoteCard(
-        title="完整长句金句",
-        start_segment_index=0,
-        end_segment_index=11,
-        front=cue_text(transcript, 0, 11),
-        back=cue_text(transcript, *context_bounds(transcript, 0, 11)),
-    )
-    card.verify_source(transcript)
+    transcript = make_transcript(num=20, text="用于学习的原始字幕，选取时要完整保留这句话的意思")
+    provider = DetailedProvider()
+    note = enrich(transcript, provider)
+    assert provider.calls == [CHUNK_SCHEMA["required"]]
+    assert len(note.analysis.chapters) == 5
+    assert len(note.analysis.takeaways) == 6
+    assert len(note.analysis.keywords) == 9
+    highlight, = note.analysis.highlights
+    assert highlight.end_segment_index == 18
+    assert highlight.text == " ".join(cue.text for cue in transcript.segments[:19])
+
+    reloaded = NoteDocument.model_validate_json(note.model_dump_json())
+    extras = complete_extras(reloaded, ArticleExtras(), provider, timeout_seconds=10)
+    card, = extras.quotes.cards
+    assert card.end_segment_index == 18
+    assert card.front == highlight.text
+    html = render_html(reloaded, extras=extras)
+    front_html = html.split('<p class="anki-front">', 1)[1].split('</p>', 1)[0]
+    assert unescape(re.sub(r"<[^>]+>", "", front_html)) == card.front
 
 
 def test_enrich_retries_once_with_exact_index_hint_and_caches_recovered_chunk(tmp_path):
@@ -220,16 +233,16 @@ def test_enrich_retries_once_with_exact_index_hint_and_caches_recovered_chunk(tm
             prompts.append(prompt)
             data = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
             if len(prompts) == 1:
-                data["highlights"] = [{"start_index": 0, "end_index": 16}]
+                data["highlights"] = [{"start_index": 0, "end_index": 20}]
             return data
 
     transcript = make_transcript(num=20)
     note = enrich(transcript, RecoveringProvider(), progress=events.append, cache_dir=tmp_path)
     assert len(prompts) == 2
     assert "【格式修正重试】" in prompts[1]
-    assert "[0, 16]" in prompts[1]
-    assert "16 句连续字幕" in prompts[1]
-    assert any(event.stage == "ai_retry" and "[0, 16]" in event.message for event in events)
+    assert "[0, 20]" in prompts[1]
+    assert "当前分块有效范围（0~19）" in prompts[1]
+    assert any(event.stage == "ai_retry" and "[0, 20]" in event.message for event in events)
     assert note.analysis.highlights[0].start_segment_index == 0
 
     # A resumed run reuses the validated checkpoint saved from the corrective retry.
@@ -240,20 +253,39 @@ def test_enrich_retries_once_with_exact_index_hint_and_caches_recovered_chunk(tm
     assert note2 == note
 
 
+@pytest.mark.parametrize(("language", "legacy_key"), [
+    (None, "3834191dd70fcaafc2dd44dd8623b2d1b8ed72d1976fa78596c52dca39d064c8"),
+    ("en", "f8a5723abdd0689a0d46bb4c5fc2833c88c4e07567eb40301f496ace4774dcb2"),
+])
+def test_enrich_reuses_checkpoint_from_before_limit_removal(tmp_path, language, legacy_key):
+    from linkread_desktop.ai.checkpoints import RunProvider
+
+    # These keys were generated with the old prompts for make_transcript().
+    checkpoint = tmp_path / f"{legacy_key}.json"
+    checkpoint.write_text(json.dumps({
+        "summary": "Cached summary", "takeaways": [], "chapters": [], "highlights": [], "keywords": [],
+    }), encoding="utf-8")
+    provider = RunProvider(FakeProvider(), 1)
+    note = enrich(make_transcript(), provider, language=language, cache_dir=tmp_path)
+    assert note.analysis.summary == "Cached summary"
+    assert provider.cache_hits == 1
+    assert provider.calls == 0
+
+
 def test_enrich_persistent_validation_error_reports_specific_safe_reason():
-    class StillTooLongHighlight(FakeProvider):
+    class OutOfRangeHighlight(FakeProvider):
         def generate(self, prompt, schema, *, timeout_seconds):
             data = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
-            data["highlights"] = [{"start_index": 0, "end_index": 16}]
+            data["highlights"] = [{"start_index": 0, "end_index": 20}]
             return data
 
     with pytest.raises(ProviderError) as caught:
-        enrich(make_transcript(num=20, text="秘密字幕文本"), StillTooLongHighlight())
+        enrich(make_transcript(num=20, text="秘密字幕文本"), OutOfRangeHighlight())
     assert caught.value.code == "model_output_invalid"
     assert caught.value.stage == "analysis"
     assert "index constraints" in str(caught.value)
-    assert "[0, 16]" in str(caught.value)
-    assert "at most 16 consecutive subtitle lines" in str(caught.value)
+    assert "[0, 20]" in str(caught.value)
+    assert "outside the valid range for this batch (0-19)" in str(caught.value)
     assert "秘密字幕文本" not in str(caught.value)
 
 

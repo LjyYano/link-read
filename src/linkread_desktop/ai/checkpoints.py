@@ -151,7 +151,7 @@ class RunProvider:
 
 def validated_call(
     provider, prompt, schema, validate, *, timeout_seconds, cache_dir=None, stage=None, cancel=None,
-    cache_key_prompt=None,
+    cache_key_prompt=None, cache_fallback_prompt: str | None = None,
 ):
     """Never cache unverified model output; always revalidate stored checkpoints."""
     if cancel is not None and cancel.is_set():
@@ -159,19 +159,29 @@ def validated_call(
     path = None
     if cache_dir is not None:
         identity = getattr(provider, "identity", provider_identity(provider))
-        key_prompt = prompt if cache_key_prompt is None else cache_key_prompt
-        fingerprint = sha256(json.dumps(["validated-v1", identity, key_prompt, schema],
-                                        ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         folder = Path(cache_dir)
         if folder.is_symlink():
             raise LinkReadError("The model batch cache cannot be a symbolic link")
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path = folder / (fingerprint + ".json")
+
+        def checkpoint_path(key_prompt: str) -> Path:
+            fingerprint = sha256(json.dumps(["validated-v1", identity, key_prompt, schema],
+                                            ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+            return folder / (fingerprint + ".json")
+
+        path = checkpoint_path(prompt if cache_key_prompt is None else cache_key_prompt)
         if path.is_symlink():
             raise LinkReadError("The model batch cache cannot be a symbolic link")
-        if path.is_file() and path.stat().st_size < 8 * 1024**2:
+        candidates = [path]
+        if cache_fallback_prompt is not None:
+            legacy_path = checkpoint_path(cache_fallback_prompt)
+            if not legacy_path.is_symlink():
+                candidates.append(legacy_path)
+        for candidate in candidates:
+            if not candidate.is_file() or candidate.stat().st_size >= 8 * 1024**2:
+                continue
             try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
+                payload = json.loads(candidate.read_text(encoding="utf-8"))
                 result = validate(payload)
                 if isinstance(provider, RunProvider):
                     provider.cache_hit(stage)

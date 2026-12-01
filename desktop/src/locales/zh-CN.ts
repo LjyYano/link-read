@@ -1395,6 +1395,7 @@ export const zhCN: Catalog = {
     "The reading state must be a boolean": "阅读状态必须为布尔值",
     "The reassembled proofreading fragments do not match the original text": "校对分片重组后与原文不一致",
     "The response does not match the JSON Schema, count limits, or subtitle index constraints": "返回结果不符合 JSON Schema、数量上限或字幕索引约束",
+    "The response does not match the JSON Schema or subtitle index constraints": "返回结果不符合 JSON Schema 或字幕索引约束",
     "The result does not match the JSON Schema, index order or length constraints": "返回结果不符合 JSON Schema、索引顺序或长度约束",
     "The result must be a JSON object": "返回结果必须是 JSON 对象",
     "The retrieved source information does not match this episode. Speech recognition was not started": "已获取的来源信息与当前单集不匹配，未启动语音识别",
