@@ -199,6 +199,7 @@ svg { flex-shrink: 0; }
 }
 
 .titlebar-leading { justify-content: flex-start; }
+.titlebar-reader .titlebar-leading { gap: 4px; }
 .titlebar-center { justify-content: center; }
 .titlebar-tools { justify-content: flex-end; gap: 3px; flex-shrink: 0; }
 
@@ -292,6 +293,20 @@ svg { flex-shrink: 0; }
 }
 
 .titlebar .titlebar-tasks { width: auto; min-width: 30px; padding-inline: 6px; gap: 5px; }
+.titlebar .titlebar-focus-mode {
+  display: none;
+  min-height: 30px;
+  margin-inline-start: 5px;
+  gap: 6px;
+  border-color: var(--line-strong);
+}
+.titlebar-focus-mode[aria-pressed="true"] {
+  border-color: var(--tint-strong);
+  background: var(--tint);
+  color: var(--accent-dark);
+}
+.titlebar .titlebar-focus-mode[aria-pressed="true"]:hover { background: var(--tint-strong); color: var(--accent-dark); }
+
 .titlebar-update-pill {
   display: inline-flex;
   align-items: center;

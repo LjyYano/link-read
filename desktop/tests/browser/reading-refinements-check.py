@@ -305,23 +305,47 @@ async def verify_library_panes(browser):
     await splitter.dblclick()
     await expect(splitter).to_have_attribute('aria-valuenow', '332')
 
-    await page.get_by_role('button', name='收起书架分栏').click()
+    focus_mode = page.get_by_role('button', name='纯净模式', exact=True)
+    back = page.get_by_role('button', name='返回书架', exact=True)
+    embedded_title = page.frame_locator('.desktop-reader-frame').get_by_role('heading', level=1)
+    await expect(embedded_title).to_have_text(rows[7]['title'])
+    reader_session = await embedded_title.evaluate('() => window.readerInstance')
+    list_scroll = await scroll.evaluate('el => el.scrollTop')
+    split_width = (await frame.bounding_box())['width']
+    back_bounds = await back.bounding_box()
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'false')
+    await focus_mode.click()
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'true')
+    await expect(focus_mode).to_have_attribute('data-tooltip', '退出纯净模式')
+    await expect(focus_mode).to_be_focused()
+    await expect(nav).not_to_be_visible()
     await expect(search).not_to_be_visible()
-    await page.get_by_role('button', name='显示书架分栏').click()
+    await expect(splitter).not_to_be_visible()
+    assert (await frame.bounding_box())['width'] > split_width
+    assert await back.bounding_box() == back_bounds
+    assert await embedded_title.evaluate('() => window.readerInstance') == reader_session
+    await page.keyboard.press('Space')
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'false')
+    await expect(nav).to_be_visible()
     await expect(search).to_be_visible()
+    await expect(search).to_have_value('Series')
+    assert await scroll.evaluate('el => el.scrollTop') == list_scroll
+    assert await embedded_title.evaluate('() => window.readerInstance') == reader_session
     await page.set_viewport_size({'width': 1060, 'height': 640})
     await expect(nav).not_to_be_visible()
     await expect(search).to_be_visible()
+    await expect(focus_mode).to_be_visible()
     await page.set_viewport_size({'width': 720, 'height': 580})
     await expect(search).not_to_be_visible()
+    await expect(focus_mode).not_to_be_visible()
     await expect(frame).to_be_visible()
-    await page.locator('.desktop-reader-back').click()
+    await back.click()
     await expect(search).to_have_value('Series')
     await expect(links.nth(7)).to_be_focused()
     assert await scroll.evaluate('(el) => el.scrollTop') > 300
     assert not errors, errors
     await close_app(context)
-    RESULTS.append({'check': 'Library panes resize and collapse, retain the list/filter and focus, and open articles without marking them read'})
+    RESULTS.append({'check': 'Focus mode hides both library panes in place, restores the list by keyboard, and keeps the reader and back button stable'})
 
 
 async def verify_channel_navigation(browser):

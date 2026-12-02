@@ -330,13 +330,13 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
     }
   }
 
+  const returnLabel = tr("Back to {0}", backLabel)
   const leadingControls = (
-    <div className="desktop-reader-leading">
-      <button className="desktop-reader-action desktop-reader-back" type="button" onClick={() => void leave(onBack)}>
-        <ChevronLeft size={17} strokeWidth={2.1} aria-hidden="true" />
-        <span>{backLabel}</span>
-      </button>
-    </div>
+    <button className="titlebar-back desktop-reader-back" type="button" aria-label={returnLabel}
+      data-tooltip={returnLabel} onClick={() => void leave(onBack)}>
+      <ChevronLeft size={17} strokeWidth={2.1} aria-hidden="true" />
+      <span>{backLabel}</span>
+    </button>
   )
 
   const titleControl = (

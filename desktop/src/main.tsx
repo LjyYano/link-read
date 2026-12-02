@@ -404,7 +404,7 @@ function App() {
   const [shelfFilters, setShelfFilters] = useState<ShelfFilters>(defaultShelfFilters)
   const [article, setArticle] = useState<Article>()
   const [libraryListWidth, setLibraryListWidth] = useState(defaultLibraryListWidth)
-  const [libraryPanesHidden, setLibraryPanesHidden] = useState(false)
+  const [readerFocusMode, setReaderFocusMode] = useState(false)
   const [openedCompletion, setOpenedCompletion] = useState<string>()
   const [readerSession, setReaderSession] = useState(0)
   const readingOrigin = useRef<ReadingOrigin>({ screen: "library", scroll: 0, tasks: false })
@@ -870,9 +870,9 @@ function App() {
   }, [screen])
 
   useLayoutEffect(() => {
-    if (!libraryPanesHidden && shelfViewport.current)
+    if (!readerFocusMode && shelfViewport.current)
       shelfViewport.current.scrollTop = shelfScroll.current
-  }, [libraryPanesHidden])
+  }, [readerFocusMode])
 
   function rememberShelfScroll() {
     const list = shelfViewport.current
@@ -1671,7 +1671,7 @@ function App() {
   }, [screen, menuModalOpen, activeTasks, menuUpdatePhase, menuUpdateVersion, menuUpdatePercent])
 
   const home = screen === "create"
-  const sidebarAvailable = home || (libraryWorkspace && (screen !== "reader" || !libraryPanesHidden))
+  const sidebarAvailable = home || (libraryWorkspace && (screen !== "reader" || !readerFocusMode))
   const personalMenu: PersonalMenuProps = {
     counts: library ? shelfCounts(library.articles, false) : undefined,
     version: update.currentVersion,
@@ -1720,17 +1720,17 @@ function App() {
         readerLeadingRef={setReaderLeadingSlot}
         readerCenterRef={setReaderCenterSlot}
         readerActionsRef={setReaderActionsSlot}
-        libraryPanes={libraryWorkspace && screen === "reader" ? {
-          hidden: libraryPanesHidden,
+        focusMode={libraryWorkspace && screen === "reader" ? {
+          enabled: readerFocusMode,
           toggle: () => {
             rememberShelfScroll()
-            setLibraryPanesHidden(value => !value)
+            setReaderFocusMode(value => !value)
           },
         } : undefined}
       />
       <main ref={workspace} className={home ? "workspace workspace-home" : screen === "reader" || libraryWorkspace ? "workspace workspace-reader" : "workspace"}>
         {home || libraryWorkspace ? (
-          <div className="library-workspace" data-home={home} data-reading={screen === "reader"} data-panes-hidden={libraryPanesHidden}
+          <div className="library-workspace" data-home={home} data-reading={screen === "reader"} data-panes-hidden={readerFocusMode}
             style={{ "--library-list-width": `${libraryListWidth}px` } as CSSProperties}>
             {sidebarAvailable && <LibraryNavigation library={library} home={home} onHome={() => navigateTo("create")}
               search={home ? "" : shelfSearch} filters={home ? defaultShelfFilters : shelfFilters}

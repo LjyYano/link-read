@@ -81,7 +81,6 @@
 .shelf-toolbar { grid-area: toolbar; margin-top: 18px; }
 .bookshelf-count { display: none; }
 .bookshelf-scroll { overflow: auto; min-height: 0; padding-bottom: 24px; scrollbar-gutter: stable; }
-.titlebar .titlebar-library-toggle,
 .library-splitter { display: none; }
 
 .library-workspace[data-reading="true"] .bookshelf-page { display: none; }
@@ -91,7 +90,7 @@
 :root[data-reader-tone="sepia"] .library-nav-item[aria-pressed="true"] .library-nav-count { color: var(--ink); }
 
 @media (min-width: 960px) {
-  .titlebar .titlebar-library-toggle { display: inline-flex; }
+  .titlebar .titlebar-focus-mode { display: inline-flex; }
   .library-workspace[data-reading="true"][data-panes-hidden="false"] {
     grid-template-columns: var(--library-list-width) 1px minmax(0, 1fr);
   }

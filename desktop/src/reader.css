@@ -41,21 +41,7 @@
   transition: background-color 120ms ease, color 120ms ease;
 }
 
-.desktop-reader-leading {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.desktop-reader-back {
-  padding: 0 9px 0 4px;
-  font-size: 13px;
-  font-weight: 500;
-  flex-shrink: 0;
-}
-.desktop-reader-back svg { color: var(--muted); transition: color 120ms ease; }
-.desktop-reader-back:hover:not(:disabled) svg { color: var(--ink); }
+.desktop-reader-back { flex-shrink: 0; }
 
 .desktop-reader-title {
   flex: 1;
@@ -253,7 +239,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .desktop-reader-menu { animation: none; }
-  .desktop-reader-action, .desktop-reader-back svg, .desktop-reader-menu button,
+  .desktop-reader-action, .desktop-reader-menu button,
   .desktop-reader-actions :is(.desktop-reader-action, .reading-state-button)::after {
     transition: none;
   }

@@ -1,7 +1,7 @@
 import type { ReactNode, Ref } from "react"
 import { isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import { ArrowUpCircle, ChevronLeft, ListTodo, LoaderCircle, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react"
+import { ArrowUpCircle, ChevronLeft, ListTodo, LoaderCircle, Maximize2, Minimize2, Search } from "lucide-react"
 import type { AppUpdateStatus } from "./appUpdateState"
 import { tr } from "./language.ts"
 import { titlebarMouseDown } from "./titlebarActions"
@@ -23,7 +23,7 @@ export function TitleBar({
   readerLeadingRef,
   readerCenterRef,
   readerActionsRef,
-  libraryPanes,
+  focusMode,
 }: {
   screen: TitleBarScreen
   taskCount: number
@@ -39,11 +39,10 @@ export function TitleBar({
   readerLeadingRef?: Ref<HTMLDivElement>
   readerCenterRef?: Ref<HTMLDivElement>
   readerActionsRef?: Ref<HTMLDivElement>
-  libraryPanes?: { hidden: boolean; toggle: () => void }
+  focusMode?: { enabled: boolean; toggle: () => void }
 }) {
   const tasksTooltip = tr("Task center{0}", unreadTasks ? tr(" · {0} to review", unreadTasks) : "")
-  const panesLabel = libraryPanes?.hidden ? tr("Show library panes") : tr("Hide library panes")
-  const PanesIcon = libraryPanes?.hidden ? PanelLeftOpen : PanelLeftClose
+  const FocusModeIcon = focusMode?.enabled ? Minimize2 : Maximize2
 
   return (
     <header className={`titlebar titlebar-${screen}`} data-sidebar-available={sidebarAvailable}>
@@ -54,7 +53,6 @@ export function TitleBar({
         })
       }} />
       <div className="titlebar-leading">
-        {personalMenu}
         {screen === "settings" && (
           <button
             className="titlebar-back"
@@ -68,11 +66,7 @@ export function TitleBar({
           </button>
         )}
         {screen === "reader" && <div className="titlebar-slot" ref={readerLeadingRef} />}
-        {libraryPanes && <button className="icon-button titlebar-library-toggle" type="button"
-          aria-expanded={!libraryPanes.hidden} aria-controls="bookshelf-pane" aria-label={panesLabel}
-          data-tooltip={panesLabel} onClick={libraryPanes.toggle}>
-          <PanesIcon size={16} aria-hidden="true" />
-        </button>}
+        {personalMenu}
       </div>
       <div className="titlebar-center">
         {(screen === "create" || screen === "library") && (
@@ -174,6 +168,17 @@ export function TitleBar({
         >
           <Search size={16} aria-hidden="true" />
         </button>
+        {focusMode && (
+          <button className="plain titlebar-focus-mode" type="button" aria-pressed={focusMode.enabled}
+            data-tooltip={focusMode.enabled ? tr("Exit focus mode") : tr("Enter focus mode")}
+            onClick={event => {
+              event.currentTarget.focus({ preventScroll: true })
+              focusMode.toggle()
+            }}>
+            <FocusModeIcon size={15} aria-hidden="true" />
+            {tr("Focus mode")}
+          </button>
+        )}
       </div>
     </header>
   )
