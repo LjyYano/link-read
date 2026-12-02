@@ -398,7 +398,12 @@ document.addEventListener('keydown',e=>{
     if(closeReaderLayer()){e.preventDefault();e.stopImmediatePropagation()}
     return;
   }
-  if(e.key.toLowerCase()==='f'&&(e.metaKey||e.ctrlKey)&&!e.altKey&&!document.fullscreenElement&&!document.body.classList.contains('mindmap-fullscreen-open')){e.preventDefault();openSearch()}
+  if(e.key.toLowerCase()!=='f'||!(e.metaKey||e.ctrlKey)||e.altKey||document.fullscreenElement||document.body.classList.contains('mindmap-fullscreen-open'))return;
+  if(!e.shiftKey){e.preventDefault();openSearch()}
+  else if(isDesktopEmbedded()){
+    e.preventDefault();
+    if(!e.repeat)window.parent.postMessage({linkReadShortcut:'focus-mode'},'*');
+  }
 });
 async function copyRich(str,plain){const rich='<div style="font-family:Arial,PingFang SC,sans-serif;font-size:15px;line-height:1.9">'+str+'</div>';if(navigator.clipboard&&window.ClipboardItem&&window.isSecureContext){try{await navigator.clipboard.write([new ClipboardItem({'text/html':new Blob([rich],{type:'text/html'}),'text/plain':new Blob([plain],{type:'text/plain'})})]);return 'rich text'}catch(e){}}
  const div=document.createElement('div');div.contentEditable='true';div.style.cssText='position:fixed;left:-10000px;top:0;opacity:0';div.innerHTML=rich;document.body.append(div);const r=document.createRange();r.selectNodeContents(div);const sel=window.getSelection();sel.removeAllRanges();sel.addRange(r);let ok=false;try{ok=document.execCommand('copy')}catch(e){}sel.removeAllRanges();div.remove();if(ok)return 'rich text';if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(plain);return 'plain text'}throw new Error('clipboard unavailable')}

@@ -7,9 +7,13 @@ import asyncio
 import html
 import json
 import os
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse
 
+from linkread_desktop.models import SourceInfo, TranscriptDocument, TranscriptSegment
+from linkread_desktop.renderers.html import render_html
+from linkread_desktop.renderers.reading_state import reading_state_key
 from playwright.async_api import async_playwright, expect
 
 ROOT = Path(os.environ.get('LINKREAD_REPO', Path(__file__).resolve().parents[3])).resolve()
@@ -42,7 +46,25 @@ def article(identity='qa-saved', title='Original research notes', source=SOURCE_
             'readingKey': 'qa-refinements-' + identity}
 
 
-async def routes(route):
+def rendered_reader(row):
+    transcript = TranscriptDocument(source=SourceInfo(platform='local', title=row['title']),
+        transcript_source='local', language='en', segments=[
+            TranscriptSegment(start_ms=index * 10000, end_ms=index * 10000 + 9000,
+                text=f'Topic {index}. Keep the original words and your reading position when the column changes. ' * 4)
+            for index in range(36)
+        ])
+    markup = render_html(transcript).replace(f'data-reading-key="{reading_state_key(transcript)}"', f'data-reading-key="{row["readingKey"]}"')
+    preview = (ROOT / 'desktop/src-tauri/src/preview.html').read_text()
+    closing = markup.rfind('</body>')
+    markup = markup[:closing] + preview + markup[closing:]
+    markup = markup.replace('</head>', '<script>window.__linkreadDesktop = true;</script></head>', 1)
+    host = BASE.rstrip('/')
+    return (markup.replace("origin==='null'", f"origin==='{host}'||origin==='null'")
+                  .replace("origin === 'null'", f"origin === '{host}' || origin === 'null'")
+                  .replace('origin === "null"', f'origin === "{host}" || origin === "null"'))
+
+
+async def routes(route, *, real_reader=False):
     if route.request.url == LINKED_COVER:
         await route.fulfill(path=str(ROOT / 'desktop/src/assets/bilibili.png'), content_type='image/png')
         return
@@ -54,6 +76,9 @@ async def routes(route):
         identity = parsed.path.rsplit('/', 1)[1]
         row = await route.request.frame.page.evaluate(
             'id=>window.readingRefinementsFixture.library.find(article=>article.id===id)', identity)
+        if real_reader:
+            await route.fulfill(content_type='text/html', body=rendered_reader(row))
+            return
         body = '''<!doctype html><html><head><meta charset="utf-8"><style>
           body{font:16px/1.8 system-ui;max-width:760px;margin:auto;padding:36px;color:#303239}
           @media(prefers-color-scheme:dark){body{background:#191c23;color:#eff2f8}}
@@ -79,10 +104,10 @@ async def routes(route):
 
 
 async def open_app(browser, *, hold=False, missing_tool=False, missing_key=False, provider='codex', dark=False, width=1280,
-                   saved_article=None, native_menu=False, library_articles=None):
+                   saved_article=None, native_menu=False, library_articles=None, real_reader=False, reduced_motion='reduce', locale='zh-CN'):
     context = await browser.new_context(viewport={'width': width, 'height': 920},
-                                        color_scheme='dark' if dark else 'light', reduced_motion='reduce', locale='zh-CN')
-    await context.route('**/*', routes)
+                                        color_scheme='dark' if dark else 'light', reduced_motion=reduced_motion, locale=locale)
+    await context.route('**/*', partial(routes, real_reader=real_reader))
     page = await context.new_page()
     errors, confirmations = [], []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -257,7 +282,7 @@ async def open_shelf_menu(page, title):
 
 async def verify_library_panes(browser):
     rows = [article(f'qa-series-{index}', f'Series article {index:02d}', f'{SOURCE_A}{index}') for index in range(24)]
-    context, page, errors, _ = await open_app(browser, library_articles=rows)
+    context, page, errors, _ = await open_app(browser, width=1440, library_articles=rows, real_reader=True, reduced_motion='no-preference')
     await page.get_by_role('button', name='查看书架', exact=True).click()
     nav = page.locator('.library-navigation')
     search = page.get_by_role('searchbox', name='搜索书架')
@@ -305,47 +330,186 @@ async def verify_library_panes(browser):
     await splitter.dblclick()
     await expect(splitter).to_have_attribute('aria-valuenow', '332')
 
-    focus_mode = page.get_by_role('button', name='纯净模式', exact=True)
+    titlebar = page.locator('.titlebar-reader')
+    focus_mode = titlebar.get_by_role('button', name='纯净模式', exact=True)
     back = page.get_by_role('button', name='返回书架', exact=True)
-    embedded_title = page.frame_locator('.desktop-reader-frame').get_by_role('heading', level=1)
+    reader = page.frame_locator('.desktop-reader-frame')
+    embedded_title = reader.get_by_role('heading', level=1)
     await expect(embedded_title).to_have_text(rows[7]['title'])
-    reader_session = await embedded_title.evaluate('() => window.readerInstance')
+    reader_session = await embedded_title.evaluate('() => performance.timeOrigin')
     list_scroll = await scroll.evaluate('el => el.scrollTop')
     split_width = (await frame.bounding_box())['width']
     back_bounds = await back.bounding_box()
+    focus_bounds = await focus_mode.bounding_box()
+    assert focus_bounds['width'] == focus_bounds['height'] == 30 and (await focus_mode.inner_text()).strip() == ''
+    await expect(focus_mode).to_have_css('border-top-color', 'rgba(0, 0, 0, 0)')
+    await expect(focus_mode.locator('svg.lucide-maximize')).to_have_count(1)
     await expect(focus_mode).to_have_attribute('aria-pressed', 'false')
+
+    async def reading_position():
+        return await embedded_title.evaluate('''async () => {
+          for (let tick = 0; tick < 5; tick++) await new Promise(requestAnimationFrame);
+          linkreadReadingPosition.capture();
+          return linkreadReadingPosition.getState().tabs.transcript;
+        }''')
+
+    await reader.locator('.reading-paragraph').nth(5).evaluate('''p => {
+      const bounds = p.getBoundingClientRect();
+      window.scrollTo({top: scrollY + bounds.top + bounds.height * .35 - document.querySelector('.tabs').offsetHeight - 12,
+        behavior: 'instant'});
+    }''')
+    position = await reading_position()
+    assert position['anchor']['kind'] == 'cue' and .3 < position['ratio'] < .4, position
     await focus_mode.click()
     await expect(focus_mode).to_have_attribute('aria-pressed', 'true')
-    await expect(focus_mode).to_have_attribute('data-tooltip', '退出纯净模式')
-    await expect(focus_mode).to_be_focused()
+    await expect(focus_mode).to_have_attribute('data-tooltip', '退出纯净模式 (Esc / ⇧⌘F / Ctrl+Shift+F)')
+    await expect(focus_mode.locator('svg.lucide-minimize')).to_have_count(1)
+    await expect(titlebar).to_have_attribute('data-focus-mode', 'true')
     await expect(nav).not_to_be_visible()
     await expect(search).not_to_be_visible()
     await expect(splitter).not_to_be_visible()
+    for selector in ('.titlebar-personal-trigger', '.titlebar-tasks', '.titlebar-quick-open', '.titlebar-focus-divider'):
+        await expect(titlebar.locator(selector)).to_be_hidden()
     assert (await frame.bounding_box())['width'] > split_width
     assert await back.bounding_box() == back_bounds
-    assert await embedded_title.evaluate('() => window.readerInstance') == reader_session
-    await page.keyboard.press('Space')
+    assert await focus_mode.bounding_box() == focus_bounds
+    assert await embedded_title.evaluate('() => performance.timeOrigin') == reader_session
+
+    await page.mouse.move(15, 300)
+    await expect(titlebar).to_have_css('border-bottom-color', 'rgba(0, 0, 0, 0)')
+    for selector in ('.titlebar-leading', '.titlebar-center', '.titlebar-slot-actions'):
+        await expect(titlebar.locator(selector)).to_have_css('opacity', '0.35')
+    await expect(focus_mode).to_have_css('opacity', '0.55')
+    await focus_mode.hover()
+    await expect(titlebar.locator('.titlebar-slot-actions')).to_have_css('opacity', '1')
+    await expect(focus_mode).to_have_css('opacity', '1')
+    await page.mouse.move(15, 300)
+    await back.focus()
+    await expect(focus_mode).to_have_css('opacity', '1')
+
+    text_search = reader.locator('#text-search')
+    await page.keyboard.press('Control+f')
+    await expect(text_search).to_be_focused()
+    await titlebar.get_by_role('button', name='导出', exact=True).click()
+    export_menu = titlebar.locator('[data-action-menu]')
+    await expect(export_menu).to_be_visible()
+    await page.mouse.move(15, 300)
+    await export_menu.evaluate('() => document.activeElement.blur()')
+    await expect(focus_mode).to_have_css('opacity', '1')
+    await page.keyboard.press('Escape')
+    await expect(text_search).to_be_hidden()
+    await expect(export_menu).to_be_visible()
+    await page.keyboard.press('Escape')
+    await expect(export_menu).to_be_hidden()
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'true')
+    await page.keyboard.press('Escape')
     await expect(focus_mode).to_have_attribute('aria-pressed', 'false')
+    await expect(focus_mode).to_be_focused()
     await expect(nav).to_be_visible()
     await expect(search).to_be_visible()
     await expect(search).to_have_value('Series')
     assert await scroll.evaluate('el => el.scrollTop') == list_scroll
-    assert await embedded_title.evaluate('() => window.readerInstance') == reader_session
+    assert await embedded_title.evaluate('() => performance.timeOrigin') == reader_session
+    restored = await reading_position()
+    assert restored['anchor'] == position['anchor'] and abs(restored['ratio'] - position['ratio']) < .03, (position, restored)
+
+    await page.keyboard.press('Control+Shift+f')
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'true')
+    await reader.locator('#reader-search-toggle').focus()
+    await page.keyboard.press('Control+Shift+f')
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'false')
+    await expect(text_search).to_be_hidden()
+    await page.keyboard.press('Control+f')
+    await expect(text_search).to_be_focused()
+    await page.keyboard.press('Escape')
+    await expect(text_search).to_be_hidden()
+    await page.keyboard.press('Control+Shift+f')
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'true')
+
+    await page.keyboard.press('Control+k')
+    await expect(page.locator('dialog.quick-open')).to_be_visible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('dialog.quick-open')).to_be_hidden()
+    await reader.locator('#reader-search-toggle').focus()
+    await page.keyboard.press('Control+Shift+t')
+    await expect(page.locator('dialog.task-center')).to_be_visible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('dialog.task-center')).to_be_hidden()
+    await reader.locator('#reader-search-toggle').focus()
+    await page.keyboard.press('Control+,')
+    await expect(page.locator('.titlebar-settings')).to_be_visible()
+    await page.keyboard.press('Escape')
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'true')
+
     await page.set_viewport_size({'width': 1060, 'height': 640})
     await expect(nav).not_to_be_visible()
-    await expect(search).to_be_visible()
+    await expect(search).not_to_be_visible()
     await expect(focus_mode).to_be_visible()
-    await page.set_viewport_size({'width': 720, 'height': 580})
+    await page.set_viewport_size({'width': 959, 'height': 640})
     await expect(search).not_to_be_visible()
     await expect(focus_mode).not_to_be_visible()
+    for selector in ('.titlebar-personal-trigger', '.titlebar-tasks', '.titlebar-quick-open'):
+        await expect(titlebar.locator(selector)).to_be_visible()
+    await expect(titlebar).to_have_attribute('data-focus-mode', 'false')
     await expect(frame).to_be_visible()
-    await back.click()
+    await page.set_viewport_size({'width': 1440, 'height': 920})
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'true')
+    await expect(embedded_title).to_be_visible()
+    await back.focus()
+    await page.keyboard.press('Escape')
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'false')
+    await expect(frame).to_be_visible()
+    await page.keyboard.press('Escape')
+    await expect(frame).to_have_count(0)
     await expect(search).to_have_value('Series')
     await expect(links.nth(7)).to_be_focused()
     assert await scroll.evaluate('(el) => el.scrollTop') > 300
+    await links.nth(7).press('Enter')
+    await expect(focus_mode).to_have_attribute('aria-pressed', 'false')
     assert not errors, errors
     await close_app(context)
-    RESULTS.append({'check': 'Focus mode hides both library panes in place, restores the list by keyboard, and keeps the reader and back button stable'})
+    RESULTS.append({'check': 'Focus mode keeps the title-bar button fixed, hides workspace controls, wakes on hover and focus, handles both keyboard contexts, and restores the reader position and filtered Library'})
+
+
+async def verify_focus_tooltip(browser):
+    for locale, label in (('en-US', 'Exit focus mode'), ('zh-CN', '退出纯净模式')):
+        context, page, errors, _ = await open_app(browser, width=960, locale=locale)
+        await page.locator('.titlebar-segmented button').last.click()
+        await page.locator('.shelf-article-link').first.click()
+        focus_mode = page.locator('.titlebar-focus-mode')
+        await focus_mode.click()
+        await expect(focus_mode).to_have_attribute('data-tooltip', label + ' (Esc / ⇧⌘F / Ctrl+Shift+F)')
+        await focus_mode.hover()
+        await page.wait_for_function('''() => getComputedStyle(document.querySelector('.titlebar-focus-mode'), '::after').visibility === 'visible' ''')
+        fit = await focus_mode.evaluate('''button => {
+          const tooltip = getComputedStyle(button, '::after');
+          const measure = document.createElement('span');
+          Object.assign(measure.style, {position: 'absolute', visibility: 'hidden', width: 'max-content',
+            font: tooltip.font, letterSpacing: tooltip.letterSpacing, whiteSpace: tooltip.whiteSpace});
+          measure.textContent = button.dataset.tooltip;
+          document.body.append(measure);
+          const textWidth = measure.getBoundingClientRect().width;
+          measure.remove();
+
+          const padding = [parseFloat(tooltip.paddingLeft), parseFloat(tooltip.paddingRight)];
+          const edges = (start, end) => parseFloat(tooltip['border' + start + 'Width']) + parseFloat(tooltip['border' + end + 'Width'])
+            + parseFloat(tooltip['padding' + start]) + parseFloat(tooltip['padding' + end]);
+          const borderBox = tooltip.boxSizing === 'border-box';
+          const width = parseFloat(tooltip.width) + (borderBox ? 0 : edges('Left', 'Right'));
+          const height = parseFloat(tooltip.height) + (borderBox ? 0 : edges('Top', 'Bottom'));
+          const buttonBounds = button.getBoundingClientRect();
+          const buttonStyle = getComputedStyle(button);
+          const right = buttonBounds.right - parseFloat(buttonStyle.borderRightWidth) - parseFloat(tooltip.right);
+          const top = buttonBounds.top + parseFloat(buttonStyle.borderTopWidth) + parseFloat(tooltip.top);
+          return {padding, textWidth, available: width - edges('Left', 'Right'), left: right - width, right, top,
+            bottom: top + height, viewportWidth: innerWidth, viewportHeight: innerHeight};
+        }''')
+        assert fit['padding'] == [9, 9] and abs(fit['available'] - fit['textWidth']) <= .5, (locale, fit)
+        assert 0 <= fit['left'] < fit['right'] <= fit['viewportWidth'], (locale, fit)
+        assert 0 <= fit['top'] < fit['bottom'] <= fit['viewportHeight'], (locale, fit)
+        assert not errors, errors
+        await close_app(context)
+    RESULTS.append({'check': 'English and Chinese Focus Mode exit tooltips fit their full text and 9 px side padding inside the viewport'})
 
 
 async def verify_channel_navigation(browser):
@@ -736,6 +900,7 @@ async def main():
             await verify_read_during_regeneration(browser)
             await verify_details_and_export(browser)
             await verify_library_panes(browser)
+            await verify_focus_tooltip(browser)
             await verify_channel_navigation(browser)
             await verify_personal_workspace(browser)
             await verify_local_subtitle_source_link(browser)

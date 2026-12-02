@@ -186,7 +186,7 @@ function App() {
   const [updatePreferences, setUpdatePreferences] = useState<UpdatePreferences>(loadUpdatePreferences)
   const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches)
   const [appNotice, setAppNotice] = useState("")
-  const [screen, setScreen] = useState<Screen>("create")
+  const [screen, setActiveScreen] = useState<Screen>("create")
   const [previousScreen, setPreviousScreen] = useState<Exclude<Screen, "settings">>("create")
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget>()
   const [source, setSource] = useState("")
@@ -405,11 +405,15 @@ function App() {
   const [article, setArticle] = useState<Article>()
   const [libraryListWidth, setLibraryListWidth] = useState(defaultLibraryListWidth)
   const [readerFocusMode, setReaderFocusMode] = useState(false)
+  const [wideReader, setWideReader] = useState(() => window.matchMedia("(min-width: 960px)").matches)
+  const focusModeButton = useRef<HTMLButtonElement>(null)
   const [openedCompletion, setOpenedCompletion] = useState<string>()
   const [readerSession, setReaderSession] = useState(0)
   const readingOrigin = useRef<ReadingOrigin>({ screen: "library", scroll: 0, tasks: false })
   const libraryWorkspace = screen === "library"
     || (screen === "reader" && Boolean(article) && readingOrigin.current.screen === "library")
+  const focusModeAvailable = screen === "reader" && libraryWorkspace && wideReader
+  const readerFocusModeActive = focusModeAvailable && readerFocusMode
   const returnScroll = useRef<number | undefined>(undefined)
   const [detailsArticle, setDetailsArticle] = useState<Article>()
   const [exportArticle, setExportArticle] = useState<Article>()
@@ -685,6 +689,11 @@ function App() {
     submitting.current = false
   }
 
+  function setScreen(next: Screen) {
+    if (next === "create" || next === "library") setReaderFocusMode(false)
+    setActiveScreen(next)
+  }
+
   function navigateTo(next: Screen) {
     runWithLeaveGuard(() => {
       rememberShelfScroll()
@@ -870,13 +879,32 @@ function App() {
   }, [screen])
 
   useLayoutEffect(() => {
-    if (!readerFocusMode && shelfViewport.current)
+    const breakpoint = window.matchMedia("(min-width: 960px)")
+    const update = () => setWideReader(breakpoint.matches)
+    update()
+    breakpoint.addEventListener("change", update)
+    return () => breakpoint.removeEventListener("change", update)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!readerFocusModeActive && shelfViewport.current)
       shelfViewport.current.scrollTop = shelfScroll.current
-  }, [readerFocusMode])
+  }, [readerFocusModeActive, wideReader])
 
   function rememberShelfScroll() {
     const list = shelfViewport.current
     if (list?.clientWidth) shelfScroll.current = list.scrollTop
+  }
+
+  function toggleReaderFocusMode() {
+    if (!focusModeAvailable) return
+    rememberShelfScroll()
+    setReaderFocusMode(value => !value)
+  }
+
+  function exitReaderFocusMode() {
+    setReaderFocusMode(false)
+    focusModeButton.current?.focus({ preventScroll: true })
   }
 
   const resolvedAppTheme = resolveTheme(themeMode, systemDark)
@@ -1472,6 +1500,7 @@ function App() {
     } else {
       returnScroll.current = origin.scroll
     }
+    setReaderFocusMode(false)
     setReaderTheme(undefined)
     if (origin.screen === "settings") setSettingsTarget(undefined)
     setScreen(origin.screen)
@@ -1511,6 +1540,7 @@ function App() {
         setTaskCenterOpen(false)
         setOpenedCompletion(latestCompletion(selected.id)?.id)
         if (screen === "reader" && article?.id === selected.id) setReaderSession(current => current + 1)
+        if (article?.id !== selected.id) setReaderFocusMode(false)
         setStandaloneDownload(undefined)
         setCompletionNotice(current => current.filter(item => item.id !== selected.id))
         setArticle(articleStateChanges.current.reconcile([selected], 0)[0])
@@ -1528,6 +1558,7 @@ function App() {
         if (screen === "reader") await flushReadingPositions()
         if (!isCurrent()) return
         rememberReadingOrigin()
+        setReaderFocusMode(false)
         setTaskCenterOpen(false)
         setStandaloneDownload(downloaded)
         setArticle({
@@ -1671,7 +1702,7 @@ function App() {
   }, [screen, menuModalOpen, activeTasks, menuUpdatePhase, menuUpdateVersion, menuUpdatePercent])
 
   const home = screen === "create"
-  const sidebarAvailable = home || (libraryWorkspace && (screen !== "reader" || !readerFocusMode))
+  const sidebarAvailable = home || (libraryWorkspace && !readerFocusModeActive)
   const personalMenu: PersonalMenuProps = {
     counts: library ? shelfCounts(library.articles, false) : undefined,
     version: update.currentVersion,
@@ -1694,6 +1725,8 @@ function App() {
     effectiveTheme={effectiveReaderTheme}
     onReadingChange={patch => { void changeReading(patch).catch(() => {}) }}
     onOpenReadingSettings={() => void showSettings("reading")}
+    onToggleFocusMode={focusModeAvailable ? toggleReaderFocusMode : undefined}
+    onExitFocusMode={readerFocusModeActive ? exitReaderFocusMode : undefined}
     toolbarSlots={{ leading: readerLeadingSlot, center: readerCenterSlot, actions: readerActionsSlot }}
     youtubeCookies={preferences.youtubeCookies}
     onViewRegeneration={readerTask ? () => openTasks(readerTask.id) : undefined}
@@ -1721,16 +1754,14 @@ function App() {
         readerCenterRef={setReaderCenterSlot}
         readerActionsRef={setReaderActionsSlot}
         focusMode={libraryWorkspace && screen === "reader" ? {
-          enabled: readerFocusMode,
-          toggle: () => {
-            rememberShelfScroll()
-            setReaderFocusMode(value => !value)
-          },
+          enabled: readerFocusModeActive,
+          toggle: toggleReaderFocusMode,
+          buttonRef: focusModeButton,
         } : undefined}
       />
       <main ref={workspace} className={home ? "workspace workspace-home" : screen === "reader" || libraryWorkspace ? "workspace workspace-reader" : "workspace"}>
         {home || libraryWorkspace ? (
-          <div className="library-workspace" data-home={home} data-reading={screen === "reader"} data-panes-hidden={readerFocusMode}
+          <div className="library-workspace" data-home={home} data-reading={screen === "reader"} data-panes-hidden={readerFocusModeActive}
             style={{ "--library-list-width": `${libraryListWidth}px` } as CSSProperties}>
             {sidebarAvailable && <LibraryNavigation library={library} home={home} onHome={() => navigateTo("create")}
               search={home ? "" : shelfSearch} filters={home ? defaultShelfFilters : shelfFilters}

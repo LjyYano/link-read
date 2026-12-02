@@ -138,6 +138,10 @@
   .titlebar[data-sidebar-available="true"] .titlebar-personal-trigger { display: none; }
 }
 
+@media (min-width: 960px) {
+  .titlebar[data-focus-mode="true"] .titlebar-personal-trigger { display: none; }
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .personal-menu {
     background: var(--paper);

@@ -35,6 +35,12 @@ def main():
     closing = html.rfind("</body>")
     assert closing >= 0, "rendered reader is missing its closing body"
     html = html[:closing] + preview + "\n" + html[closing:]
+    # The test uses an HTTP route in place of the native linkread-reader scheme.
+    html = html.replace("</head>", "<script>window.__linkreadDesktop = true;</script></head>", 1)
+    html = html.replace("origin==='null'", "origin==='http://escape.linkread.test'||origin==='null'")
+    for quote in ('"', "'"):
+        html = html.replace(f"origin === {quote}null{quote}",
+                            f"origin === {quote}http://escape.linkread.test{quote} || origin === {quote}null{quote}")
     (SITE / "article.html").write_text(html)
     (SITE / "fallback.html").write_text(html.replace("if (window.markmap?.Transformer && window.markmap?.Markmap) {", "if (false) {"))
     data = {"readingKey": reading_state_key(raw), "article": {"id": "escape-fixture", "title": raw.source.title,

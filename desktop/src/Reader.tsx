@@ -31,7 +31,7 @@ export type ReaderToolbarSlots = {
 
 export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerate, onDelete, onStateChange, standalonePreview,
   onNavigationStart, onEdit, onExportMarkdown, detailsRevision = 0, onThemeChange, onViewRegeneration, onOpenUpdated,
-  youtubeCookies, reading, effectiveTheme, onReadingChange, onOpenReadingSettings, toolbarSlots }: {
+  youtubeCookies, reading, effectiveTheme, onReadingChange, onOpenReadingSettings, onToggleFocusMode, onExitFocusMode, toolbarSlots }: {
   article: Article; onBack: () => void; onRegenerate: (article: Article) => Promise<void>; onDelete?: (id: string) => Promise<void>; onStateChange: ChangeArticleState
   standalonePreview?: StandaloneSubtitlePreview
   backLabel?: string
@@ -47,6 +47,8 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   effectiveTheme?: ReaderTheme
   onReadingChange?: (patch: Partial<ReadingPreferences>) => void
   onOpenReadingSettings?: () => void
+  onToggleFocusMode?: () => void
+  onExitFocusMode?: () => void
   toolbarSlots?: ReaderToolbarSlots
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
@@ -71,9 +73,10 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   const readingKey = prepared.status === "ready" ? prepared.readingKey : null
   const lastDetailsRevision = useRef(detailsRevision)
   const lastShowCover = useRef(reading?.showCover)
+  const focusModeActive = Boolean(onExitFocusMode)
 
-  useEffect(() => () => escapeBridge.current.cancel(),
-    [article.id, article.previewId, prepared.status === "ready" ? prepared.revision : null, menu])
+  useLayoutEffect(() => () => escapeBridge.current.cancel(),
+    [article.id, article.previewId, prepared.status === "ready" ? prepared.revision : null, menu, focusModeActive])
 
   function closeMenu() {
     setMenu(undefined)
@@ -181,13 +184,24 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   }, [readingKey])
 
   useEffect(() => {
+    function finishEscape() {
+      if (menu) closeMenu()
+      else if (onExitFocusMode) onExitFocusMode()
+      else void leave(onBack)
+    }
+
     function back(event: KeyboardEvent) {
       if (readerShortcutsBlocked() || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      const findShortcut = !event.altKey && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f"
       const inLibrary = event.target instanceof Element && event.target.closest(".bookshelf-page, .library-navigation")
       if (inLibrary && ((event.key === "Escape" && inLibrary.querySelector("[data-action-menu]"))
-        || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f"))) return
-      if (!event.altKey && (event.metaKey || event.ctrlKey)
-        && event.key.toLowerCase() === "f" && prepared.status === "ready") {
+        || (findShortcut && !event.shiftKey))) return
+      if (findShortcut && event.shiftKey && onToggleFocusMode) {
+        event.preventDefault()
+        if (!event.repeat) onToggleFocusMode()
+        return
+      }
+      if (findShortcut && !event.shiftKey && prepared.status === "ready") {
         event.preventDefault()
         setMenu(undefined)
         frame.current?.contentWindow?.postMessage({ linkReadCommand: "search" }, "*")
@@ -215,12 +229,14 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       if (event.key !== "Escape" || event.repeat) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      if (menu) { closeMenu(); return }
-      if (prepared.status !== "ready" || !frame.current?.contentWindow) { void leave(onBack); return }
+      if ((!onExitFocusMode && menu) || prepared.status !== "ready" || !frame.current?.contentWindow) {
+        finishEscape()
+        return
+      }
       const isCurrent = onNavigationStart?.() ?? (() => true)
       escapeBridge.current.request(() => {
         // A dialog/menu may have opened while the frame was answering.
-        if (isCurrent() && !readerShortcutsBlocked() && !actions.current?.querySelector("[data-action-menu]")) void leave(onBack)
+        if (isCurrent() && !readerShortcutsBlocked() && (menu || !actions.current?.querySelector("[data-action-menu]"))) finishEscape()
       })
     }
     window.addEventListener("keydown", back, true)
@@ -240,7 +256,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       window.removeEventListener("linkread-reader-print", onMenuPrint)
       window.removeEventListener("linkread-reader-toggle-contents", onMenuContents)
     }
-  }, [onBack, menu, onNavigationStart, prepared.status])
+  }, [onBack, menu, onNavigationStart, prepared.status, onToggleFocusMode, onExitFocusMode])
 
   useLayoutEffect(() => {
     function handleFrameMessage(event: MessageEvent) {
@@ -267,19 +283,23 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       const key = event.data?.linkReadShortcut
       if (key === "\\") {
         frame.current?.contentWindow?.postMessage({ linkReadCommand: "toggle-contents" }, "*")
+      } else if (key === "focus-mode") {
+        if (!readerShortcutsBlocked()) onToggleFocusMode?.()
       } else if (key === "[") {
         if (!readerShortcutsBlocked()) void leave(onBack)
       } else if (key === "p") {
         if (prepared.status === "ready" && !readerShortcutsBlocked()) {
           frame.current?.contentWindow?.postMessage({ linkReadCommand: "print" }, "*")
         }
-      } else if (key === "Escape" || key === "o" || key === "," || key === "k") {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: key !== "Escape", bubbles: true, cancelable: true }))
+      } else if (key === "Escape" || key === "o" || key === "," || key === "k" || key === "t") {
+        const fromMac = event.data?.metaKey !== false
+        document.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: key !== "Escape" && fromMac,
+          ctrlKey: key !== "Escape" && !fromMac, shiftKey: key === "t", bubbles: true, cancelable: true }))
       }
     }
     window.addEventListener("message", handleFrameMessage)
     return () => window.removeEventListener("message", handleFrameMessage)
-  }, [onBack, prepare, isPreview, onNavigationStart, onThemeChange, onReadingChange, onOpenReadingSettings])
+  }, [onBack, prepare, isPreview, onNavigationStart, onThemeChange, onReadingChange, onOpenReadingSettings, onToggleFocusMode])
 
   useEffect(() => {
     if (!menu) return

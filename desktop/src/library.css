@@ -91,6 +91,7 @@
 
 @media (min-width: 960px) {
   .titlebar .titlebar-focus-mode { display: inline-flex; }
+  .titlebar[data-focus-mode="false"] .titlebar-focus-divider { display: block; }
   .library-workspace[data-reading="true"][data-panes-hidden="false"] {
     grid-template-columns: var(--library-list-width) 1px minmax(0, 1fr);
   }

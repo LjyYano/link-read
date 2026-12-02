@@ -300,6 +300,50 @@ async def verify_prose_typography(page):
     CHECKS.append("Serif reaches all prose and keeps UI labels in sans; headings grow with body size, paragraph rhythm follows presets, and the Aa footer stays on one line")
 
 
+async def verify_paragraph_alignment(page):
+    for fixture, language in (("typography", "en"), ("typography-cjk", "zh-CN")):
+        await page.set_viewport_size({"width": 1440, "height": 1040})
+        await open_article(page, fixture)
+        paragraphs = page.locator(".reading-paragraph")
+        fallback = page.locator(".reading-paragraph.unpolished")
+        await expect(fallback).to_have_count(1)
+        assert (await fallback.get_attribute("lang")).lower() == language.lower()
+        await appearance(page)
+        for preset, width in (("narrow", 660), ("standard", 720), ("wide", 940)):
+            await page.locator(f'button[data-reading-width="{preset}"]').click()
+            await settled(page)
+            metrics = await page.evaluate("""() => {
+              const blocks = [...document.querySelectorAll('.hero h1, .article-body :is(h2, h3, .reading-paragraph)')];
+              const left = blocks.map(block => block.getBoundingClientRect().left);
+              const fallback = document.querySelector('.reading-paragraph.unpolished');
+              const prose = getComputedStyle(fallback);
+              const marker = getComputedStyle(fallback, '::before');
+              const range = document.createRange();
+              range.selectNodeContents(fallback);
+              const firstLine = range.getClientRects()[0];
+              return {leftSpread: Math.max(...left) - Math.min(...left), width: fallback.getBoundingClientRect().width,
+                align: prose.textAlign, hyphens: prose.hyphens || prose.webkitHyphens,
+                markerLeft: marker.insetInlineStart, markerWidth: marker.width,
+                rightGap: Math.abs(fallback.getBoundingClientRect().right - firstLine.right)};
+            }""")
+            assert metrics['leftSpread'] <= .5 and abs(metrics['width'] - width) <= .5, (language, preset, metrics)
+            assert metrics['align'] == 'justify' and metrics['hyphens'] == 'auto', metrics
+            assert metrics['markerLeft'] == '-12px' and metrics['markerWidth'] == '2px', metrics
+            # A range excludes generated hyphens and can include punctuation hanging off the line.
+            assert metrics['rightGap'] <= (10 if language == 'en' else 17), (language, preset, metrics)
+        await page.keyboard.press("Escape")
+        for width, alignment, hyphens in ((561, "justify", "auto"), (560, "left", "none"), (520, "left", "none")):
+            await page.set_viewport_size({"width": width, "height": 760})
+            await expect(paragraphs.first).to_have_css("text-align", alignment)
+            assert await fallback.evaluate("el => getComputedStyle(el).hyphens || getComputedStyle(el).webkitHyphens") == hyphens
+            assert (await fallback.evaluate("el => getComputedStyle(el, '::before').display") == 'none') == (width <= 520)
+    await page.set_viewport_size({"width": 1480, "height": 900})
+    await appearance(page)
+    await page.locator('#font-reset').click()
+    await page.keyboard.press("Escape")
+    CHECKS.append("English and Chinese paragraphs share the heading rail, fill the three desktop widths, and align left at 560 px")
+
+
 async def highlights(page):
     await page.locator('[data-tab="highlights"]').click()
     await settled(page)
@@ -365,6 +409,7 @@ async def run():
             await verify_active_contents(page)
             await verify_search_clearance(page)
             await verify_prose_typography(page)
+            await verify_paragraph_alignment(page)
             await open_article(page)
             await page.evaluate("key=>localStorage.setItem(key,JSON.stringify({version:1,fontSize:18}))", PREFS)
             await page.reload()

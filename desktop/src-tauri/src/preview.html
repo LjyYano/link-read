@@ -74,9 +74,10 @@
     const key = event.key.toLowerCase();
     if (!event.isTrusted || event.defaultPrevented ||
         event.isComposing || event.keyCode === 229 || event.altKey || (key === "escape" && event.repeat) ||
-        !(key === "escape" || ((event.metaKey || event.ctrlKey) && (key === "o" || key === "," || key === "k" || key === "\\")))) return;
+        !(key === "escape" || ((event.metaKey || event.ctrlKey)
+          && (key === "o" || key === "," || key === "k" || key === "\\" || (key === "t" && event.shiftKey))))) return;
     event.preventDefault();
-    window.parent.postMessage({ linkReadShortcut: key === "escape" ? "Escape" : key }, "*");
+    window.parent.postMessage({ linkReadShortcut: key === "escape" ? "Escape" : key, metaKey: event.metaKey }, "*");
   });
 })();
 </script>

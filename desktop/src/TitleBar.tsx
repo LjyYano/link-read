@@ -1,7 +1,7 @@
 import type { ReactNode, Ref } from "react"
 import { isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import { ArrowUpCircle, ChevronLeft, ListTodo, LoaderCircle, Maximize2, Minimize2, Search } from "lucide-react"
+import { ArrowUpCircle, ChevronLeft, ListTodo, LoaderCircle, Maximize, Minimize, Search } from "lucide-react"
 import type { AppUpdateStatus } from "./appUpdateState"
 import { tr } from "./language.ts"
 import { titlebarMouseDown } from "./titlebarActions"
@@ -39,13 +39,13 @@ export function TitleBar({
   readerLeadingRef?: Ref<HTMLDivElement>
   readerCenterRef?: Ref<HTMLDivElement>
   readerActionsRef?: Ref<HTMLDivElement>
-  focusMode?: { enabled: boolean; toggle: () => void }
+  focusMode?: { enabled: boolean; toggle: () => void; buttonRef: Ref<HTMLButtonElement> }
 }) {
   const tasksTooltip = tr("Task center{0}", unreadTasks ? tr(" · {0} to review", unreadTasks) : "")
-  const FocusModeIcon = focusMode?.enabled ? Minimize2 : Maximize2
+  const FocusModeIcon = focusMode?.enabled ? Minimize : Maximize
 
   return (
-    <header className={`titlebar titlebar-${screen}`} data-sidebar-available={sidebarAvailable}>
+    <header className={`titlebar titlebar-${screen}`} data-sidebar-available={sidebarAvailable} data-focus-mode={Boolean(focusMode?.enabled)}>
       <div className="titlebar-drag" onMouseDown={event => {
         if (!isTauri()) return
         void titlebarMouseDown(event, getCurrentWindow()).catch(() => {
@@ -160,7 +160,7 @@ export function TitleBar({
           {unreadTasks > 0 && <span className="titlebar-task-alert" aria-hidden="true">!</span>}
         </button>
         <button
-          className="icon-button"
+          className="icon-button titlebar-quick-open"
           type="button"
           aria-label={tr("Quick open")}
           data-tooltip={tr("Quick open (⌘K / Ctrl+K)")}
@@ -169,15 +169,18 @@ export function TitleBar({
           <Search size={16} aria-hidden="true" />
         </button>
         {focusMode && (
-          <button className="plain titlebar-focus-mode" type="button" aria-pressed={focusMode.enabled}
-            data-tooltip={focusMode.enabled ? tr("Exit focus mode") : tr("Enter focus mode")}
-            onClick={event => {
-              event.currentTarget.focus({ preventScroll: true })
-              focusMode.toggle()
-            }}>
-            <FocusModeIcon size={15} aria-hidden="true" />
-            {tr("Focus mode")}
-          </button>
+          <>
+            <span className="titlebar-divider titlebar-focus-divider" aria-hidden="true" />
+            <button className="icon-button titlebar-focus-mode" type="button" ref={focusMode.buttonRef}
+              aria-label={tr("Focus mode")} aria-pressed={focusMode.enabled}
+              data-tooltip={focusMode.enabled ? tr("Exit focus mode (Esc / ⇧⌘F / Ctrl+Shift+F)") : tr("Focus mode (⇧⌘F / Ctrl+Shift+F)")}
+              onClick={event => {
+                if (event.detail > 0) event.currentTarget.blur()
+                focusMode.toggle()
+              }}>
+              <FocusModeIcon size={16} aria-hidden="true" />
+            </button>
+          </>
         )}
       </div>
     </header>

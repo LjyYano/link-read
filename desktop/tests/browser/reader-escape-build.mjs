@@ -31,12 +31,17 @@ await build({
   stdin: { contents: `
 import {createRoot} from 'react-dom/client';
 import {Reader} from './Reader';
+import {setLocale} from './language.ts';
 import './styles.css';
 const fixture=window.escapeFixture;
-createRoot(document.getElementById('root')).render(<Reader article={window.escapeData.article}
- onBack={()=>{fixture.events.push('back');fixture.back++}}
- onNavigationStart={()=>{const version=++fixture.navigation;return ()=>version===fixture.navigation}}
- onRegenerate={async()=>{throw Error('Generation is not part of this check')}} onStateChange={async()=>{}}/>);
+setLocale('en');
+const onBack=()=>{fixture.events.push('back');fixture.back++};
+createRoot(document.getElementById('root')).render(<>
+ <nav aria-label="Workspace"><button type="button" onClick={onBack}>Library</button></nav>
+ <Reader article={window.escapeData.article} onBack={onBack}
+  onNavigationStart={()=>{const version=++fixture.navigation;return ()=>version===fixture.navigation}}
+  onRegenerate={async()=>{throw Error('Generation is not part of this check')}} onStateChange={async()=>{}}/>
+</>);
 `, resolveDir: path.join(repo, 'desktop/src'), loader: 'tsx', sourcefile: 'reader-escape-harness.tsx' },
   bundle: true, outfile: path.join(site, 'fixture.js'), jsx: 'automatic', format: 'iife', target: 'es2022',
   define: { 'process.env.NODE_ENV': '"production"' },
@@ -44,9 +49,11 @@ createRoot(document.getElementById('root')).render(<Reader article={window.escap
     build.onResolve({ filter: /^@tauri-apps\/api\/core$/ }, () => ({ path: 'native', namespace: 'escape-qa' }))
     build.onLoad({ filter: /.*/, namespace: 'escape-qa' }, () => ({ contents: native, loader: 'js' }))
     build.onLoad({ filter: /desktop\/src\/Reader\.tsx$/ }, async args => ({
-      contents: (await fs.readFile(args.path, 'utf8')).replace('linkread-reader://localhost/', 'http://escape.linkread.test/native/'), loader: 'tsx',
+      contents: (await fs.readFile(args.path, 'utf8'))
+        .replace('linkread-reader://localhost/', 'http://escape.linkread.test/native/')
+        .replace('origin === "linkread-reader://localhost"', 'origin === "http://escape.linkread.test"'), loader: 'tsx',
     }))
   }}],
 })
-await fs.writeFile(path.join(site, 'index.html'), `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reader Escape regression</title><link rel="stylesheet" href="fixture.css"><style>html,body,#root{height:100%;margin:0}#root{display:flex}</style></head><body><div id="root"></div><script>window.escapeData=${JSON.stringify(data).replaceAll('<', '\\u003c')}</script><script src="fixture.js"></script></body></html>`)
+await fs.writeFile(path.join(site, 'index.html'), `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reader Escape regression</title><link rel="stylesheet" href="fixture.css"><style>html,body,#root{height:100%;margin:0}#root{display:flex;flex-direction:column}</style></head><body><div id="root"></div><script>window.escapeData=${JSON.stringify(data).replaceAll('<', '\\u003c')}</script><script src="fixture.js"></script></body></html>`)
 console.log(JSON.stringify({ site, actualSource: 'desktop/src/Reader.tsx', modelCalls: 0 }))

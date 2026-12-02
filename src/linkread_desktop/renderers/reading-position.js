@@ -354,9 +354,10 @@
       root.cancelAnimationFrame(resizeFrame);
       resizeFrame = root.requestAnimationFrame(() => restore(position));
     });
-    // Pointer/keyboard intent wins over an in-flight restore, including native I/O.
+    // Reading input wins over an in-flight restore. Layer shortcuts preserve its anchor.
     const activity = event => {
-      if (event.type === 'keydown' && ['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+      if (event.type === 'keydown' && (['Shift', 'Control', 'Alt', 'Meta', 'Escape'].includes(event.key)
+        || ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f'))) return;
       touched = true;
       cancelRestore();
     };
