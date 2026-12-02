@@ -253,6 +253,53 @@ async def position(page, tab="transcript"):
     return await page.evaluate("tab=>{linkreadReadingPosition.capture();return linkreadReadingPosition.getState().tabs[tab]}", tab)
 
 
+async def verify_prose_typography(page):
+    await open_article(page, "typography")
+    await appearance(page)
+    await page.locator('button[data-reading-font="serif"]').click()
+    fonts = await page.evaluate("""() => {
+      const family = selector => getComputedStyle(document.querySelector(selector)).fontFamily;
+      const title = family('.hero h1');
+      const prose = ['.article-body', '.shownotes-copy', '.summary-lead', '.summary-line p', '.anki-front', '.anki-back'];
+      const ui = ['.tab', '.reader-search-field', '#reader-toc button', '.summary-line strong', '.anki-card-head', '.cloud-word'];
+      return { title, allProse: prose.every(selector => family(selector) === title),
+        allUi: ui.every(selector => family(selector) === family('body')) };
+    }""")
+    assert fonts["title"].startswith("ui-serif,") and fonts["allProse"] and fonts["allUi"], fonts
+    for _ in range(5):
+        await page.locator("#font-increase").click()
+    await expect(page.locator("#font-status")).to_have_text("22 px")
+    headings = await page.evaluate("""() => ['.article-body h2', '.article-body h3'].map(selector =>
+      parseFloat(getComputedStyle(document.querySelector(selector)).fontSize))""")
+    assert abs(headings[0] - 29.04) < .1 and abs(headings[1] - 24.64) < .1, headings
+    for preset, expected_height, expected_gap in (("compact", 1.7, .72), ("standard", 1.8, .88), ("relaxed", 2.05, 1.12)):
+        await page.locator(f'button[data-reading-spacing="{preset}"]').click()
+        metrics = await page.evaluate("""() => ['.reading-paragraph', '.shownotes-copy p'].map(selector => {
+          const css = getComputedStyle(document.querySelector(selector));
+          const size = parseFloat(css.fontSize);
+          return [parseFloat(css.lineHeight) / size, parseFloat(css.marginBottom) / size];
+        })""")
+        assert all(abs(height - expected_height) < .01 and abs(gap - expected_gap) < .01 for height, gap in metrics), (preset, metrics)
+    # Include the desktop-only action in the offline fixture to exercise the complete footer.
+    for width in (1440, 560):
+        await page.set_viewport_size({"width": width, "height": 900})
+        await settled(page)
+        await page.locator("#reader-more-settings").evaluate("button => {button.hidden = false}")
+        assert await page.locator(".reader-appearance-footer").evaluate("""footer => {
+          const bounds = footer.getBoundingClientRect();
+          return [...footer.querySelectorAll('button')].every(button => {
+            const label = document.createRange();
+            label.selectNodeContents(button);
+            const rect = label.getBoundingClientRect();
+            return label.getClientRects().length === 1 && rect.left >= bounds.left && rect.right <= bounds.right;
+          });
+        }"""), width
+    await page.set_viewport_size({"width": 1480, "height": 900})
+    await page.locator("#font-reset").click()
+    await page.keyboard.press("Escape")
+    CHECKS.append("Serif reaches all prose and keeps UI labels in sans; headings grow with body size, paragraph rhythm follows presets, and the Aa footer stays on one line")
+
+
 async def highlights(page):
     await page.locator('[data-tab="highlights"]').click()
     await settled(page)
@@ -317,6 +364,7 @@ async def run():
             await verify_contents(page)
             await verify_active_contents(page)
             await verify_search_clearance(page)
+            await verify_prose_typography(page)
             await open_article(page)
             await page.evaluate("key=>localStorage.setItem(key,JSON.stringify({version:1,fontSize:18}))", PREFS)
             await page.reload()

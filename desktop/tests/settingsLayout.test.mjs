@@ -67,6 +67,19 @@ test("the standard reading preview uses the same line height as the reader", () 
   assert.match(preview, /(?:;|")line-height:1\.8(?:;|")/)
 })
 
+test("the preview and the standalone reader share the system font stacks", () => {
+  const styles = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8")
+  const reader = readFileSync(new URL("../../src/linkread_desktop/renderers/reader.html", import.meta.url), "utf8")
+  const stack = (css, name) => css.match(new RegExp(`--${name}:\\s*([^;}]+)`))?.[1].trim()
+  assert.equal(stack(styles, "font-sans"), stack(reader, "font"))
+  assert.equal(stack(styles, "font-serif"), stack(reader, "font-serif"))
+  assert.match(stack(reader, "font-serif"), /^ui-serif,.*Georgia,.*"Songti SC"/)
+  const preview = renderToStaticMarkup(createElement(Settings, {
+    ...base, target: "reading", reading: { ...base.reading, fontFamily: "serif" },
+  }))
+  assert.match(preview, /class="reading-preview-inner" style="font-family:var\(--font-serif\)"/)
+})
+
 test("settings sections form a vertical list with focus on the selected entry", () => {
   const html = renderSettings("reading")
   const tablist = html.match(/<div class="settings-tabs"[^>]*>/)?.[0]

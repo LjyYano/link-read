@@ -536,6 +536,8 @@
 .reading-preview-inner {
   margin: 0 auto;
   max-width: 100%;
+  font-kerning: normal;
+  font-optical-sizing: auto;
   transition: max-width 140ms ease;
 }
 .reading-preview-card[data-preview-width="narrow"] .reading-preview-inner { max-width: 440px; }
@@ -627,7 +629,7 @@
   background: var(--surface-subtle);
 }
 .storage-path-text {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--ink);
   overflow-wrap: anywhere;

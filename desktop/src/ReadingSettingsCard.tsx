@@ -10,8 +10,6 @@ import {
 } from "./readingPreferences"
 import type { ResolvedTheme } from "./themeState"
 
-const sansStack = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Noto Sans CJK SC", sans-serif'
-const serifStack = '"New York", "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, "Times New Roman", serif'
 const lineHeightValues: Record<ReaderLineSpacing, number> = { compact: 1.7, standard: 1.8, relaxed: 2.05 }
 
 export function ReadingSettingsCard({
@@ -51,10 +49,10 @@ export function ReadingSettingsCard({
   }, [systemFonts])
 
   const effectiveTheme = resolveEffectiveReaderTheme(value.theme, appResolvedTheme)
-  const previewFont = value.fontFamily === "serif" ? serifStack
+  const previewFont = value.fontFamily === "serif" ? "var(--font-serif)"
     : value.fontFamily === "custom" && isValidCustomFont(value.customFont)
-      ? `"${value.customFont}", ${sansStack}`
-    : sansStack
+      ? `"${value.customFont}", var(--font-sans)`
+    : "var(--font-sans)"
   const isDefault = readingPreferencesEqual(value, defaultReadingPreferences())
 
   function patch(partial: Partial<ReadingPreferences>) {
@@ -112,13 +110,12 @@ export function ReadingSettingsCard({
     </header>
     <div className="settings-card-body">
       <div className="reading-preview-card" data-preview-theme={effectiveTheme} data-preview-width={value.lineWidth} aria-label={tr("Typography preview")}>
-        <div className="reading-preview-inner">
+        <div className="reading-preview-inner" style={{ fontFamily: previewFont }}>
           <div className={`reading-preview-hero${value.showCover ? " has-cover" : ""}`}>
             {value.showCover && <span className="reading-preview-cover" aria-hidden="true" />}
             <span className="reading-preview-title">{tr("Reading preview")}</span>
           </div>
           <p className="reading-preview-sample" style={{
-            fontFamily: previewFont,
             fontSize: `${value.fontSize}px`,
             lineHeight: lineHeightValues[value.lineSpacing],
           }}>

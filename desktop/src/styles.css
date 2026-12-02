@@ -1,10 +1,14 @@
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Noto Sans CJK SC", sans-serif;
+  font-family: var(--font-sans);
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
   color-scheme: light;
   color: var(--ink);
   background: var(--canvas);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Helvetica Neue", sans-serif;
+  --font-serif: ui-serif, "New York", Georgia, "Iowan Old Style", "Songti SC", "STSong", "Noto Serif CJK SC", "Times New Roman", serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --titlebar-height: 52px;
   --radius-xs: 6px;
@@ -97,9 +101,42 @@
 }
 
 :root[data-reader-tone="sepia"] {
+  color-scheme: light;
+  --canvas: #f2ead9;
+  --paper: #f8f3e8;
   --reader-bg: #f8f3e8;
+  --surface: #efe7d7;
+  --surface-subtle: #f0e9da;
+  --segment-track: #ebe3d1;
+  --segment-thumb: #fcf8f0;
+  --titlebar-bg: rgba(244, 238, 224, 0.88);
+  --titlebar-bg-solid: #f4eee0;
   --titlebar-reader-bg: rgba(248, 243, 232, 0.90);
-  --titlebar-bg-solid: #f8f3e8;
+  --popover-bg: rgba(252, 248, 240, 0.94);
+
+  --ink: #2c251d;
+  --muted: #6e6253;
+  --tertiary: #8c7d6b;
+  --line: rgba(94, 73, 45, 0.14);
+  --line-strong: rgba(94, 73, 45, 0.22);
+  --accent: #8a5315;
+  --accent-hover: #754510;
+  --accent-dark: #7a4811;
+  --accent-fill: #8a5315;
+  --accent-fill-hover: #754510;
+  --tint: rgba(138, 83, 21, 0.11);
+  --tint-strong: rgba(138, 83, 21, 0.22);
+  --danger: #c4332a;
+  --success: #246f36;
+  --warning: #8a5315;
+  --hover: rgba(94, 73, 45, 0.06);
+  --active: rgba(94, 73, 45, 0.11);
+
+  --shadow-segment: 0 1px 2px rgba(44, 37, 29, 0.08), 0 0 0 0.5px rgba(94, 73, 45, 0.08);
+  --shadow-card: 0 1px 2px rgba(44, 37, 29, 0.05);
+  --shadow-card-hover: 0 6px 20px rgba(44, 37, 29, 0.08), 0 1px 3px rgba(44, 37, 29, 0.05);
+  --shadow-popover: 0 10px 30px rgba(44, 37, 29, 0.12), 0 2px 6px rgba(44, 37, 29, 0.05);
+  --shadow-dialog: 0 22px 64px rgba(44, 37, 29, 0.18), 0 4px 16px rgba(44, 37, 29, 0.07);
 }
 
 * { box-sizing: border-box; }

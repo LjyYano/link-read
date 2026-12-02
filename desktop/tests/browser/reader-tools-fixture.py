@@ -24,10 +24,14 @@ def main():
         "apple": SourceInfo(platform="apple_podcasts", title="A saved podcast episode", video_id="1000757475500",
                             url="https://podcasts.apple.com/cn/podcast/id1603392589?i=1000757475500"),
         "local": SourceInfo(platform="local", title="Local transcript", url="file:///Users/private/captions.srt"),
+        "typography": SourceInfo(platform="youtube", title="Reading typography", video_id="bbbbbbbbbbb"),
     }
     for name, source in sources.items():
         source.description = "\n\n".join(f"Publisher section {i}: keep the original explanation and its context. " * 6 for i in range(20))
         source.description_format = "text"
+        if name == "typography":
+            source.description = "<p>Original publisher introduction.</p><p>A second paragraph for spacing checks.</p>"
+            source.description_format = "html"
         raw = TranscriptDocument(source=source, transcript_source="local", segments=[
             TranscriptSegment(start_ms=i * 10000, end_ms=i * 10000 + 9000,
                 text=f"Topic {i}: keep the original words and the place where you stopped reading. "
@@ -37,7 +41,8 @@ def main():
         note = NoteDocument.model_validate({"transcript": raw, "provider": "codex", "analysis": {
             "summary": "Check the source and keep your reading context.",
             "keywords": ["source", "context", "reading"],
-            "reading_paragraphs": [{"start_segment_index": i, "end_segment_index": i, "text": cue.text}
+            "reading_paragraphs": [{"start_segment_index": i, "end_segment_index": i, "text": cue.text,
+                                    **({"subheading": "The original reading context"} if name == "typography" and i == 1 else {})}
                                    for i, cue in enumerate(raw.segments)],
             "chapters": [{"start_segment_index": i, "start_ms": i * 10000, "title": title, "summary": "Original source."}
                          for i, title in [(0, "Getting started"), (12, "Attention"), (24, "Practice")]],

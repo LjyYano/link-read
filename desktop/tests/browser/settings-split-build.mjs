@@ -1,4 +1,4 @@
-// Bundle the real App. Only native IPC is replaced (settings-split-native.ts).
+// Bundle the real App with local fixtures for native IPC and the reader protocol.
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -18,6 +18,11 @@ await build({
   plugins: [{ name: 'settings-split-native-transport-only', setup(builder) {
     builder.onResolve({ filter: /^@tauri-apps\/api\/(core|webview|window)$/ },
       () => ({ path: path.join(scripts, 'settings-split-native.ts') }))
+    builder.onLoad({ filter: /desktop\/src\/Reader\.tsx$/ }, async args => ({
+      contents: (await fs.readFile(args.path, 'utf8'))
+        .replace('linkread-reader://localhost/', 'http://settings-split.linkread.test/native/'),
+      loader: 'tsx',
+    }))
   } }],
 })
 await fs.writeFile(path.join(out, 'site/index.html'), '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LinkRead settings split verification</title><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script src="fixture.js"></script></body></html>')

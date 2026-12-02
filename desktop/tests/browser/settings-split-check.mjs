@@ -1,6 +1,6 @@
 // Real-App browser check for the split settings page: a fixed sidebar on the left and
 // only the selected section in the scrolling content on the right.
-// Only native IPC is a fixture (settings-split-native.ts). Every request is served from the
+// Native IPC and the reader protocol are fixtures. Every request is served from the
 // local bundle; nothing reaches the network and no model, ASR or system dialog is invoked.
 //
 //   cd desktop/tests/browser
@@ -72,6 +72,7 @@ async function openApp({ width = 1060, height = 640, scheme = 'light', init = {}
   await context.route('**/*', async route => {
     const url = new URL(route.request().url())
     if (url.origin !== origin) { external.push(url.href); return route.abort() }
+    if (url.pathname.startsWith('/native/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Offline reader fixture</title>' })
     const file = path.join(site, url.pathname === '/' ? 'index.html' : url.pathname.slice(1))
     await route.fulfill({ path: file, contentType: { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[path.extname(file)] })
   })
@@ -237,6 +238,89 @@ async function verifyModelPickerSurface() {
       assert.equal(await popover.locator('.is-active').getAttribute('data-option-index'), '0')
       await search.press('Enter')
       await popover.waitFor({ state: 'hidden' })
+    } finally { await closeApp(app) }
+  }
+}
+
+async function verifySepiaWorkspace() {
+  const first = { id: 'saved', title: 'A saved article', platform: 'local', hasAnalysis: true,
+    isRead: true, isStarred: true, sourceUrl: null, author: null, category: '', updatedAt: 1800000000000 }
+  const articles = [first, { ...first, id: 'other', title: 'Another article', isRead: false, isStarred: false }]
+  for (const [theme, scheme] of [['light', 'light'], ['dark', 'dark'], ['system', 'dark']]) {
+    const app = await openApp({ width: 1440, height: 1040, scheme, init: { theme, readerTheme: 'sepia', articles } })
+    const { page } = app
+    async function assertAppTheme() {
+      await page.waitForFunction(expected => document.documentElement.dataset.theme === expected
+        && !document.documentElement.dataset.readerTone, scheme)
+    }
+    try {
+      await assertAppTheme()
+      await page.locator('.library-nav-filters .library-nav-item').first().click()
+      const titles = page.locator('.shelf-article-title')
+      assert.equal(await titles.first().evaluate(element => getComputedStyle(element).fontSize), '14px')
+      await page.locator('.shelf-article-link', { hasText: first.title }).click()
+      await page.waitForSelector('html[data-reader-tone="sepia"] .desktop-reader-frame')
+      const style = await page.evaluate(() => {
+        const bg = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
+        const title = selector => {
+          const { fontSize, fontWeight } = getComputedStyle(document.querySelector(selector));
+          return [fontSize, fontWeight];
+        };
+        const canvas = document.createElement('canvas').getContext('2d');
+        const luminance = (...layers) => {
+          canvas.clearRect(0, 0, 1, 1);
+          for (const color of layers) { canvas.fillStyle = color; canvas.fillRect(0, 0, 1, 1); }
+          return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3).reduce((sum, value, index) => {
+            const channel = value / 255;
+            return sum + [0.2126, 0.7152, 0.0722][index] * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+          }, 0);
+        };
+        const contrast = (selector, parent, base) =>
+          (luminance(bg(base), bg(parent)) + .05) / (luminance(getComputedStyle(document.querySelector(selector)).color) + .05);
+        const row = '.shelf-row[data-selected="true"]';
+        const nav = '.library-nav-item[aria-pressed="true"]';
+        return {
+          sidebar: bg('.library-navigation'), library: bg('.library-workspace'), titlebar: bg('.titlebar'),
+          splitter: bg('.library-splitter'), search: bg('.shelf-search'), create: bg('.bookshelf-create'),
+          selected: title('.shelf-row[data-selected="true"] .shelf-article-title'),
+          other: title('.shelf-row:not([data-selected="true"]) .shelf-article-title'),
+          contrast: [
+            ...['.shelf-status-read', '.shelf-status-star', '.shelf-source'].map(selector => contrast(`${row} ${selector}`, row, '.library-workspace')),
+            ...['.library-nav-count', 'svg'].map(selector => contrast(`${nav} ${selector}`, nav, '.library-navigation')),
+          ],
+        };
+      })
+      assert.equal(style.sidebar, 'rgb(240, 233, 218)')
+      assert.equal(style.library, 'rgb(248, 243, 232)')
+      assert.match(style.titlebar, /^(rgba\(248, 243, 232, 0\.9\)|rgb\(244, 238, 224\))$/)
+      assert.equal(style.splitter, 'rgba(94, 73, 45, 0.14)')
+      assert.equal(style.search, 'rgb(239, 231, 215)')
+      assert.equal(style.create, 'rgba(0, 0, 0, 0)')
+      assert.deepEqual(style.selected, ['13px', '600'])
+      assert.deepEqual(style.other, ['13px', '500'])
+      assert.ok(style.contrast.every(ratio => ratio >= 4.5), JSON.stringify(style.contrast))
+      await page.locator('.shelf-search input').focus()
+      const accent = await page.locator('.shelf-search').evaluate(element => getComputedStyle(element).borderTopColor)
+      assert.equal(accent, 'rgb(138, 83, 21)')
+      await page.locator('.personal-footer .personal-trigger').click()
+      const personal = page.locator('.personal-menu')
+      const surface = await personal.evaluate(element => getComputedStyle(element).backgroundColor)
+      assert.match(surface, /^(rgba\(252, 248, 240, 0\.94\)|rgb\(248, 243, 232\))$/)
+      await personal.getByRole('menuitem', { name: /Reading & typography|阅读与排版/ }).click()
+      await page.waitForSelector('#settings-panel-reading:not([hidden])')
+      await assertAppTheme()
+      await page.locator('#reading-font-family label:has([value="serif"])').click()
+      const fonts = await page.locator('.reading-preview-inner').evaluate(element =>
+        [...element.querySelectorAll('.reading-preview-title,.reading-preview-sample')].map(text => getComputedStyle(text).fontFamily))
+      assert.ok(fonts[0].startsWith('ui-serif,') && fonts[0] === fonts[1])
+      await page.locator('.titlebar-back').click()
+      await page.waitForSelector('html[data-reader-tone="sepia"] .desktop-reader-frame')
+      await page.locator('.desktop-reader-back').click()
+      await page.waitForSelector('.library-workspace[data-reading="false"] .shelf-article-title')
+      await assertAppTheme()
+      await page.locator('.library-navigation .library-nav-item').first().click()
+      await page.waitForSelector('.home-page')
+      await assertAppTheme()
     } finally { await closeApp(app) }
   }
 }
@@ -749,6 +833,7 @@ try {
   await check('Dark switches use accent and selected segments sit above their tracks', verifyDarkControls)
   await check('Settings controls use the accent ring while the model search stays borderless and the slider keeps its outline', verifyFieldRings)
   await check('The opaque model picker shows seven complete rows and keeps borderless keyboard navigation', verifyModelPickerSurface)
+  await check('Sepia warms the full Reader window, keeps Library titles quiet, and restores the app appearance outside Reader', verifySepiaWorkspace)
   await layoutChecks('720×580', { width: 720, height: 580, init: { asrEnabled: true } })
   await layoutChecks('1060×640 dark', { width: 1060, height: 640, scheme: 'dark', init: { theme: 'dark', asrEnabled: true } })
   await layoutChecks('1440×900', { width: 1440, height: 900, init: { asrEnabled: true } })

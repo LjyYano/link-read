@@ -1,5 +1,8 @@
 // Native transport test double. The App is real; only IPC is answered here.
 // No command reaches a model, ASR, a system dialog or the network.
+import type { Article } from "../../src/api"
+import type { ReaderThemePreference } from "../../src/readingPreferences"
+
 type FixtureState = {
   foundTools: string[]
   token: string | null
@@ -10,6 +13,8 @@ type FixtureState = {
   failCopilotModelList?: boolean
   antigravityModelListAvailable?: boolean
   claudeUsesGlm?: boolean
+  readerTheme?: ReaderThemePreference
+  articles?: Article[]
   calls: Array<{ command: string; args: unknown }>
   unknown: string[]
 }
@@ -87,6 +92,7 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
         },
         language: { interfaceLanguage: s.language, pageLanguage: "original" },
         theme: s.theme,
+        reading: s.readerTheme ? { theme: s.readerTheme } : undefined,
       }
       break
     case "load_api_token": result = s.token; break
@@ -101,7 +107,8 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
     case "get_storage_location": result = storage; break
     case "get_app_update_info": result = { currentVersion: "1.0.0", configured: true, readyUpdate: null }; break
     case "check_app_update": result = { status: "current", currentVersion: "1.0.0" }; break
-    case "list_articles": result = { articles: [], unavailable: 0 }; break
+    case "list_articles": result = { articles: s.articles ?? [], unavailable: 0 }; break
+    case "prepare_article": result = { revision: "settings-split", readingKey: args.id }; break
     case "list_reading_positions": result = []; break
     case "list_system_fonts": result = ["PingFang SC", "Songti SC", "Helvetica Neue"]; break
     case "check_ffmpeg": result = { state: "ready", path: "/fixture/ffmpeg", version: "7.1", message: "" }; break

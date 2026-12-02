@@ -44,20 +44,21 @@ def test_repeat_reader_reuses_validated_materialization_without_parsing_or_writi
     assert prepared["readingKey"] and len(prepared["revision"]) == 20
 
 
-def test_reader_rebuilds_version_22_cache_without_touching_archive(tmp_path):
+@pytest.mark.parametrize("previous_version", [22, 23])
+def test_reader_rebuilds_prior_cache_without_touching_archive(tmp_path, previous_version):
     article = archive(tmp_path)
     original = article.read_bytes()
     desktop._prepared_reader(article)
     manifest = article.with_name(".reader-cache.json")
     cached = article.with_name(".reader.html")
     old = json.loads(manifest.read_text())
-    old["version"] = 22
+    old["version"] = previous_version
     manifest.write_text(json.dumps(old))
 
     desktop._prepared_reader(article)
 
     assert json.loads(manifest.read_text())["version"] == reader_cache.CACHE_VERSION
-    assert "--popover-surface" in cached.read_text()
+    assert "--reading-font:var(--font-serif)" in cached.read_text()
     assert article.read_bytes() == original
 
 
