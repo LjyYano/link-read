@@ -73,3 +73,7 @@ count = build_site(source_path, output_dir)
 `SourceInfo.description` 和 `description_format` 保存原始来源简介，默认 `None` 保持旧文档兼容。`html` 只输出白名单标签与 HTTP / HTTPS 链接；纯文本保留换行并自动链接网页地址。Shownotes 在 Highlights 后显示；在线来源缺少已保存简介时提供原始来源链接，App 还可显式补取。原 Notes 编辑面板移除，但不清理用户已有 localStorage。
 
 App 的 `.source-metadata.json` 来源覆盖层仅更新简介，并核对准确节目 ID；桌面阅读、导出和静态书架共用。`.reading-state.json` 保存 `isRead` 与 `isStarred`，生成成功不等于阅读完成。导出页面与静态书架使用相同来源 key，在同一浏览器来源下共享 `linkread-reading-state-v1` 本地标记；App 持久化状态只作为导出时的初始值，浏览器交互不会回写文件。
+
+## 派生缓存的版本与失效
+
+阅读缓存和书架索引是可丢弃的派生文件，必须能从原始归档重建，不得成为唯一数据来源。修改影响归档展示元数据或阅读页渲染结果的算法、模板时，必须提升 `reader_cache.CACHE_VERSION`，并验证旧缓存可安全失效和重建。冻结的 sidecar 不包含 Python 源码，不能依赖源码变更检测使旧缓存失效。重建过程不得调用模型或改写原始字幕。
