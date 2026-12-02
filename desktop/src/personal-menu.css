@@ -16,6 +16,7 @@
   background: transparent;
   color: var(--muted);
   text-align: start;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .personal-trigger:hover { background: var(--hover); }
@@ -99,6 +100,7 @@
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 .personal-segmented button {
   justify-content: center;
@@ -148,4 +150,8 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .personal-trigger, .personal-action, .personal-segmented button { transition: none; }
 }

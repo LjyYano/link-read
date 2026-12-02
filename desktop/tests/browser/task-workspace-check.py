@@ -148,7 +148,9 @@ async def verify_home_composer(browser, *, width, dark):
     await expect(field).to_have_attribute('placeholder', '粘贴视频或播客链接')
     await expect(upload).to_have_text('')
     await expect(tooltip).to_have_count(0)
-    await expect(composer.get_by_role('button', name='生成文章')).to_be_disabled()
+    generate = composer.get_by_role('button', name='生成文章', exact=True)
+    await expect(generate).to_be_disabled()
+    await expect(generate.locator('svg.lucide-sparkles')).to_have_attribute('aria-hidden', 'true')
     assert await field.evaluate("field => getComputedStyle(field, '::placeholder').fontWeight") == '400'
     assert await field.evaluate("field => getComputedStyle(field, '::placeholder').color !== getComputedStyle(field).color")
     await page.screenshot(path=str(OUT / f'{ENGINE}-composer-{width}-idle.png'))
@@ -256,7 +258,9 @@ async def queue_video(page, index):
     source = 'https://www.youtube.com/watch?v=abcdefghij' + str(index)
     await page.get_by_role('textbox', name='视频或播客链接', exact=True).fill(source)
     await expect(page.locator('.source-preview')).to_contain_text(f'Processing video ij{index}')
-    await page.locator('.home-primary').click()
+    action = page.get_by_role('button', name='生成文章' if index == 1 else '加入队列', exact=True)
+    await expect(action.locator('svg.lucide-sparkles')).to_have_attribute('aria-hidden', 'true')
+    await action.click()
     await expect(page.get_by_role('textbox', name='视频或播客链接', exact=True)).to_have_value('')
 
 
@@ -480,7 +484,9 @@ async def verify_source_checks(browser, *, dark=False, width=1280):
                         {'source': SOURCE_A, 'status': 'captions', 'code': 'captions_available', 'message': 'STALE SOURCE A', 'checkedAt': 1794974400000})
     await expect(panel).to_have_attribute('data-state', 'blocked')
     assert 'STALE SOURCE A' not in await panel.inner_text()
-    await expect(page.locator('.home-primary')).to_be_disabled()
+    unsupported = page.get_by_role('button', name='暂不支持此来源', exact=True)
+    await expect(unsupported).to_be_disabled()
+    await expect(unsupported.locator('svg.lucide-sparkles')).to_have_count(0)
     await field.press('Enter')
     await page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
     assert await page.evaluate("window.taskWorkspaceFixture.calls.filter(call=>call.command==='generate').length") == 0

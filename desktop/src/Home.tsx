@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import {
   ArrowRight, ArrowUpRight, BookOpen, Captions, Check, CircleAlert, CircleHelp,
-  CirclePause, FileUp, Link2, LoaderCircle, Podcast, RotateCw, X,
+  CirclePause, FileUp, Link2, LoaderCircle, Podcast, RotateCw, Sparkles, X,
 } from "lucide-react"
 import type { Article } from "./api"
 import {
@@ -97,6 +97,7 @@ export function Home({
   const existing = Boolean(existingArticle || existingTask)
   const submitDisabled = pasting || (!existing && (journalLoading || sourceBlocked)) || (!localPath && !source.trim())
   const configureAI = !existing && !sourceNeedsAsr && !sourceNeedsYoutubeCookies && !submitDisabled && Boolean(toolWarning && (sourceKey || localPath))
+  const showAiIcon = !existing && !sourceBlocked && !sourceNeedsYoutubeCookies && !sourceNeedsAsr && !configureAI
   const totalArticles = (library?.articles.length ?? 0) + finished.filter(item => !library?.articles.some(existingItem => existingItem.id === item.id)).length
   const showSetupBanner = preferencesReady && !existing && Boolean(toolWarning) && !inputError && !source.trim() && !localPath
 
@@ -207,6 +208,7 @@ export function Home({
             </div>
             <button className="primary home-primary" type="submit" disabled={submitDisabled}
               onClick={event => event.currentTarget.focus({ preventScroll: true })}>
+              {showAiIcon && <Sparkles size={15} strokeWidth={2} className="home-primary-icon" aria-hidden="true" />}
               {existingArticle ? tr("Open article") : existingTask ? tr("View task") : sourceBlocked ? tr("Unsupported source") : sourceNeedsYoutubeCookies ? tr("Configure YouTube cookies") : sourceNeedsAsr ? tr("Set up transcription") : configureAI ? tr("Set up AI") : busy ? tr("Add to queue") : tr("Generate article")}
             </button>
           </div>

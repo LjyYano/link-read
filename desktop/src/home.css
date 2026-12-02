@@ -18,6 +18,10 @@
   box-shadow: var(--shadow-card);
   transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
 }
+.home-dropzone:hover:not(:focus-within):not(.home-dropzone-active) {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-card-hover);
+}
 
 .home-dropzone.home-dropzone-active,
 .home-dropzone:focus-within {
@@ -32,6 +36,7 @@
   justify-content: center;
   flex: 0 0 24px;
   color: var(--muted);
+  transition: color 150ms ease;
 }
 
 .home-dropzone.home-dropzone-active .home-input-mark,
@@ -75,7 +80,19 @@
 }
 
 .home-dropzone .home-inline-button { flex-shrink: 0; width: 34px; min-height: 34px; }
-.home-dropzone .home-primary { flex-shrink: 0; min-width: 110px; min-height: 38px; border-radius: var(--radius-sm); }
+.home-dropzone .home-primary {
+  flex-shrink: 0;
+  min-width: 110px;
+  min-height: 38px;
+  gap: 6px;
+  padding-inline: 14px;
+  border-radius: var(--radius-sm);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 150ms ease, transform 110ms ease;
+}
+.home-dropzone .home-primary:hover:not(:disabled) { box-shadow: 0 2px 8px var(--tint-strong); }
+.home-dropzone .home-primary:active:not(:disabled) { transform: scale(0.98); transition-duration: 90ms; }
+.home-primary-icon { flex-shrink: 0; transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.home-dropzone .home-primary:hover:not(:disabled) .home-primary-icon { transform: scale(1.08); }
 .home-dropzone .home-primary:disabled {
   color: var(--muted);
   background: var(--surface);
@@ -199,6 +216,8 @@
 
 .home-section-title h2 { font-size: var(--text-section); font-weight: 600; line-height: var(--leading-title); }
 .home-section-title .text-button { font-size: 12px; }
+.home-section-title .text-button svg { transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.home-section-title .text-button:hover svg { transform: translateX(2px); }
 
 .shelf-list {
   list-style: none;
@@ -259,6 +278,8 @@ button.shelf-article-link:focus-visible { outline-offset: 1px; }
 }
 
 .shelf-cover > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.shelf-row .shelf-cover > img:not(.cover-backdrop) { transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.shelf-row:hover .shelf-cover > img:not(.cover-backdrop) { transform: scale(1.03); }
 .shelf-cover[data-platform="apple_podcasts"] { aspect-ratio: 1; width: 56px; }
 .shelf-cover[data-platform="apple_podcasts"] > img { object-fit: contain; background: var(--surface); }
 .shelf-cover[data-platform="apple_podcasts"] > img.cover-backdrop {
@@ -293,6 +314,7 @@ button.shelf-article-link:focus-visible { outline-offset: 1px; }
 
 .shelf-article-title {
   color: var(--ink);
+  transition: color 130ms ease;
   font-size: var(--text-item);
   font-weight: 600;
   line-height: var(--leading-title);
@@ -669,12 +691,14 @@ button.shelf-article-link:focus-visible { outline-offset: 1px; }
   border-radius: var(--radius-md);
   background: var(--paper);
   box-shadow: var(--shadow-card);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 160ms ease, box-shadow 180ms ease;
 }
 .continue-reading:hover {
+  transform: translateY(-1px);
   border-color: var(--line-strong);
   box-shadow: var(--shadow-card-hover);
 }
+.continue-reading:active { transform: scale(0.995); transition-duration: 90ms; }
 .continue-reading-link {
   display: flex;
   align-items: center;
@@ -695,10 +719,20 @@ button.shelf-article-link:focus-visible { outline-offset: 1px; }
   width: 64px;
 }
 .continue-reading-cover .shelf-cover[data-platform="apple_podcasts"] { width: 46px; }
+.continue-reading-cover .shelf-cover > img:not(.cover-backdrop) { transition: transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.continue-reading:hover .continue-reading-cover .shelf-cover > img:not(.cover-backdrop) { transform: scale(1.04); }
 .continue-reading-copy { display: grid; gap: 3px; flex: 1; min-width: 0; }
 .continue-reading-copy small { color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1.25; }
-.continue-reading-copy strong { font-size: 14px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.continue-reading-action { display: flex; align-items: center; flex-shrink: 0; color: var(--accent-dark); }
+.continue-reading-copy strong { font-size: 14px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color 150ms ease; }
+.continue-reading:hover .continue-reading-copy strong { color: var(--accent-dark); }
+.continue-reading-action {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--accent-dark);
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), color 150ms ease;
+}
+.continue-reading:hover .continue-reading-action { transform: translateX(3px); }
 
 @media (max-width: 650px) {
   .continue-reading-link { padding: 10px 12px; gap: 10px; }
@@ -742,7 +776,17 @@ button.shelf-article-link:focus-visible { outline-offset: 1px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .home-dropzone, .shelf-row, .shelf-overflow-panel button, .shelf-filters .shelf-star-filter, .shelf-select-trigger, .shelf-select-chevron, .shelf-select-panel button, .shelf-search, .continue-reading { transition: none; }
+  .home-dropzone, .shelf-row, .shelf-overflow-panel button, .shelf-filters .shelf-star-filter, .shelf-select-trigger, .shelf-select-chevron, .shelf-select-panel button, .shelf-search,
+  .home-input-mark, .shelf-article-title, .continue-reading-copy strong { transition: none; }
+  .home-dropzone .home-primary, .home-dropzone .home-primary:active:not(:disabled),
+  .home-primary-icon, .home-dropzone .home-primary:hover:not(:disabled) .home-primary-icon,
+  .home-section-title .text-button svg, .home-section-title .text-button:hover svg,
+  .shelf-row .shelf-cover > img:not(.cover-backdrop), .shelf-row:hover .shelf-cover > img:not(.cover-backdrop),
+  .continue-reading, .continue-reading:is(:hover, :active), .continue-reading-action, .continue-reading:hover .continue-reading-action,
+  .continue-reading-cover .shelf-cover > img:not(.cover-backdrop), .continue-reading:hover .continue-reading-cover .shelf-cover > img:not(.cover-backdrop) {
+    transition: none;
+    transform: none;
+  }
   .home-help-popover, .shelf-overflow-panel, .shelf-select-panel, .completion-toast, .shelf-progress:indeterminate { animation: none; }
 }
 

@@ -515,19 +515,7 @@ function App() {
     if (action === "open-settings") { void showSettings(); return }
     if (action === "nav-home") { navigateTo("create"); return }
     if (action === "nav-library") { goToLibrary(); return }
-    if (action === "new-article") {
-      runWithLeaveGuard(() => {
-        const isCurrent = beginNavigation()
-        void (async () => {
-          if (screen === "reader") await flushReadingPositions()
-          if (!isCurrent()) return
-          setDragging(false)
-          setScreen("create")
-          setFocusComposerNonce(n => n + 1)
-        })()
-      })
-      return
-    }
+    if (action === "new-article") { openNewArticle(); return }
     if (action === "import-subtitle" && screen !== "settings") {
       const isCurrent = beginNavigation()
       void (async () => {
@@ -705,6 +693,22 @@ function App() {
       } else {
         setScreen(next)
       }
+    })
+  }
+
+  function openNewArticle() {
+    runWithLeaveGuard(() => {
+      const isCurrent = beginNavigation()
+      void (async () => {
+        if (screen === "reader") await flushReadingPositions()
+        if (!isCurrent()) return
+        rememberShelfScroll()
+        returnScroll.current = 0
+        if (homeViewport.current) homeViewport.current.scrollTop = 0
+        setDragging(false)
+        setScreen("create")
+        setFocusComposerNonce(n => n + 1)
+      })()
     })
   }
 
@@ -1788,7 +1792,7 @@ function App() {
         {home || libraryWorkspace ? (
           <div className="library-workspace" data-home={home} data-reading={screen === "reader"} data-panes-hidden={readerFocusModeActive}
             style={{ "--library-list-width": `${libraryListWidth}px` } as CSSProperties}>
-            {sidebarAvailable && <LibraryNavigation library={library} home={home} onHome={() => navigateTo("create")}
+            {sidebarAvailable && <LibraryNavigation library={library} home={home} onHome={() => navigateTo("create")} onCreate={openNewArticle}
               search={home ? "" : shelfSearch} filters={home ? defaultShelfFilters : shelfFilters}
               onFilters={filters => {
                 setShelfFilters(filters)
@@ -1826,7 +1830,7 @@ function App() {
               selectedId={screen === "reader" ? article?.id : undefined} scrollRef={shelfViewport}
               onScroll={rememberShelfScroll} onDelete={removeShelfArticle}
               onRead={selected => { if (screen !== "reader" || selected.id !== article?.id) void read(selected, { fromShelf: true }) }}
-              onFilters={setShelfFilters} onCreate={() => navigateTo("create")} />}
+              onFilters={setShelfFilters} onCreate={openNewArticle} />}
             {reader && <LibrarySplitter width={libraryListWidth} onResize={setLibraryListWidth} />}
             {reader}
           </div>

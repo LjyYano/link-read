@@ -162,7 +162,8 @@ async def verify_saved_source(browser):
     await expect(page.locator('.source-readiness')).to_have_attribute('data-state', 'blocked')
     await expect(page.locator('.home-primary')).to_be_disabled()
     await page.evaluate('source=>window.readingRefinementsFixture.releaseDuplicate(source)', SOURCE_A)
-    await expect(page.locator('.home-primary')).to_have_text('打开文章')
+    await expect(page.locator('.home-primary')).to_have_accessible_name('打开文章')
+    await expect(page.locator('.home-primary svg.lucide-sparkles')).to_have_count(0)
     await expect(page.locator('.home-primary')).to_be_enabled()
     await expect(page.locator('.existing-source-preview')).to_contain_text('已在书架中')
     await no_overflow(page)
@@ -595,7 +596,7 @@ async def verify_home_reader_workspace(browser):
     await starred.click()
     await expect(shelf.locator(f'[data-article-id="{first["id"]}"]')).to_have_count(0)
     await expect(frame).to_have_attribute('title', first['title'])
-    await starred.click()
+    await nav.locator('.library-nav-filters button').first.click()
     await search.fill('Round Seven')
     await list_viewport.evaluate('el => { el.scrollTop = 465 }')
     shelf_scroll = await list_viewport.evaluate('el => el.scrollTop')
@@ -732,6 +733,115 @@ async def verify_channel_navigation(browser):
     assert not errors, errors
     await close_app(context)
     RESULTS.append({'check': 'Wide channels show live counts, filter rows, and collapse the toolbar controls; narrower layouts expose the dropdown'})
+
+
+async def verify_sidebar_views_and_create(browser):
+    rows = [
+        {**article('qa-read-star', 'Archived favorite'), 'isRead': True},
+        {**article('qa-unread-star', 'Unread favorite'), 'platform': 'bilibili', 'sourceUrl': None},
+        {**article('qa-unread', 'Unread archive'), 'isStarred': False},
+        {**article('qa-read', 'Read archive'), 'platform': 'bilibili', 'sourceUrl': None, 'isRead': True, 'isStarred': False},
+    ]
+    context, page, errors, _ = await open_app(browser, width=1440, library_articles=rows)
+    await page.set_viewport_size({'width': 1440, 'height': 620})
+    nav = page.locator('.library-navigation')
+    views = nav.locator('.library-nav-filters')
+    view_buttons = views.get_by_role('button')
+    channels = nav.locator('.library-nav-channels')
+    cards = page.locator('.shelf-row')
+
+    async def select_view(index, expected_ids, counts=('4', '2', '2', '2')):
+        button = view_buttons.nth(index)
+        await button.click()
+        await expect(button).to_have_attribute('aria-pressed', 'true')
+        await expect(views.locator('[aria-pressed="true"]')).to_have_count(1)
+        await expect(views.locator('.library-nav-count')).to_have_text(list(counts))
+        assert await cards.evaluate_all('rows => rows.map(row => row.dataset.articleId)') == expected_ids
+
+    await expect(views.locator('[aria-pressed="true"]')).to_have_count(0)
+    await select_view(1, ['qa-unread-star', 'qa-unread'])
+    await select_view(3, ['qa-read-star', 'qa-unread-star'])
+    await expect(channels.locator('.library-nav-count')).to_have_text(['2', '1', '1', '0', '0'])
+    await select_view(0, [row['id'] for row in rows])
+    await select_view(2, ['qa-read-star', 'qa-read'])
+    await select_view(3, ['qa-read-star', 'qa-unread-star'])
+    await channels.get_by_role('button', name='YouTube 1', exact=True).click()
+    await expect(view_buttons.nth(3)).to_have_attribute('aria-pressed', 'true')
+    await expect(views.locator('.library-nav-count')).to_have_text(['2', '1', '1', '1'])
+    await expect(cards).to_have_count(1)
+    await expect(cards.first).to_have_attribute('data-article-id', 'qa-read-star')
+    await select_view(0, ['qa-read-star', 'qa-unread'], ('2', '1', '1', '1'))
+    RESULTS.append({'check': 'Sidebar smart views are exclusive, keep search/channel counts stable, and combine Starred with the channel without applying a read-state filter'})
+
+    create = nav.locator('.library-nav-create')
+    field = page.get_by_role('textbox', name='视频或播客链接', exact=True)
+    home = page.locator('.home-viewport')
+
+    async def check_composer():
+        await expect(field).to_be_focused()
+        assert await home.evaluate('el => el.scrollTop') == 0
+
+    await expect(create.locator('kbd')).to_have_text('⌘N' if await page.evaluate('navigator.platform.startsWith("Mac")') else 'Ctrl+N')
+    await create.click()
+    await check_composer()
+    await field.fill(SOURCE_B)
+    await home.evaluate('el => { el.scrollTop = el.scrollHeight }')
+    assert await home.evaluate('el => el.scrollTop') > 0
+    await create.click()
+    await check_composer()
+    assert await field.evaluate('el => el.selectionStart === 0 && el.selectionEnd === el.value.length')
+
+    await page.locator('.article-card-link').first.click()
+    await expect(page.locator('.desktop-reader-frame')).to_be_visible()
+    await expect(page.locator('.bookshelf-page')).to_be_visible()
+    await create.click()
+    await check_composer()
+    assert await field.evaluate('el => el.selectionStart === 0 && el.selectionEnd === el.value.length')
+    await page.get_by_role('button', name='查看书架', exact=True).click()
+    await page.locator('.bookshelf-create').click()
+    await check_composer()
+    assert not errors, errors
+    await close_app(context)
+    RESULTS.append({'check': 'Sidebar and Bookshelf New article buttons return to the top of Home and focus/select the composer from Library, a scrolled Home, and the split Reader'})
+
+
+async def verify_home_hover_motion(browser):
+    saved = {**article(), 'thumbnailUrl': LINKED_COVER}
+    for motion in ('no-preference', 'reduce'):
+        context, page, errors, _ = await open_app(browser, width=1440, saved_article=saved, reduced_motion=motion)
+        card = page.locator('.article-card')
+        media = card.locator('.article-card-media')
+        cover = media.locator('img:not(.cover-backdrop)')
+        await expect(cover).to_be_visible()
+        await page.wait_for_function("document.querySelector('.article-card-media img:not(.cover-backdrop)')?.naturalWidth > 0")
+        idle_shadow = await media.evaluate('el => getComputedStyle(el).boxShadow')
+        await card.hover()
+        await expect(card.locator('.shelf-overflow-button')).to_have_css('opacity', '1')
+        if motion == 'reduce':
+            for target in (media, cover):
+                await expect(target).to_have_css('transform', 'none')
+                await expect(target).to_have_css('transition-property', 'none')
+        else:
+            await expect(media).to_have_css('transform', 'matrix(1, 0, 0, 1, 0, -2)')
+            await expect(cover).to_have_css('transform', 'matrix(1.035, 0, 0, 1.035, 0, 0)')
+        assert await media.evaluate('el => getComputedStyle(el).boxShadow') != idle_shadow
+
+        await card.locator('.article-card-link').click()
+        await expect(page.locator('.desktop-reader-frame')).to_be_visible()
+        await page.get_by_role('button', name='返回首页', exact=True).click()
+        resume = page.locator('.continue-reading')
+        action = resume.locator('.continue-reading-action')
+        await resume.hover()
+        if motion == 'reduce':
+            for target in (resume, action):
+                await expect(target).to_have_css('transform', 'none')
+                await expect(target).to_have_css('transition-property', 'none')
+        else:
+            await expect(resume).to_have_css('transform', 'matrix(1, 0, 0, 1, 0, -1)')
+            await expect(action).to_have_css('transform', 'matrix(1, 0, 0, 1, 3, 0)')
+        assert not errors, errors
+        await close_app(context)
+    RESULTS.append({'check': 'Recent card covers lift, zoom, and deepen their shadow on hover, Continue Reading nudges its arrow, and reduced motion removes transitions and transforms'})
 
 
 async def verify_personal_workspace(browser):
@@ -1083,6 +1193,8 @@ async def main():
             await verify_home_reader_workspace(browser)
             await verify_unsaved_preview_workspace(browser)
             await verify_channel_navigation(browser)
+            await verify_sidebar_views_and_create(browser)
+            await verify_home_hover_motion(browser)
             await verify_personal_workspace(browser)
             await verify_local_subtitle_source_link(browser)
             await verify_menu_and_updates(browser)

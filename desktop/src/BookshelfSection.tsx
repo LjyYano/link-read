@@ -344,8 +344,7 @@ export function LibraryState({ library, error, onRefresh }: Pick<ArticleListProp
   return null
 }
 
-function shelfFilterOptions(matching: Article[], filters: ShelfFilters) {
-  const counts = shelfCounts(matching, filters.starred, filters.platform)
+function shelfFilterOptions(matching: Article[], filters: ShelfFilters, counts = shelfCounts(matching, filters.starred, filters.platform)) {
   const platformCounts = shelfPlatformCounts(matching, filters)
   const readOptions: ShelfSelectOption<ReadFilter>[] = [
     { key: "all", label: tr("All statuses"), count: counts.all, icon: <BookOpen size={15} strokeWidth={1.8} /> },
@@ -362,37 +361,46 @@ function shelfFilterOptions(matching: Article[], filters: ShelfFilters) {
   return { counts, readOptions, channelOptions }
 }
 
-export function LibraryNavigation({ library, search, filters, home, onHome, onFilters, footer }: {
+export function LibraryNavigation({ library, search, filters, home, onHome, onCreate, onFilters, footer }: {
   library: Library | undefined
   search: string
   filters: ShelfFilters
   home: boolean
   onHome: () => void
+  onCreate: () => void
   onFilters: (filters: ShelfFilters) => void
   footer: ReactNode
 }) {
-  const { counts, readOptions, channelOptions } = shelfFilterOptions(searchArticles(library?.articles ?? [], search), filters)
+  const matching = searchArticles(library?.articles ?? [], search)
+  const viewCounts = shelfCounts(matching, false, filters.platform)
+  const { readOptions, channelOptions } = shelfFilterOptions(matching, filters, viewCounts)
 
   return (
     <nav className="library-navigation" aria-label={tr("Library navigation")}>
       <div className="library-nav-scroll">
+        <button className="library-nav-create" type="button" onClick={onCreate}>
+          <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
+          <span>{tr("New article")}</span>
+          <kbd>{navigator.platform.startsWith("Mac") ? "⌘N" : "Ctrl+N"}</kbd>
+        </button>
         <button className="library-nav-item" type="button" aria-current={home ? "page" : undefined} onClick={onHome}>
           <House size={16} aria-hidden="true" /><span>{tr("Home")}</span>
         </button>
         <div className="library-nav-filters" role="group" aria-label={tr("Reading status")}>
           {readOptions.map(option => <button className="library-nav-item" key={option.key} type="button"
-            aria-pressed={!home && filters.read === option.key}
-            disabled={option.key !== "all" && option.count === 0 && (home || filters.read !== option.key)}
-            onClick={() => onFilters({ ...filters, read: option.key })}>
+            aria-pressed={!home && !filters.starred && filters.read === option.key}
+            disabled={option.key !== "all" && option.count === 0 && (home || filters.starred || filters.read !== option.key)}
+            onClick={() => onFilters({ ...filters, read: option.key, starred: false })}>
             <span className="shelf-select-icon" aria-hidden="true">{option.icon}</span>
             <span>{option.key === "all" ? tr("All articles") : option.label}</span>
             <span className="library-nav-count">{option.count}</span>
           </button>)}
           <button className="library-nav-item" type="button" aria-pressed={!home && filters.starred}
-            onClick={() => onFilters({ ...filters, starred: !filters.starred })}>
-            <Star size={16} fill={filters.starred ? "currentColor" : "none"} aria-hidden="true" />
+            disabled={viewCounts.starred === 0 && (home || !filters.starred)}
+            onClick={() => onFilters({ ...filters, read: "all", starred: true })}>
+            <Star size={16} fill={!home && filters.starred ? "currentColor" : "none"} aria-hidden="true" />
             <span>{tr("Starred")}</span>
-            <span className="library-nav-count">{counts.starred}</span>
+            <span className="library-nav-count">{viewCounts.starred}</span>
           </button>
         </div>
         <div className="library-nav-channels" role="group" aria-labelledby="library-channels-label">
