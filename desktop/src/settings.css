@@ -93,6 +93,7 @@
 }
 .settings-form > * { width: 100%; max-width: var(--settings-content-max); }
 .settings-form [role="tabpanel"][hidden] { display: none; }
+.settings-form [role="tabpanel"]:not([hidden]) { animation: panel-fade-in 140ms var(--ease-out); }
 .settings-panel-stack { display: grid; gap: 16px; }
 .settings-card {
   flex: 0 0 auto;
@@ -111,6 +112,7 @@
 .settings-card-title { position: relative; display: flex; align-items: center; gap: 8px; }
 .settings-card-body { display: grid; gap: 14px; margin-top: 18px; min-width: 0; }
 .settings-card-body > .settings-card-footer { margin-top: 4px; }
+.settings-card-summary { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
 .settings-card :is(input, select, button, summary) { scroll-margin-block: 14px 24px; }
 
 .settings-segmented {
@@ -171,12 +173,36 @@
 .ai-tool-icon:is([data-tool="codex"], [data-tool="antigravity"]) img { width: 22px; height: 22px; }
 [data-theme="dark"] .ai-tool-icon[data-tool="copilot"] img { filter: invert(1); }
 .ai-tool-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-tool-default-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--tint);
+  color: var(--accent-dark);
+  font-size: 10.5px;
+  font-weight: 600;
+}
 .ai-tool-dot { width: 7px; height: 7px; flex: 0 0 7px; margin-inline-start: auto; border-radius: var(--radius-pill); visibility: hidden; }
 .ai-tool.is-found .ai-tool-dot { visibility: visible; background: var(--settings-success); }
 .ai-tool:not(.is-found):not(.is-active) .ai-tool-label { color: var(--muted); }
 /* The detail pane keeps the body's field grid; the split itself supplies the top margin. */
 .ai-tool-detail { display: grid; gap: 14px; min-width: 0; }
 .ai-tool-detail > .settings-card-footer { margin-top: 4px; }
+.ai-tool-detail-header, .ai-tool-detail-title, .ai-tool-default-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ai-tool-detail-header { justify-content: space-between; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.ai-tool-detail-title h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.ai-tool-default-status {
+  padding: 5px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12px;
+}
+.ai-tool-detail-header .ai-tool-set-default { min-height: 30px; }
 
 .settings-field { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: 7px 18px; min-width: 0; font-size: 13px; }
 .settings-label { align-self: start; padding-top: 9px; font-weight: 500; line-height: 1.5; color: var(--ink); }
@@ -247,7 +273,7 @@
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   box-shadow: var(--shadow-popover);
-  animation: popover-in 130ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  animation: popover-in var(--duration-normal) var(--ease-out);
 }
 .settings-secret-popover button { min-height: 32px; justify-content: flex-start; border: 0; border-radius: var(--radius-sm); padding: 6px 9px; color: var(--ink); background: transparent; font-size: 12px; text-align: start; }
 .settings-secret-popover button:hover { background: var(--hover); }
@@ -284,7 +310,7 @@
   text-align: start;
   letter-spacing: normal;
   overflow-wrap: anywhere;
-  animation: popover-in 140ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  animation: popover-in var(--duration-normal) var(--ease-out);
 }
 .settings-help-popover p + p { margin-top: 8px; }
 .settings-card-title .settings-help, .settings-notice .settings-help { position: static; }
@@ -409,7 +435,7 @@
   background: var(--paper);
   box-shadow: var(--shadow-popover);
   overflow: hidden;
-  animation: popover-in 140ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  animation: popover-in var(--duration-normal) var(--ease-out);
 }
 .cli-model-search {
   display: flex;
@@ -562,8 +588,21 @@
   letter-spacing: -0.015em;
 }
 .reading-preview-sample {
-  margin: 0;
+  margin: 0 0 var(--preview-para-gap);
   overflow-wrap: anywhere;
+  text-align: left;
+  -webkit-hyphens: none;
+  hyphens: none;
+}
+.reading-preview-sample:last-child { margin-bottom: 0; }
+@media (min-width: 561px) {
+  .reading-preview-sample {
+    text-align: justify;
+    text-justify: inter-ideograph;
+    -webkit-hyphens: auto;
+    hyphens: auto;
+    hanging-punctuation: allow-end;
+  }
 }
 .reading-preview-highlight {
   color: #d70015;
@@ -743,6 +782,22 @@
 .settings-save-status[data-state="saved"] { color: var(--settings-success); }
 .settings-action-buttons { display: flex; align-items: center; gap: 10px; margin-inline-start: auto; }
 .settings-action-buttons .primary { min-height: 36px; min-width: 100px; padding-inline: 16px; }
+.settings-unsaved-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 13px;
+}
+.settings-unsaved-banner .settings-action-buttons { flex-wrap: wrap; justify-content: flex-end; }
+.settings-unsaved-banner .settings-error { flex-basis: 100%; }
+.settings-page .confirm-dialog:has(footer > .danger-button + .primary) { width: min(420px, calc(100vw - 28px)); }
+.settings-page .confirm-dialog footer { flex-wrap: wrap; }
 
 @media (max-width: 916px) {
   .settings-page { --settings-inset: 20px; }
@@ -750,7 +805,8 @@
   .settings-card { padding: 18px; }
   .settings-card-header { flex-wrap: wrap; gap: 14px; }
   .ai-split { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .ai-tool-list { position: static; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+  .ai-tool-list { position: static; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); }
+  .ai-tool { gap: 6px; }
   .settings-field { grid-template-columns: 92px minmax(0, 1fr); gap: 7px 14px; }
   .settings-tool-status { margin-inline-start: 106px; }
   .settings-secret-saved { gap: 10px; }
@@ -782,6 +838,7 @@
 [data-theme="dark"] .settings-load-error { border-color: rgba(255, 105, 97, 0.36); background: rgba(255, 105, 97, 0.08); }
 
 @media (prefers-reduced-motion: reduce) {
+  .settings-form [role="tabpanel"]:not([hidden]),
   .settings-secret-popover, .settings-help-popover, .cli-model-popover { animation: none; }
   .settings-toggle, .settings-toggle::before, .settings-disclosure > summary::before,
   .settings-tab, .ai-tool, .settings-segmented label, .settings-field input, .settings-field select,

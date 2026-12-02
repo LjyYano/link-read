@@ -9,7 +9,7 @@ import {
 } from "./BookshelfSection"
 import type { ContinueReading } from "./continueReading"
 import { selectRecentArticles } from "./homePresentation"
-import { Cover, JobRow, SourceDetails, type Job, type TaskJob } from "./JobCard"
+import { Cover, JobRow, PlatformIcon, SourceDetails, type Job, type TaskJob } from "./JobCard"
 import { tr } from "./language.ts"
 import { previewKey } from "./previewState"
 import type { SettingsTarget } from "./Settings"
@@ -100,6 +100,7 @@ export function Home({
   const showAiIcon = !existing && !sourceBlocked && !sourceNeedsYoutubeCookies && !sourceNeedsAsr && !configureAI
   const totalArticles = (library?.articles.length ?? 0) + finished.filter(item => !library?.articles.some(existingItem => existingItem.id === item.id)).length
   const showSetupBanner = preferencesReady && !existing && Boolean(toolWarning) && !inputError && !source.trim() && !localPath
+  const showEmptyGuide = Boolean(library && !error && totalArticles === 0 && !resume && !currentJobs.length)
 
   function showImportHint() {
     setHint(current => current === "pinned-help" ? current : "import")
@@ -250,7 +251,7 @@ export function Home({
           </div>
         )}
         {inputError && <p className="home-tool-warning" role="alert"><CircleAlert size={15} /><span>{inputError}</span></p>}
-        {showSetupBanner && <div className="home-setup-banner" role="status">
+        {!showEmptyGuide && showSetupBanner && <div className="home-setup-banner" role="status">
           <CircleAlert size={15} aria-hidden="true" />
           <span>{toolWarning} · {tr("Configure an AI provider to start generating articles")}</span>
           <button className="secondary" type="button" onClick={() => onSettings("ai")}>{tr("Open Settings")} <ArrowUpRight size={13} /></button>
@@ -301,7 +302,33 @@ export function Home({
           <span className="continue-reading-action" aria-hidden="true"><ArrowRight size={18} /></span>
         </button>
       </section>}
-      <section aria-labelledby="home-recent-title" className="home-recent">
+      {showEmptyGuide ? <section className="home-onboarding" aria-label={tr("Get started")}>
+        {showSetupBanner ? <div className="home-onboarding-setup">
+          <Sparkles size={16} aria-hidden="true" />
+          <div className="home-onboarding-copy">
+            <strong>{tr("Connect an AI provider to start")}</strong>
+            <span>{toolWarning}</span>
+          </div>
+          <button className="primary" type="button" onClick={() => onSettings("ai")}>
+            {tr("Open Settings")} <ArrowUpRight size={13} aria-hidden="true" />
+          </button>
+        </div> : <div className="home-onboarding-intro">
+          <BookOpen size={18} strokeWidth={1.7} aria-hidden="true" />
+          <div className="home-onboarding-copy">
+            <h2>{tr("Start your reading library")}</h2>
+            <p>{tr("Paste a YouTube, Bilibili, or Apple Podcasts link above, or import a local subtitle file.")}</p>
+          </div>
+        </div>}
+        <ul className="home-onboarding-sources">
+          <li><PlatformIcon platform="youtube" /><span>YouTube</span></li>
+          <li><PlatformIcon platform="bilibili" /><span>{tr("Bilibili")}</span></li>
+          <li><PlatformIcon platform="apple_podcasts" /><span>{tr("Apple Podcasts")}</span></li>
+          <li><button type="button" className="home-onboarding-import" onClick={onPick}>
+            <PlatformIcon platform="local" /><span>{tr("Import subtitles")}</span>
+          </button></li>
+        </ul>
+        <LibraryState library={library} error={error} onRefresh={onRefresh} />
+      </section> : <section aria-labelledby="home-recent-title" className="home-recent">
         <div className="home-section-title">
           <h2 id="home-recent-title">{tr("Recent articles")}</h2>
           <button className="text-button" type="button" onClick={onLibrary}>{tr("View library")} <ArrowRight size={15} /></button>
@@ -313,7 +340,7 @@ export function Home({
           <BookOpen size={22} strokeWidth={1.5} /><span>{tr("Paste a link to add your first article")}</span>
         </div>}
         <LibraryState library={library} error={error} onRefresh={onRefresh} />
-      </section>
+      </section>}
     </div>
   )
 }

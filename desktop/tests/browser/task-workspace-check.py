@@ -584,7 +584,7 @@ async def verify_language_preferences(browser):
     await expect(page.get_by_label('生成网页语言')).to_have_value('zh-CN')
     await page.get_by_label('界面语言').select_option('en')
     await expect(page.locator('html')).to_have_attribute('lang', 'en')
-    await page.get_by_role('button', name='Back', exact=True).click()
+    await page.get_by_role('button', name='Back to Home', exact=True).click()
     await page.get_by_role('button', name='Import subtitles', exact=True).click()
     await page.get_by_role('button', name='Generate article', exact=True).click()
     await page.wait_for_function("window.taskWorkspaceFixture.pendingGenerations.length === 1")

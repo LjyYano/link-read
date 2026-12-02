@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { highlightQueryParts, loadRecentArticles, rememberArticle, quickOpenArticles } from '../src/quickOpenState.ts'
+import { highlightQueryParts, loadRecentArticles, matchQuickOpenLink, rememberArticle, quickOpenArticles } from '../src/quickOpenState.ts'
 
 const articles = [
   { id: 'new', title: 'New article', platform: 'youtube', category: 'Technology', author: 'Yano' },
@@ -12,6 +12,41 @@ test('quick open reuses library search for title, creator and source', () => {
   assert.deepEqual(quickOpenArticles(articles, 'MEME', []), [articles[1]])
   assert.deepEqual(quickOpenArticles(articles, '播客', []), [articles[1]])
   assert.deepEqual(quickOpenArticles(articles, ' article ', []).map(a => a.id), ['new', 'old'])
+})
+
+test('quick open recognizes complete YouTube, Bilibili, and Apple Podcasts links', () => {
+  for (const [query, url, platform] of [
+    ['https://youtu.be/abcdefghijk?si=share', 'https://www.youtube.com/watch?v=abcdefghijk', 'youtube'],
+    ['https://m.bilibili.com/video/BV1BhKf6mEYR/?p=02', 'https://www.bilibili.com/video/BV1BhKf6mEYR?p=2', 'bilibili'],
+    ['https://b23.tv/abc123/', 'https://b23.tv/abc123', 'bilibili'],
+    ['https://podcasts.apple.com/GB/podcast/a-show/id12345?i=67890&uo=4', 'https://podcasts.apple.com/gb/podcast/id12345?i=67890', 'apple_podcasts'],
+  ]) {
+    assert.deepEqual(matchQuickOpenLink(query, articles), { kind: 'create', url, platform }, query)
+  }
+})
+
+test('quick open finds an archive by source identity, without duplicate search results', () => {
+  const stored = { ...articles[0], sourceUrl: 'https://www.youtube.com/watch?v=abcdefghijk&feature=share' }
+  const alias = 'https://youtu.be/abcdefghijk'
+  assert.deepEqual(matchQuickOpenLink(alias, [stored]), {
+    kind: 'existing', article: stored, url: 'https://www.youtube.com/watch?v=abcdefghijk', platform: 'youtube',
+  })
+  assert.deepEqual(quickOpenArticles([stored, articles[2]], alias, []), [stored])
+  const exactTitle = { ...stored, title: alias }
+  assert.deepEqual(quickOpenArticles([exactTitle], alias, []), [exactTitle])
+  const archive = { ...articles[2], sourceUrl: 'https://www.bilibili.com/video/BV1BhKf6mEYR?p=2' }
+  assert.equal(matchQuickOpenLink('https://www.bilibili.com/video/BV1BhKf6mEYR?p=1', [archive])?.kind, 'create')
+  assert.equal(matchQuickOpenLink('https://www.bilibili.com/video/BV1BhKf6mEYR?p=02', [archive])?.article, archive)
+})
+
+test('quick open ignores general search terms, unsupported hosts and incomplete media links', () => {
+  for (const query of [
+    ' some title ', 'https://example.org/video/abcdefghijk', 'https://youtu.be/short',
+    'http://www.youtube.com/watch?v=abcdefghijk', 'https://podcasts.apple.com/us/podcast/id12345',
+    'https://www.bilibili.com/video/BV1BhKf6mEYR?p=0', 'https://youtu.be/abcdefghijk https://youtu.be/lmnopqrstuv',
+  ]) {
+    assert.equal(matchQuickOpenLink(query, articles), undefined, query)
+  }
 })
 
 test('recent ordering uses live article IDs and never resurrects deleted entries', () => {

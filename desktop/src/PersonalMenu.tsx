@@ -105,7 +105,8 @@ export function PersonalMenu({
       </>}
     </button>
     {open && createPortal(
-      <div ref={menu} id={id} className="personal-menu" style={layout} role="menu" aria-labelledby={`${id}-title`}
+      <div ref={menu} id={id} className="personal-menu" data-placement={compact ? "below" : "above"}
+        style={layout} role="menu" aria-labelledby={`${id}-title`}
         data-action-menu data-reader-shortcuts-blocked onKeyDown={menuNavigation}>
         <div className="personal-overview">
           <div className="personal-overview-heading">

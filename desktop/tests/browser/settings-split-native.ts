@@ -1,6 +1,7 @@
 // Native transport test double. The App is real; only IPC is answered here.
 // No command reaches a model, ASR, a system dialog or the network.
-import type { Article } from "../../src/api"
+import type { Article, Provider } from "../../src/api"
+import type { TaskJournal } from "../../src/taskJournal"
 import type { ReaderThemePreference } from "../../src/readingPreferences"
 
 type FixtureState = {
@@ -14,6 +15,8 @@ type FixtureState = {
   antigravityModelListAvailable?: boolean
   claudeUsesGlm?: boolean
   readerTheme?: ReaderThemePreference
+  provider?: Provider
+  journal?: TaskJournal
   articles?: Article[]
   calls: Array<{ command: string; args: unknown }>
   unknown: string[]
@@ -52,7 +55,7 @@ const storage = {
 }
 const answeredWithNull = [
   "set_ui_language", "sync_menu_context", "save_preferences", "save_api_token", "delete_api_token", "save_asr_token",
-  "delete_asr_token", "save_task_journal", "load_task_journal", "open_library_folder", "open_external",
+  "delete_asr_token", "save_task_journal", "open_library_folder", "open_external",
   "locate_ffmpeg", "pick_executable", "pick_library_folder", "pick_cookies_file",
 ]
 
@@ -61,6 +64,7 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
   s.calls.push({ command, args })
   let result: any
   switch (command) {
+    case "load_task_journal": result = s.journal ?? null; break;
     case "list_cli_models":
       result = null
       if (args.provider === "claude" && s.claudeUsesGlm) {
@@ -86,7 +90,7 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
       result = {
         version: 1,
         preferences: {
-          provider: "codex", paths: { codex: "", claude: "" }, api: { baseUrl: "", model: "" },
+          provider: s.provider ?? "codex", paths: { codex: "", claude: "" }, api: { baseUrl: "", model: "" },
           asr: { enabled: s.asrEnabled, reuseToken: false, baseUrl: "https://dashscope.aliyuncs.com/api/v1",
             model: "paraformer-v2", maxMinutes: 120, chunkMinutes: 5, ffmpegPath: "" },
         },

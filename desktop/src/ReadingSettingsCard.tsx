@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { ChevronDown, RotateCcw } from "lucide-react"
 import { listSystemFonts } from "./api"
-import { tr } from "./language.ts"
+import { locale, tr } from "./language.ts"
 import {
   defaultReadingPreferences, isValidCustomFont, maxReaderFontSize, minReaderFontSize,
   readingPreferencesEqual, recommendedSystemFonts, resolveEffectiveReaderTheme,
@@ -11,19 +11,49 @@ import {
 import type { ResolvedTheme } from "./themeState"
 
 const lineHeightValues: Record<ReaderLineSpacing, number> = { compact: 1.7, standard: 1.8, relaxed: 2.05 }
+const paragraphGaps: Record<ReaderLineSpacing, string> = { compact: "0.72em", standard: "0.88em", relaxed: "1.12em" }
 
 export function ReadingSettingsCard({
   value, onChange, appResolvedTheme, disabled = false, error, saveStatus,
 }: {
   value: ReadingPreferences
-  onChange: (next: ReadingPreferences) => void
+  onChange: (next: Partial<ReadingPreferences>) => Promise<void> | void
   appResolvedTheme: ResolvedTheme
   disabled?: boolean
-  error: string
+  error?: string
   saveStatus?: { text: string; saved: boolean }
 }) {
   const [systemFonts, setSystemFonts] = useState<string[]>([])
   const [fontsLoaded, setFontsLoaded] = useState(false)
+  const [draftFontSize, setDraftFontSize] = useState<number>()
+  const fontSize = draftFontSize ?? value.fontSize
+  const pendingFontSize = useRef<number | undefined>(undefined)
+  const fontSaveTimer = useRef<number | undefined>(undefined)
+  const fontSaveRevision = useRef(0)
+  const persist = useRef(onChange)
+  persist.current = onChange
+
+  function flushFontSize() {
+    window.clearTimeout(fontSaveTimer.current)
+    const size = pendingFontSize.current
+    if (size === undefined) return
+    pendingFontSize.current = undefined
+    const revision = fontSaveRevision.current
+    void Promise.resolve(persist.current({ fontSize: size })).then(() => {
+      if (fontSaveRevision.current === revision) setDraftFontSize(undefined)
+    })
+  }
+
+  function changeFontSize(size: number, immediate = false) {
+    fontSaveRevision.current++
+    setDraftFontSize(size)
+    pendingFontSize.current = size
+    window.clearTimeout(fontSaveTimer.current)
+    if (immediate) flushFontSize()
+    else fontSaveTimer.current = window.setTimeout(flushFontSize, 180)
+  }
+
+  useEffect(() => () => { flushFontSize(); fontSaveRevision.current++ }, [])
 
   useEffect(() => {
     let active = true
@@ -57,11 +87,18 @@ export function ReadingSettingsCard({
 
   function patch(partial: Partial<ReadingPreferences>) {
     if (disabled) return
-    const next = { ...value, ...partial }
-    if (next.fontFamily === "custom" && !next.customFont) {
-      next.customFont = recommended[0] ?? others[0] ?? "PingFang SC"
+    if (partial.fontFamily === "custom" && !(partial.customFont || value.customFont)) {
+      partial = { ...partial, customFont: recommended[0] ?? others[0] ?? "PingFang SC" }
     }
-    onChange(next)
+    void onChange(partial)
+  }
+
+  function resetDefaults() {
+    window.clearTimeout(fontSaveTimer.current)
+    pendingFontSize.current = undefined
+    fontSaveRevision.current++
+    setDraftFontSize(undefined)
+    void onChange(defaultReadingPreferences())
   }
 
   const themeOptions: ReadonlyArray<{ id: ReaderThemePreference; label: string }> = [
@@ -102,27 +139,34 @@ export function ReadingSettingsCard({
             {saveStatus.text}
           </span>
         )}
-        <button className="text-button" type="button" disabled={disabled || isDefault}
-          onClick={() => onChange(defaultReadingPreferences())}>
+        <button className="text-button" type="button" disabled={disabled || (isDefault && draftFontSize === undefined)}
+          onClick={resetDefaults}>
           <RotateCcw size={13} aria-hidden="true" />{tr("Reset defaults")}
         </button>
       </div>
     </header>
     <div className="settings-card-body">
       <div className="reading-preview-card" data-preview-theme={effectiveTheme} data-preview-width={value.lineWidth} aria-label={tr("Typography preview")}>
-        <div className="reading-preview-inner" style={{ fontFamily: previewFont }}>
+        <div className="reading-preview-inner" lang={locale()}
+          style={{ fontFamily: previewFont, "--preview-para-gap": paragraphGaps[value.lineSpacing] } as CSSProperties}>
           <div className={`reading-preview-hero${value.showCover ? " has-cover" : ""}`}>
             {value.showCover && <span className="reading-preview-cover" aria-hidden="true" />}
             <span className="reading-preview-title">{tr("Reading preview")}</span>
           </div>
           <p className="reading-preview-sample" style={{
-            fontSize: `${value.fontSize}px`,
+            fontSize: `${fontSize}px`,
             lineHeight: lineHeightValues[value.lineSpacing],
           }}>
             {tr("Archives store pure JSON data. Reading in the app, opening in a browser, and exporting HTML all render on demand with these preferences. ")}
             <strong className={value.showHighlights ? "reading-preview-highlight" : "reading-preview-plain"}>
               {tr("Highlighted quotes appear emphasized like this.")}
             </strong>
+          </p>
+          <p className="reading-preview-sample" style={{
+            fontSize: `${fontSize}px`,
+            lineHeight: lineHeightValues[value.lineSpacing],
+          }}>
+            {tr("Adjust the line spacing to give each paragraph more or less room. Your reading preferences apply to the entire article.")}
           </p>
         </div>
       </div>
@@ -187,17 +231,18 @@ export function ReadingSettingsCard({
         <span className="settings-label" id="reading-size-label">{tr("Font size")}</span>
         <div className="settings-field-control reading-size-row" role="group" aria-labelledby="reading-size-label">
           <button className="secondary reading-size-step" type="button"
-            disabled={disabled || value.fontSize <= minReaderFontSize}
+            disabled={disabled || fontSize <= minReaderFontSize}
             aria-label={tr("Decrease font size")}
-            onClick={() => patch({ fontSize: Math.max(minReaderFontSize, value.fontSize - 1) })}>A−</button>
+            onClick={() => changeFontSize(fontSize - 1, true)}>A−</button>
           <input className="reading-size-slider" type="range" min={minReaderFontSize} max={maxReaderFontSize} step={1}
-            value={value.fontSize} disabled={disabled} aria-label={tr("Font size")}
-            onChange={event => patch({ fontSize: Number(event.target.value) })} />
+            value={fontSize} disabled={disabled} aria-label={tr("Font size")}
+            onChange={event => changeFontSize(Number(event.target.value))}
+            onPointerUp={flushFontSize} onPointerCancel={flushFontSize} onKeyUp={flushFontSize} onBlur={flushFontSize} />
           <button className="secondary reading-size-step" type="button"
-            disabled={disabled || value.fontSize >= maxReaderFontSize}
+            disabled={disabled || fontSize >= maxReaderFontSize}
             aria-label={tr("Increase font size")}
-            onClick={() => patch({ fontSize: Math.min(maxReaderFontSize, value.fontSize + 1) })}>A+</button>
-          <span className="reading-size-value" aria-live="polite">{value.fontSize} px</span>
+            onClick={() => changeFontSize(fontSize + 1, true)}>A+</button>
+          <span className="reading-size-value" aria-live="polite">{fontSize} px</span>
         </div>
       </div>
 

@@ -1,5 +1,7 @@
 import type { Article } from "./api"
 import { searchArticles } from "./libraryState.ts"
+import { previewKey } from "./previewState.ts"
+import { normalizeVideoLink } from "./videoLinks.ts"
 
 const recentKey = "linkread-recently-opened-v1"
 const limit = 30
@@ -19,9 +21,28 @@ export function rememberArticle(recent: string[], id: string): string[] {
   return next
 }
 
+type LinkPlatform = Exclude<Article["platform"], "local">
+export type QuickOpenLinkMatch =
+  | { kind: "existing"; article: Article; url: string; platform: LinkPlatform }
+  | { kind: "create"; url: string; platform: LinkPlatform }
+
+export function matchQuickOpenLink(query: string, articles: Article[]): QuickOpenLinkMatch | undefined {
+  let url: string
+  try { url = normalizeVideoLink(query) } catch { return undefined }
+  const key = previewKey(url)
+  if (!key) return undefined
+  const host = new URL(url).hostname
+  const platform = host === "www.youtube.com" ? "youtube" : host === "podcasts.apple.com" ? "apple_podcasts" : "bilibili"
+  const article = articles.find(item => item.sourceUrl && previewKey(item.sourceUrl) === key)
+  return article ? { kind: "existing", article, url, platform } : { kind: "create", url, platform }
+}
+
 export function quickOpenArticles(articles: Article[], query: string, recent: string[]): Article[] {
   const matching = searchArticles(articles, query)
-  if (query.trim()) return matching
+  if (query.trim()) {
+    const link = matchQuickOpenLink(query, articles)
+    return link?.kind === "existing" && !matching.includes(link.article) ? [link.article, ...matching] : matching
+  }
   const order = new Map(recent.map((id, index) => [id, index]))
   // Filter through the actual library first: deleted/replaced history never
   // becomes an invented article or an arbitrary path passed to the native layer.

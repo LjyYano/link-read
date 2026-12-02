@@ -82,9 +82,10 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
   else if (command === 'install_app_update') throw 'update_download_failed'
   else if (command === 'load_task_journal') result = clone(fixture.journal)
   else if (command === 'save_task_journal') { fixture.journal = clone(args.journal); result = null }
-  else if (command === 'list_articles') result = { articles: clone(fixture.library), unavailable: 0 }
+  else if (command === 'list_articles') result = { articles: clone(fixture.library), unavailable: config.unavailable ?? 0 }
   else if (command === 'check_tool') result = { executable: fixture.missingTool ? null : '/fixture/codex',
     keyAvailable: !fixture.missingTool && !config.missingKey }
+  else if (command === 'pick_subtitle') result = '/fixture/first-article.srt'
   else if (command === 'preview_video') {
     if (fixture.heldPreview === args.source) {
       await new Promise<void>(resolve => { fixture.releasePreview = resolve })

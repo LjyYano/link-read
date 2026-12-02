@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react"
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react"
 import { AudioLines, BookOpenText, ChevronLeft, FolderOpen, KeyRound, LoaderCircle, Plug, SlidersHorizontal, Sparkles } from "lucide-react"
 import {
   checkTool, deleteApiToken, deleteAsrToken, listCliModels, loadApiToken, loadAsrToken, pickExecutable, providerNames,
@@ -38,6 +38,8 @@ import { YoutubeCookiesPanel } from "./YoutubeCookiesPanel"
 import { defaultYoutubeCookies } from "./youtubeCookies"
 import "./settings.css"
 
+type InstantSaveScope = "language" | "reading" | "updates"
+
 export type SettingsTarget = SettingsTabId
 export type SettingsLeaveGuard = {
   confirm: (proceed: () => void) => boolean
@@ -60,7 +62,7 @@ const cliToolIcons: Record<CliProvider, string> = {
 }
 
 export function Settings({ preferences, onSave, onBack, onTokenChanged, settingsGate, settingsRecovery,
-  leaveGuard, target, language, onLanguageChange, languageError, theme, onThemeChange, resolvedAppTheme,
+  leaveGuard, target, targetNonce, language, onLanguageChange, languageError, theme, onThemeChange, resolvedAppTheme,
   reading, onReadingChange, updatePreferences, onUpdatePreferencesChange, updates, updateInstallBlocker,
   unifiedHeader = false, busy = false, storageVersion = 0,
   onStorageChanged, onSyncRefresh }: {
@@ -72,6 +74,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   settingsRecovery: boolean
   leaveGuard: RefObject<SettingsLeaveGuard | null>
   target?: SettingsTarget
+  targetNonce?: number
   language: LanguageSettings
   onLanguageChange: (language: LanguageSettings) => void | Promise<void>
   languageError: string
@@ -79,7 +82,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   onThemeChange: (theme: ThemeMode) => void | Promise<void>
   resolvedAppTheme: ResolvedTheme
   reading: ReadingPreferences
-  onReadingChange: (reading: ReadingPreferences) => void | Promise<void>
+  onReadingChange: (reading: Partial<ReadingPreferences>) => void | Promise<void>
   updatePreferences?: UpdatePreferences
   onUpdatePreferencesChange?: (next: UpdatePreferences) => void | Promise<void>
   updates?: AppUpdatesController
@@ -93,7 +96,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   const [draft, setDraft] = useState<SettingsDraft>(() => ({ preferences, apiToken: "", asrToken: "" }))
   const [baseline, setBaseline] = useState(draft)
   const [activeTab, setActiveTab] = useState<SettingsTarget>(() => target ?? (settingsRecovery ? "ai" : "general"))
-  const [preferenceError, setPreferenceError] = useState("")
+  const [viewingProvider, setViewingProvider] = useState<Provider>(preferences.provider)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState("")
   const [saving, setSaving] = useState(false)
@@ -107,14 +110,15 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     claude: builtinCliCatalog("claude"),
   }))
   const [error, setError] = useState("")
-  const [savedNotice, setSavedNotice] = useState(false)
-  const [instantSaveState, setInstantSaveState] = useState<InstantSaveState>("idle")
+  const [savedNoticeTab, setSavedNoticeTab] = useState<FormSettingsTabId | null>(null)
+  const [instantSave, setInstantSave] = useState<{ scope: InstantSaveScope; state: InstantSaveState; error?: string }>()
   const [confirmClearKind, setConfirmClearKind] = useState<"apiToken" | "asrToken">()
   const [pendingLeaveAction, setPendingLeaveAction] = useState<() => void>()
   const [failureField, setFailureField] = useState<{ id: SettingsField }>()
   const keyLoadRevision = useRef(0)
   const toolPickRevision = useRef(0)
   const instantSaveRevision = useRef(0)
+  const instantSaveTimer = useRef<number | undefined>(undefined)
   const preserveLoadDraft = useRef(false)
   const connectionRevision = useRef(new ConnectionRevision())
   const connectionIdentity = useRef("")
@@ -130,9 +134,9 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   const disabled = loading || saving || Boolean(loadError)
   // Checks are stored per CLI tool. The status line shows the selected tool's result only while it
   // was made for the path still in the draft: an answer for an older path is never shown as current.
-  const toolPath = provider === "api" ? "" : paths[provider] ?? ""
-  const toolNote = provider === "api" ? undefined : toolNotes[provider]
-  const liveCatalogTool = provider === "copilot" || provider === "antigravity" ? provider : undefined
+  const toolPath = viewingProvider === "api" ? "" : paths[viewingProvider] ?? ""
+  const toolNote = viewingProvider === "api" ? undefined : toolNotes[viewingProvider]
+  const liveCatalogTool = viewingProvider === "copilot" || viewingProvider === "antigravity" ? viewingProvider : undefined
   const visibleLiveCatalog = useLiveCliCatalog(liveCatalogTool, toolPath)
   const copilotPath = baseline.preferences.paths.copilot ?? ""
   const antigravityPath = baseline.preferences.paths.antigravity ?? ""
@@ -140,11 +144,13 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     && Boolean(visibleToolCheck(toolChecks, "copilot", copilotPath)?.executable)
   const antigravityDetected = (paths.antigravity ?? "") === antigravityPath
     && Boolean(visibleToolCheck(toolChecks, "antigravity", antigravityPath)?.executable)
-  const currentCheck = provider === "api" ? undefined : toolChecks[provider]
-  const toolInfo = provider === "api" ? undefined : visibleToolCheck(toolChecks, provider, toolPath)
+  const currentCheck = viewingProvider === "api" ? undefined : toolChecks[viewingProvider]
+  const toolInfo = viewingProvider === "api" ? undefined : visibleToolCheck(toolChecks, viewingProvider, toolPath)
   const toolError = currentCheck?.key === toolPath && currentCheck.failed
     ? tr("Could not check the tool path. Make sure the executable is available and retry.") : ""
   const pendingTarget = useRef(target)
+  const viewingProviderRef = useRef(viewingProvider)
+  viewingProviderRef.current = viewingProvider
   const currentDraft = useRef(draft)
   currentDraft.current = draft
   const currentDisabled = useRef(disabled)
@@ -152,30 +158,41 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   const settingsForm = useRef<HTMLFormElement>(null)
 
   function selectTab(nextTab: SettingsTarget) {
-    setActiveTab(nextTab)
-    setInstantSaveState(current => current === "saved" ? "idle" : current)
+    pendingTarget.current = undefined
+    setSavedNoticeTab(null)
+    if (nextTab !== activeTab) {
+      instantSaveRevision.current++
+      window.clearTimeout(instantSaveTimer.current)
+      setInstantSave(undefined)
+      setActiveTab(nextTab)
+    }
   }
 
-  function selectProvider(id: Provider) {
-    // The old radio inputs never fired onChange for the already-selected item: reselecting
-    // must not clear the connection test result or a validation error.
+  function inspectProvider(id: Provider) {
+    pendingTarget.current = undefined
+    if (id !== viewingProvider) toolPickRevision.current++
+    setViewingProvider(id)
+  }
+
+  function selectDefaultProvider(id: Provider) {
     if (id === provider) return
-    update(current => ({ ...current, preferences: { ...current.preferences, provider: id } }), true)
+    update(current => ({ ...current, preferences: { ...current.preferences, provider: id } }))
   }
 
   function onToolKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    const next = neighborSettingsTab(providers, provider, event.key)
+    const next = neighborSettingsTab(providers, viewingProvider, event.key)
     if (!next) return
     event.preventDefault()
-    selectProvider(next)
+    inspectProvider(next)
     document.getElementById(`ai-tool-${next}`)?.focus()
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!target) return
-    pendingTarget.current = target
     selectTab(target)
-  }, [target])
+    pendingTarget.current = target
+    if (target === "ai") setViewingProvider(currentDraft.current.preferences.provider)
+  }, [target, targetNonce])
 
   // The content column scrolls on its own, so a newly selected section starts at the top.
   // Declared before the target effect: that one then brings its field into view.
@@ -184,8 +201,9 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   // Runs once the switched section is committed: only then is the failing field visible and
   // focusable. A frame callback could run before that commit and silently do nothing.
   useLayoutEffect(() => {
-    if (!failureField) return
-    const field = document.getElementById(failureField.id)
+    if (!failureField || pendingLeaveAction || disabled) return
+    const id = failureField.id === "provider" ? `ai-tool-${viewingProvider}` : failureField.id
+    const field = document.getElementById(id)
       || document.getElementById(`${failureField.id}-change`)
       || (failureField.id === "api-token" ? document.getElementById("asr-credential-source") : null)
       || document.getElementById("settings-error")
@@ -199,7 +217,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       field.scrollIntoView({ block: "nearest" })
     }
     setFailureField(undefined)
-  }, [failureField])
+  }, [failureField, pendingLeaveAction, disabled, viewingProvider])
 
   useLayoutEffect(() => {
     const destination = pendingTarget.current
@@ -214,6 +232,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     }
     let field = destination === "youtube" ? "youtube-cookie-mode" : "asr-enabled"
     if (destination === "ai") {
+      if (viewingProvider !== provider) return
       if (provider === "api") {
         field = "api-token"
         try { validateApiConfiguration(api, draft.apiToken) } catch (failure) {
@@ -231,11 +250,11 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       element.focus({ preventScroll: true })
       element.scrollIntoView({ block: "nearest" })
     }
-  }, [activeTab, disabled, provider, api, draft.apiToken, toolInfo, toolError])
+  }, [activeTab, disabled, targetNonce, provider, viewingProvider, api, draft.apiToken, toolInfo, toolError])
 
   // Bind results to the exact configuration at render time as well as at edit
   // time. A late native response must never certify a different draft.
-  const identity = JSON.stringify([provider, api.baseUrl, api.model, draft.apiToken])
+  const identity = JSON.stringify([api.baseUrl, api.model, draft.apiToken])
   if (connectionIdentity.current !== identity) {
     connectionIdentity.current = identity
     connectionRevision.current.invalidate()
@@ -266,17 +285,24 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       keyLoadRevision.current++
       toolPickRevision.current++
       instantSaveRevision.current++
+      window.clearTimeout(instantSaveTimer.current)
       connectionRevision.current.invalidate()
     }
   }, [])
 
+  const saveOnShortcut = useEffectEvent(() => { void commitSave() })
+
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.isComposing
-        || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.altKey) return
       if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
-      event.preventDefault()
-      latest.current.onBack()
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "s") {
+        event.preventDefault()
+        saveOnShortcut()
+      } else if (event.key === "Escape" && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault()
+        latest.current.onBack()
+      }
     }
     function beforeUnload(event: BeforeUnloadEvent) {
       if (!latest.current.dirty && !savingNow.current && !latest.current.asrTesting) return
@@ -318,17 +344,17 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   }, [toolPathsKey])
 
   useEffect(() => {
-    if (provider !== "codex" && provider !== "claude") return
+    if (viewingProvider !== "codex" && viewingProvider !== "claude") return
     let active = true
-    listCliModels(provider).then(
+    listCliModels(viewingProvider).then(
       catalog => {
-        if (!active || !catalog || (provider === "codex" && !catalog.models.length)) return
-        setCliCatalogs(current => ({ ...current, [provider]: catalog }))
+        if (!active || !catalog || (viewingProvider === "codex" && !catalog.models.length)) return
+        setCliCatalogs(current => ({ ...current, [viewingProvider]: catalog }))
       },
       () => { /* Keep builtin fallback catalog when native cache lookup is unavailable. */ },
     )
     return () => { active = false }
-  }, [provider])
+  }, [viewingProvider])
 
   useEffect(() => {
     if (activeTab !== "ai" || disabled) return
@@ -362,7 +388,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       connectionRevision.current.invalidate()
       setTestResult(undefined)
     }
-    setSavedNotice(false)
+    setSavedNoticeTab(null)
     setError("")
     setDraft(change)
   }
@@ -372,7 +398,11 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     if (failure instanceof SettingsValidationError) {
       const targetTab = failure.field === "api-token" && draft.preferences.provider !== "api" && draft.preferences.asr.enabled && draft.preferences.asr.reuseToken
         ? "asr" : tabForField(failure.field)
-      setActiveTab(targetTab)
+      selectTab(targetTab)
+      if (targetTab === "ai") {
+        const failingProvider = providers.find(id => failure.field.startsWith(`${id}-`))
+        setViewingProvider(failingProvider ?? provider)
+      }
       setFailureField({ id: failure.field })
     }
   }
@@ -387,7 +417,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       const selected = await pickExecutable(tr("Choose {0} executable", providerNames[tool]))
       if (selected && mounted.current && !currentDisabled.current
         && toolPickRevision.current === rev && currentDraft.current === draftAtSelection
-        && currentDraft.current.preferences.provider === tool) {
+        && viewingProviderRef.current === tool) {
         update(current => ({
           ...current,
           preferences: { ...current.preferences, paths: { ...current.preferences.paths, [tool]: selected } },
@@ -435,7 +465,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       setDraft(current => ({ ...current, [kind]: current[kind] === original ? "" : current[kind] }))
       connectionRevision.current.invalidate()
       setTestResult(undefined)
-      setSavedNotice(false)
+      setSavedNoticeTab(null)
       setConfirmClearKind(undefined)
       if (kind === "apiToken") onTokenChanged()
     } catch {
@@ -448,38 +478,50 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     }
   }
 
-  async function save(event: FormEvent) {
-    event.preventDefault()
-    if (disabled || savingNow.current || testing || asrTesting || (!dirty && !settingsRecovery)) return
+  function discardDraft() {
+    if (disabled || savingNow.current || testingNow.current || asrTesting) return
+    setDraft(baseline)
+    setError("")
+    setFailureField(undefined)
+    setSavedNoticeTab(null)
+    setTestResult(undefined)
+    connectionRevision.current.invalidate()
+  }
+
+  async function commitSave(): Promise<boolean> {
+    if (disabled || savingNow.current || testingNow.current || asrTesting || (!dirty && !settingsRecovery)) return false
     savingNow.current = true
     setSaving(true)
     setError("")
-    setSavedNotice(false)
+    setSavedNoticeTab(null)
     try {
       const saved = await settingsGate.save(() => saveSettingsDraft(draft, baseline, {
         saveApiToken, deleteApiToken, saveAsrToken, deleteAsrToken, savePreferences: onSave,
       }))
-      if (!mounted.current) return
+      if (!mounted.current) return false
       setDraft(saved)
       setBaseline(saved)
-      setSavedNotice(true)
+      setSavedNoticeTab(activeTab === "general" || activeTab === "reading" ? null : activeTab)
       onTokenChanged()
+      return true
     } catch (failure) {
-      if (!mounted.current) return
+      if (!mounted.current) return false
       showFailure(failure)
       if (failure instanceof SettingsSaveError && failure.rollbackFailed) {
         await readKeys(true)
         if (mounted.current) onTokenChanged()
       }
+      return false
     } finally {
       savingNow.current = false
       if (mounted.current) setSaving(false)
     }
   }
 
-  const canTestConnection = Boolean(draft.apiToken.trim()) || isLoopbackBaseUrl(api.baseUrl)
+  const canTestConnection = Boolean(api.baseUrl.trim() && api.model.trim()
+    && (draft.apiToken.trim() || isLoopbackBaseUrl(api.baseUrl)))
   const leaveNotices = [
-    ...(dirty ? [tr("Leaving Settings will discard your unsaved changes.")] : []),
+    ...(dirty ? [tr("Save or discard your changes before leaving Settings.")] : []),
     ...(asrTesting ? [tr("The speech test is still running in the cloud.")] : []),
   ]
   const clearLabel = confirmClearKind === "apiToken" ? tr("AI API key") : tr("Speech API key")
@@ -492,49 +534,76 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     { id: "youtube", label: tr("YouTube cookies"), icon: KeyRound },
   ]
 
-  async function applyInstantPreference(work: () => void | Promise<void>) {
+  async function applyInstantPreference(scope: InstantSaveScope, work: () => void | Promise<void>) {
     const revision = ++instantSaveRevision.current
-    setPreferenceError("")
-    setInstantSaveState("saving")
+    window.clearTimeout(instantSaveTimer.current)
+    if (mounted.current) setInstantSave({ scope, state: "saving" })
     try {
       await work()
       if (mounted.current && instantSaveRevision.current === revision) {
-        setInstantSaveState("saved")
+        setInstantSave({ scope, state: "saved" })
+        instantSaveTimer.current = window.setTimeout(() => setInstantSave(undefined), 2200)
       }
     } catch (failure) {
       if (mounted.current && instantSaveRevision.current === revision) {
-        setInstantSaveState("idle")
-        setPreferenceError(failure instanceof Error ? failure.message : String(failure))
+        const message = failure instanceof Error ? failure.message : String(failure)
+        setInstantSave({ scope, state: "idle", error: message })
       }
     }
   }
 
   function applyLanguage(next: LanguageSettings) {
-    return applyInstantPreference(() => onLanguageChange(next))
+    return applyInstantPreference("language", () => onLanguageChange(next))
   }
 
   function applyTheme(next: ThemeMode) {
-    return applyInstantPreference(() => onThemeChange(next))
+    return applyInstantPreference("language", () => onThemeChange(next))
   }
 
-  function applyReading(next: ReadingPreferences) {
-    return applyInstantPreference(() => onReadingChange(next))
+  function applyReading(next: Partial<ReadingPreferences>) {
+    return applyInstantPreference("reading", () => onReadingChange(next))
   }
 
   function applyUpdatePreferences(next: UpdatePreferences) {
-    if (!onUpdatePreferencesChange) return Promise.resolve()
-    return applyInstantPreference(() => onUpdatePreferencesChange(next))
+    if (!onUpdatePreferencesChange) return
+    return applyInstantPreference("updates", () => onUpdatePreferencesChange(next))
+  }
+
+  function instantError(scope: InstantSaveScope) {
+    return instantSave?.scope === scope ? instantSave.error : undefined
+  }
+
+  function scopedSaveStatus(scope: InstantSaveScope) {
+    return instantSaveStatus({
+      instantSaveState: instantSave?.scope === scope ? instantSave.state : "idle",
+      hasInstantError: Boolean(instantError(scope) || (scope === "language" && languageError)),
+    })
   }
 
   const dirtyTabs = dirtySettingsTabs(draft, baseline)
-  const generalSaveStatus = instantSaveStatus({
-    instantSaveState: activeTab === "general" ? instantSaveState : "idle",
-    hasInstantError: Boolean(preferenceError || languageError),
-  })
-  const readingSaveStatus = instantSaveStatus({
-    instantSaveState: activeTab === "reading" ? instantSaveState : "idle",
-    hasInstantError: Boolean(preferenceError),
-  })
+  const dirtyFormTabs = tabs.filter(tab => tab.id !== "general" && tab.id !== "reading" && dirtyTabs[tab.id])
+  const formActionsDisabled = disabled || testing || asrTesting
+
+  function renderUnsavedBanner() {
+    const first = dirtyFormTabs[0]
+    if (!dirty || !first) return null
+    return (
+      <aside className="settings-unsaved-banner" aria-label={tr("Unsaved changes")}>
+        <span>{tr("Unsaved changes in {0}", dirtyFormTabs.map(tab => tab.label).join(" · "))}</span>
+        <div className="settings-action-buttons">
+          <button className="text-button" type="button" onClick={() => {
+            selectTab(first.id)
+            document.getElementById(`settings-tab-${first.id}`)?.focus()
+          }}>{tr("Review")}</button>
+          <button className="secondary" type="button" disabled={formActionsDisabled} onClick={discardDraft}>{tr("Discard")}</button>
+          <button className="primary" type="button" disabled={formActionsDisabled} onClick={() => void commitSave()}>
+            {saving ? tr("Saving…") : tr("Save settings")}
+          </button>
+        </div>
+        {error && <p className="settings-error" role="alert">{error}</p>}
+      </aside>
+    )
+  }
 
   function renderFormCardFooter(tab: FormSettingsTabId) {
     const bar = formSaveBarState({
@@ -545,7 +614,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
       saving,
       testing,
       asrTesting,
-      savedNotice,
+      savedNoticeTab,
     })
     return (
       <footer className="settings-card-save">
@@ -557,7 +626,9 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
             {bar.statusText}
           </span>
           <div className="settings-action-buttons">
-            <button className="primary" type="submit" disabled={disabled || testing || asrTesting || (!dirty && !settingsRecovery)}
+            {dirty && <button className="secondary" type="button" disabled={formActionsDisabled}
+              onClick={discardDraft}>{tr("Discard")}</button>}
+            <button className="primary" type="submit" disabled={formActionsDisabled || (!dirty && !settingsRecovery)}
               aria-label={tr("Save settings")} title={tr("Save settings")}>
               {saving && <LoaderCircle size={15} className="spin" aria-hidden="true" />}{saving ? tr("Saving…") : tr("Save settings")}
             </button>
@@ -610,7 +681,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
         })}
       </div>
     </div>
-    <form ref={settingsForm} className="settings-form" onSubmit={event => { void save(event) }} noValidate aria-busy={saving || loading}>
+    <form ref={settingsForm} className="settings-form" onSubmit={event => { event.preventDefault(); void commitSave() }} noValidate aria-busy={saving || loading}>
       {loadError && <div className="settings-load-error" role="alert">
         <p>{loadError}</p>
         <button type="button" className="text-button" disabled={loading || saving}
@@ -626,8 +697,8 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
           theme={theme}
           onThemeChange={next => { void applyTheme(next) }}
           disabled={saving}
-          error={preferenceError || languageError}
-          saveStatus={generalSaveStatus}
+          error={instantError("language") || languageError}
+          saveStatus={scopedSaveStatus("language")}
         />
         {onStorageChanged && (
           <StorageSettingsCard
@@ -645,18 +716,22 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
             updates={updates}
             installBlocker={updateInstallBlocker ?? (dirty || saving || asrTesting ? "unsavedSettings" : undefined)}
             disabled={saving}
+            saveStatus={scopedSaveStatus("updates")}
+            error={instantError("updates")}
           />
         )}
+        {activeTab === "general" && renderUnsavedBanner()}
       </div>
       <div id="settings-panel-reading" role="tabpanel" aria-labelledby="settings-tab-reading" hidden={activeTab !== "reading"}>
         <ReadingSettingsCard
           value={reading}
-          onChange={next => { void applyReading(next) }}
+          onChange={applyReading}
           appResolvedTheme={resolvedAppTheme}
           disabled={saving}
-          error={preferenceError}
-          saveStatus={readingSaveStatus}
+          error={instantError("reading")}
+          saveStatus={scopedSaveStatus("reading")}
         />
+        {activeTab === "reading" && renderUnsavedBanner()}
       </div>
       <div id="settings-panel-ai" role="tabpanel" aria-labelledby="settings-tab-ai" hidden={activeTab !== "ai"}>
       <section className="settings-card" aria-labelledby="settings-ai-heading">
@@ -669,7 +744,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
           </div>
         </header>
         <div className="ai-split">
-          <div className="ai-tool-list" id="provider" role="radiogroup" aria-label={tr("Default AI provider")} onKeyDown={onToolKeyDown}>
+          <div className="ai-tool-list" id="provider" role="tablist" aria-orientation="vertical" aria-label={tr("AI tools")} onKeyDown={onToolKeyDown}>
             {aiTools.map(tool => {
               const name = providerNames[tool.id]
               // A dot only once there is an answer: a found program, or a complete API configuration.
@@ -680,25 +755,41 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
                   key={tool.id}
                   id={`ai-tool-${tool.id}`}
                   type="button"
-                  role="radio"
-                  aria-checked={provider === tool.id}
-                  tabIndex={provider === tool.id ? 0 : -1}
-                  className={`ai-tool${provider === tool.id ? " is-active" : ""}${found ? " is-found" : ""}`}
+                  role="tab"
+                  aria-selected={viewingProvider === tool.id}
+                  aria-controls={viewingProvider === tool.id ? `ai-tool-panel-${tool.id}` : undefined}
+                  tabIndex={viewingProvider === tool.id ? 0 : -1}
+                  className={`ai-tool${viewingProvider === tool.id ? " is-active" : ""}${provider === tool.id ? " is-default" : ""}${found ? " is-found" : ""}`}
                   disabled={disabled}
-                  onClick={() => selectProvider(tool.id)}
+                  onClick={() => inspectProvider(tool.id)}
                 >
                   <span className="ai-tool-icon" data-tool={tool.id} aria-hidden="true">
                     {tool.id === "api" ? <Plug size={17} strokeWidth={1.8} />
                       : <img src={cliToolIcons[tool.id]} alt="" width={19} height={19} />}
                   </span>
                   <span className="ai-tool-label">{name}</span>
+                  {provider === tool.id && <span className="ai-tool-default-badge">{tr("Default")}</span>}
                   <span className="ai-tool-dot" aria-hidden="true" />
                 </button>
               )
             })}
           </div>
-          <div className="ai-tool-detail" id={`ai-tool-panel-${provider}`}>
-          {provider === "api" ? <>
+          <div className="ai-tool-detail" id={`ai-tool-panel-${viewingProvider}`} role="tabpanel"
+            aria-labelledby={`ai-tool-${viewingProvider}`}>
+          <div className="ai-tool-detail-header">
+            <div className="ai-tool-detail-title">
+              <span className="ai-tool-icon" data-tool={viewingProvider} aria-hidden="true">
+                {viewingProvider === "api" ? <Plug size={17} strokeWidth={1.8} />
+                  : <img src={cliToolIcons[viewingProvider]} alt="" width={19} height={19} />}
+              </span>
+              <h3>{providerNames[viewingProvider]}</h3>
+            </div>
+            {viewingProvider === provider
+              ? <span className="ai-tool-default-status"><span className="settings-green-dot" aria-hidden="true" />{tr("Default provider")}</span>
+              : <button type="button" className="secondary ai-tool-set-default" disabled={disabled}
+                onClick={() => selectDefaultProvider(viewingProvider)}>{tr("Set as default")}</button>}
+          </div>
+          {viewingProvider === "api" ? <>
             <label className="settings-field" htmlFor="api-url">
               <span className="settings-label">{tr("API URL")}</span>
               <input id="api-url" type="url" aria-label={tr("API URL")} value={api.baseUrl} disabled={disabled}
@@ -721,7 +812,8 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
             <div className="settings-card-footer settings-connect-row">
               <button className={currentTestResult?.ok ? "secondary connection-ok" : "secondary"} type="button"
                 disabled={disabled || testing || !canTestConnection}
-                title={currentTestResult?.ok ? tr("Test current settings again") : tr("Test the current URL, model, and key")}
+                title={!canTestConnection ? tr("Enter the API URL, model, and key to test")
+                  : currentTestResult?.ok ? tr("Test current settings again") : tr("Test the current URL, model, and key")}
                 onClick={() => void tryConnection()}>
                 {testing ? <LoaderCircle size={15} className="spin" aria-hidden="true" />
                   : currentTestResult?.ok ? <span className="settings-green-dot" aria-hidden="true" /> : null}
@@ -732,16 +824,16 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
             {currentTestResult && !currentTestResult.ok && <p className="settings-test-error" role="alert">{translateDetail(currentTestResult.message)}</p>}
           </> : <>
             <div className="settings-field">
-              <label className="settings-label" htmlFor={`${provider}-model`}>{tr("Model")}</label>
+              <label className="settings-label" htmlFor={`${viewingProvider}-model`}>{tr("Model")}</label>
               <div className="settings-field-control">
                 <CliModelPicker
-                  id={`${provider}-model`}
-                  provider={provider}
-                  catalog={visibleLiveCatalog?.catalog ?? cliCatalogs[provider] ?? builtinCliCatalog(provider)}
+                  id={`${viewingProvider}-model`}
+                  provider={viewingProvider}
+                  catalog={visibleLiveCatalog?.catalog ?? cliCatalogs[viewingProvider] ?? builtinCliCatalog(viewingProvider)}
                   catalogStatus={visibleLiveCatalog?.state === "ready" ? undefined : visibleLiveCatalog?.state}
                   onOpen={liveCatalogTool ? () => refreshLiveCliCatalog(liveCatalogTool, toolPath) : undefined}
                   onRefresh={liveCatalogTool ? () => refreshLiveCliCatalog(liveCatalogTool, toolPath, true) : undefined}
-                  value={cliSettings[provider] ?? defaultCliModelSettings}
+                  value={cliSettings[viewingProvider] ?? defaultCliModelSettings}
                   disabled={disabled}
                   onChange={next => update(current => {
                     const existingCli = current.preferences.cli ?? defaultCliPreferences()
@@ -749,7 +841,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
                       ...current,
                       preferences: {
                         ...current.preferences,
-                        cli: { ...existingCli, [provider]: next },
+                        cli: { ...existingCli, [viewingProvider]: next },
                       },
                     }
                   })}
@@ -757,16 +849,16 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
               </div>
             </div>
             <div className="settings-field">
-              <label className="settings-label" htmlFor={`${provider}-path`}>{tr("Executable path")}</label>
+              <label className="settings-label" htmlFor={`${viewingProvider}-path`}>{tr("Executable path")}</label>
               <div className="settings-field-control">
                 <div className="settings-path-row">
-                  <input id={`${provider}-path`} type="text" aria-label={tr("{0} path", providerNames[provider])} disabled={disabled}
-                    placeholder={toolInfo?.executable || tr("Leave blank to find automatically")} value={paths[provider] ?? ""} autoComplete="off" spellCheck={false}
+                  <input id={`${viewingProvider}-path`} type="text" aria-label={tr("{0} path", providerNames[viewingProvider])} disabled={disabled}
+                    placeholder={toolInfo?.executable || tr("Leave blank to find automatically")} value={paths[viewingProvider] ?? ""} autoComplete="off" spellCheck={false}
                     onChange={event => update(current => ({ ...current, preferences: {
-                      ...current.preferences, paths: { ...current.preferences.paths, [provider]: event.target.value },
+                      ...current.preferences, paths: { ...current.preferences.paths, [viewingProvider]: event.target.value },
                     } }))} />
                   <button type="button" className="secondary" disabled={disabled || pickingTool}
-                    onClick={() => void chooseExecutable(provider)}>
+                    onClick={() => void chooseExecutable(viewingProvider)}>
                     <FolderOpen size={15} aria-hidden="true" /> {tr("Browse…")}
                   </button>
                 </div>
@@ -774,13 +866,13 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
             </div>
             <div className="settings-tool-status" role="status">
               {toolInfo?.executable ? <span className="settings-recognized" title={tr("The executable is available. Verify sign-in separately.")}>
-                <span className="settings-green-dot" aria-hidden="true" />{tr("Detected")} {providerNames[provider]}
-              </span> : toolError || (toolInfo ? tr("{0} was not found. Enter its executable path.", providerNames[provider]) : tr("Finding local tools…"))}
-              {provider === "claude" && toolInfo?.executable && !toolInfo.keyAvailable &&
+                <span className="settings-green-dot" aria-hidden="true" />{tr("Detected")} {providerNames[viewingProvider]}
+              </span> : toolError || (toolInfo ? tr("{0} was not found. Enter its executable path.", providerNames[viewingProvider]) : tr("Finding local tools…"))}
+              {viewingProvider === "claude" && toolInfo?.executable && !toolInfo.keyAvailable &&
                 <p id="claude-auth-status" tabIndex={-1}>{tr("Configure ANTHROPIC_API_KEY for Claude Code.")}</p>}
-              {provider !== "codex" && provider !== "claude" &&
-                <p id={`${provider}-note`} className="settings-tool-note">
-                  {tr("Uses the {0} sign-in on this Mac.", providerNames[provider])}
+              {viewingProvider !== "codex" && viewingProvider !== "claude" &&
+                <p id={`${viewingProvider}-note`} className="settings-tool-note">
+                  {tr("Uses the {0} sign-in on this Mac.", providerNames[viewingProvider])}
                   {toolNote && <><br />{tr(toolNote)}</>}
                 </p>}
             </div>
@@ -818,9 +910,19 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
     {pendingLeaveAction && (
       <ConfirmDialog
         title={tr("Leave Settings")}
-        message={leaveNotices.join("\n") + tr("\nLeave Settings anyway?")}
+        message={leaveNotices.join("\n")}
         confirmLabel={tr("Discard and leave")}
-        danger={dirty}
+        danger
+        primaryAction={dirty && !asrTesting && !testing ? {
+          label: tr("Save & leave"),
+          disabled,
+          onClick: async () => {
+            const next = pendingLeaveAction
+            const ok = await commitSave()
+            setPendingLeaveAction(undefined)
+            if (ok) next()
+          },
+        } : undefined}
         onConfirm={() => {
           const next = pendingLeaveAction
           setPendingLeaveAction(undefined)

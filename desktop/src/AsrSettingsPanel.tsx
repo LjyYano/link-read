@@ -181,6 +181,9 @@ export function AsrSettingsPanel({ value, onChange, token, onToken, apiToken, sa
         aria-controls={value.enabled ? "asr-settings-body" : undefined} checked={value.enabled} disabled={disabled || testing}
         onChange={event => update({ ...value, enabled: event.target.checked })} />
     </div>
+    {!value.enabled && <div className="settings-card-body">
+      <p className="settings-card-summary">{tr("Off by default. Only used when a video has no public subtitles (or Bilibili requires sign-in), and incurs Alibaba Cloud Model Studio speech charges.")}</p>
+    </div>}
     {value.enabled && <div id="asr-settings-body" className="settings-card-body asr-settings-body">
       <div className="settings-field settings-field-static">
         <span className="settings-label">{tr("Speech service")}</span>

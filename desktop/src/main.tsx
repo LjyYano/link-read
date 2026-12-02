@@ -188,7 +188,8 @@ function App() {
   const [appNotice, setAppNotice] = useState("")
   const [screen, setActiveScreen] = useState<Screen>("create")
   const [previousScreen, setPreviousScreen] = useState<Exclude<Screen, "settings">>("create")
-  const [settingsTarget, setSettingsTarget] = useState<SettingsTarget>()
+  const [settingsTarget, setSettingsTarget] = useState<{ tab: SettingsTarget; nonce: number }>()
+  const settingsTargetNonce = useRef(0)
   const [source, setSource] = useState("")
   const [focusComposerNonce, setFocusComposerNonce] = useState(0)
   const [localPath, setLocalPath] = useState<string | null>(null)
@@ -696,7 +697,7 @@ function App() {
     })
   }
 
-  function openNewArticle() {
+  function openNewArticle(prefillSource?: string) {
     runWithLeaveGuard(() => {
       const isCurrent = beginNavigation()
       void (async () => {
@@ -704,6 +705,7 @@ function App() {
         if (!isCurrent()) return
         rememberShelfScroll()
         returnScroll.current = 0
+        if (prefillSource) setLink(prefillSource)
         if (homeViewport.current) homeViewport.current.scrollTop = 0
         setDragging(false)
         setScreen("create")
@@ -982,13 +984,16 @@ function App() {
   }, [screen])
 
   async function showSettings(target?: SettingsTarget) {
-    if (screen === "settings") return
+    if (screen === "settings") {
+      if (target) setSettingsTarget({ tab: target, nonce: ++settingsTargetNonce.current })
+      return
+    }
     const isCurrent = beginNavigation()
     if (screen === "reader") await flushReadingPositions()
     if (!isCurrent()) return
     rememberShelfScroll()
     setPreviousScreen(screen)
-    setSettingsTarget(target)
+    setSettingsTarget(target ? { tab: target, nonce: ++settingsTargetNonce.current } : undefined)
     setDragging(false)
     setScreen("settings")
   }
@@ -1776,6 +1781,7 @@ function App() {
           if (next === "library") goToLibrary()
           else navigateTo("create")
         }}
+        settingsBackLabel={tr(previousScreen === "reader" ? "Reader" : previousScreen === "library" ? "Library" : "Home")}
         onBackFromSettings={() => navigateTo(previousScreen)}
         onTasks={showTasks}
         onQuickOpen={showQuickOpen}
@@ -1792,7 +1798,7 @@ function App() {
         {home || libraryWorkspace ? (
           <div className="library-workspace" data-home={home} data-reading={screen === "reader"} data-panes-hidden={readerFocusModeActive}
             style={{ "--library-list-width": `${libraryListWidth}px` } as CSSProperties}>
-            {sidebarAvailable && <LibraryNavigation library={library} home={home} onHome={() => navigateTo("create")} onCreate={openNewArticle}
+            {sidebarAvailable && <LibraryNavigation library={library} home={home} onHome={() => navigateTo("create")} onCreate={() => openNewArticle()}
               search={home ? "" : shelfSearch} filters={home ? defaultShelfFilters : shelfFilters}
               onFilters={filters => {
                 setShelfFilters(filters)
@@ -1830,13 +1836,13 @@ function App() {
               selectedId={screen === "reader" ? article?.id : undefined} scrollRef={shelfViewport}
               onScroll={rememberShelfScroll} onDelete={removeShelfArticle}
               onRead={selected => { if (screen !== "reader" || selected.id !== article?.id) void read(selected, { fromShelf: true }) }}
-              onFilters={setShelfFilters} onCreate={openNewArticle} />}
+              onFilters={setShelfFilters} onCreate={() => openNewArticle()} />}
             {reader && <LibrarySplitter width={libraryListWidth} onResize={setLibraryListWidth} />}
             {reader}
           </div>
         ) : reader}
         {screen === "settings" && (
-          <Settings preferences={preferences} onSave={configure} leaveGuard={settingsLeaveGuard} target={settingsTarget}
+          <Settings preferences={preferences} onSave={configure} leaveGuard={settingsLeaveGuard} target={settingsTarget?.tab} targetNonce={settingsTarget?.nonce}
             language={language} onLanguageChange={changeLanguage} languageError={languageError}
             theme={themeMode} onThemeChange={changeTheme} resolvedAppTheme={resolvedAppTheme}
             reading={reading} onReadingChange={changeReading}
@@ -1885,6 +1891,7 @@ function App() {
       {quickOpen && <QuickOpen library={library} error={libraryError} recent={recentArticles}
         onClose={() => setQuickOpen(false)} onRefresh={refreshLibrary}
         onRead={selected => { setQuickOpen(false); void read(selected) }}
+        onCreateFromLink={url => { setQuickOpen(false); openNewArticle(url) }}
         onLibrary={query => {
           runWithLeaveGuard(() => {
             setQuickOpen(false)

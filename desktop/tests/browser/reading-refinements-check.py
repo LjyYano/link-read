@@ -107,7 +107,8 @@ async def routes(route, *, real_reader=False):
 
 
 async def open_app(browser, *, hold=False, missing_tool=False, missing_key=False, provider='codex', dark=False, width=1280,
-                   saved_article=None, native_menu=False, library_articles=None, real_reader=False, reduced_motion='reduce', locale='zh-CN'):
+                   saved_article=None, native_menu=False, library_articles=None, unavailable=0,
+                   real_reader=False, reduced_motion='reduce', locale='zh-CN'):
     context = await browser.new_context(viewport={'width': width, 'height': 920},
                                         color_scheme='dark' if dark else 'light', reduced_motion=reduced_motion, locale=locale)
     await context.route('**/*', partial(routes, real_reader=real_reader))
@@ -121,7 +122,9 @@ async def open_app(browser, *, hold=False, missing_tool=False, missing_key=False
 
     page.on('dialog', confirm)
     saved_article = saved_article or article()
-    config = {'library': library_articles or [saved_article], 'positions': {saved_article['readingKey']: POSITION},
+    config = {'library': [saved_article] if library_articles is None else library_articles,
+              'unavailable': unavailable,
+              'positions': {saved_article['readingKey']: POSITION},
               'holdDuplicates': hold, 'missingTool': missing_tool, 'missingKey': missing_key, 'nativeMenu': native_menu}
     await page.add_init_script('''if(window===window.top){window.__readingRefinementsConfig=CONFIG;
       localStorage.setItem('linkread-preferences',JSON.stringify(PREFS));}'''
@@ -290,6 +293,176 @@ async def verify_setup_entry(browser):
         assert not errors, errors
         await close_app(context)
     RESULTS.append({'check': 'Missing Codex path, Claude key and API URL open focused setup with the original draft retained'})
+
+
+async def verify_empty_onboarding(browser):
+    context, page, errors, _ = await open_app(browser, library_articles=[], missing_tool=True, width=600)
+    guide = page.locator('.home-onboarding')
+    await expect(guide.get_by_text('先连接 AI 工具即可开始', exact=True)).to_be_visible()
+    await expect(page.locator('.home-setup-banner,.home-recent')).to_have_count(0)
+    await expect(guide.locator('.home-onboarding-sources li')).to_have_count(4)
+    await guide.get_by_role('button', name='前往设置', exact=True).click()
+    await expect(page.locator('#codex-path')).to_be_focused()
+    assert await count_calls(page, 'generate') == 0 and not errors, errors
+    await close_app(context)
+
+    for dark in (False, True):
+        context, page, errors, _ = await open_app(browser, library_articles=[], dark=dark, width=600)
+        guide = page.locator('.home-onboarding')
+        await expect(guide.get_by_role('heading', name='开始建立你的阅读库')).to_be_visible()
+        await expect(page.locator('.home-setup-banner,.home-recent')).to_have_count(0)
+        for text in ('YouTube', '哔哩哔哩', 'Apple 播客'):
+            await expect(guide.get_by_text(text, exact=True)).to_be_visible()
+        await expect(guide.locator('.home-onboarding-sources li')).to_have_count(4)
+        for width in (600, 1060, 1440, 1710):
+            await page.set_viewport_size({'width': width, 'height': 900})
+            composer = await page.locator('.home-form').bounding_box()
+            box = await guide.bounding_box()
+            assert abs(box['x'] - composer['x']) <= 1 and abs(box['width'] - composer['width']) <= 1, (width, box, composer)
+            assert await guide.evaluate('''el => {
+              return [document.documentElement, el.closest('.home-viewport'), el, ...el.children]
+                .every(node => node.scrollWidth <= node.clientWidth + 1)
+            }'''), width
+        await guide.get_by_role('button', name='导入字幕', exact=True).click()
+        await expect(page.get_by_role('textbox', name='选中的字幕文件')).to_have_value('first-article.srt')
+        assert await count_calls(page, 'pick_subtitle') == 1
+        assert await count_calls(page, 'generate') == 0 and not errors, errors
+        await close_app(context)
+
+    context, page, errors, _ = await open_app(browser, library_articles=[], unavailable=2)
+    await expect(page.locator('.home-onboarding .shelf-warning')).to_contain_text('2')
+    await expect(page.locator('.home-recent')).to_have_count(0)
+    assert not errors, errors
+    await close_app(context)
+    RESULTS.append({'check': 'Empty Home integrates AI setup or a four-source guide with import, aligned at 600–1710px in Light and Dark'})
+
+
+async def verify_quick_open_links(browser):
+    saved = article()
+    mixed = {**article('qa-url-title', LINKED_VIDEO, None), 'platform': 'local'}
+    archived_bili = {**article('qa-bili-archive', 'An archived Bilibili clip', 'https://www.bilibili.com/video/BV1BhKf6mEYR?p=1'),
+                     'platform': 'bilibili'}
+    context, page, errors, _ = await open_app(browser, library_articles=[saved, mixed, archived_bili], width=1440)
+    dialog = page.locator('dialog.quick-open')
+    query = dialog.get_by_role('combobox')
+    action = dialog.locator('[data-quick-open-action="create-link"]')
+    composer = page.get_by_role('textbox', name='视频或播客链接')
+
+    async def enter_link(value):
+        await page.keyboard.press('Control+k')
+        await expect(query).to_be_focused()
+        await query.fill(value)
+        await expect(dialog).to_be_visible()
+
+    async def verify_prefill(url):
+        await expect(dialog).to_be_hidden()
+        await expect(composer).to_have_value(url)
+        await expect(composer).to_be_focused()
+        assert await count_calls(page, 'generate') == 0
+
+    await page.get_by_role('button', name='查看书架', exact=True).click()
+    for url, normalized in (
+        ('https://youtu.be/abcdefghij2?si=tracking', SOURCE_B),
+        (LINKED_VIDEO, LINKED_VIDEO),
+        ('https://podcasts.apple.com/US/podcast/sample-show/id12345?i=67890', 'https://podcasts.apple.com/us/podcast/id12345?i=67890'),
+    ):
+        await enter_link(url)
+        await expect(action.get_by_text('用此链接新建文章', exact=True)).to_be_visible()
+        await expect(action.locator('small')).to_have_text(normalized)
+        if url == LINKED_VIDEO:
+            await expect(dialog.get_by_role('option')).to_have_count(2)
+            await expect(dialog.locator('.quick-open-section')).to_have_text('1 篇匹配文章')
+            await expect(action).to_have_attribute('aria-selected', 'false')
+            await query.press('ArrowDown')
+            await expect(action).to_have_attribute('aria-selected', 'true')
+            await query.press('ArrowUp')
+            await expect(action).to_have_attribute('aria-selected', 'false')
+            await action.hover()
+            await expect(action).to_have_attribute('aria-selected', 'true')
+        else:
+            await expect(dialog.locator('.quick-open-section')).to_have_text('添加到书架')
+            await expect(action).to_have_attribute('aria-selected', 'true')
+        await expect(query).to_have_attribute('aria-activedescendant', await action.get_attribute('id'))
+        await expect(dialog.locator('.quick-open-empty')).to_have_count(0)
+        await query.press('Enter')
+        await verify_prefill(normalized)
+
+    await enter_link('https://youtu.be/abcdefghij1')
+    await expect(action).to_have_count(0)
+    await expect(dialog.get_by_role('option').locator('strong')).to_have_text(saved['title'])
+    await query.press('Enter')
+    await expect(page.locator('.desktop-reader-frame')).to_have_attribute('title', saved['title'])
+    await page.get_by_role('button', name='返回首页', exact=True).click()
+    await expect(composer).to_be_visible()
+
+    await page.keyboard.press('Control+,')
+    await page.locator('#settings-tab-ai').click()
+    await page.locator('#codex-path').fill('/fixture/unsaved-codex')
+    await expect(page.locator('#settings-tab-ai .settings-tab-dot')).to_be_visible()
+    preview_calls = await count_calls(page, 'preview_video')
+    await enter_link('https://m.bilibili.com/video/BV1BhKf6mEYR')
+    await expect(dialog.get_by_role('option').locator('strong')).to_have_text(archived_bili['title'])
+    await expect(action).to_have_count(0)
+    await page.wait_for_timeout(450)
+    assert await count_calls(page, 'preview_video') == preview_calls, 'Quick Open requested a remote cover preview'
+    await query.press('Escape')
+
+    await enter_link('https://youtu.be/abcdefghij2')
+    await query.press('Enter')
+    leave = page.locator('dialog.confirm-dialog[open]')
+    await expect(leave.get_by_role('heading', name='离开设置')).to_be_visible()
+    await expect(dialog).to_be_hidden()
+    await leave.get_by_role('button', name='取消', exact=True).click()
+    await expect(page.locator('#codex-path')).to_have_value('/fixture/unsaved-codex')
+    assert await count_calls(page, 'generate') == 0
+    await enter_link('https://youtu.be/abcdefghij2')
+    await action.click()
+    await leave.get_by_role('button', name='放弃并离开', exact=True).click()
+    await verify_prefill(SOURCE_B)
+    assert not errors, errors
+    await close_app(context)
+    RESULTS.append({'check': 'Quick Open recognizes three platforms, combines link actions with article results, opens saved aliases offline and protects dirty Settings'})
+
+
+async def verify_overlay_motion(browser):
+    for reduced in (False, True):
+        context, page, errors, _ = await open_app(browser, width=1440,
+                                                   reduced_motion='reduce' if reduced else 'no-preference')
+
+        async def animation(target, name, seconds):
+            await expect(target).to_be_visible()
+            actual = await target.evaluate('el => { const css = getComputedStyle(el); return [css.animationName, css.animationDuration] }')
+            assert actual == (['none', '0s'] if reduced else [name, seconds]), actual
+
+        menu = page.locator('.personal-menu')
+        for width, placement, entrance in ((1440, 'above', 'popover-up-in'), (900, 'below', 'popover-in')):
+            await page.set_viewport_size({'width': width, 'height': 920})
+            await page.locator('[data-personal-trigger]:visible').click()
+            await expect(menu).to_have_attribute('data-placement', placement)
+            await animation(menu, entrance, '0.16s')
+            await page.keyboard.press('Escape')
+            await expect(menu).to_be_hidden()
+
+        await page.keyboard.press('Control+k')
+        quick_open = page.locator('dialog.quick-open[open]')
+        await animation(quick_open, 'dialog-in', '0.16s')
+        assert await quick_open.get_by_role('option').first.evaluate(
+            'el => getComputedStyle(el).transitionDuration') == ('0s' if reduced else '0.12s, 0.12s')
+        await page.keyboard.press('Escape')
+        await page.locator('.titlebar-tasks').click()
+        await animation(page.locator('dialog.task-center[open]'), 'drawer-in', '0.18s')
+        await page.keyboard.press('Escape')
+        await page.keyboard.press('Control+,')
+        await page.locator('#settings-tab-ai').click()
+        await animation(page.locator('#settings-panel-ai'), 'panel-fade-in', '0.14s')
+        await page.get_by_role('button', name='AI 工具说明').click()
+        await animation(page.locator('.settings-help-popover'), 'popover-in', '0.16s')
+        await page.locator('#codex-path').fill('/fixture/unsaved-codex')
+        await page.locator('.titlebar-back').click()
+        await animation(page.locator('dialog.confirm-dialog[open]'), 'dialog-in', '0.18s')
+        assert not errors, errors
+        await close_app(context)
+    RESULTS.append({'check': 'Overlay and panel animations use the shared timing, direction and reduced-motion behavior'})
 
 
 async def open_shelf_menu(page, title):
@@ -1185,6 +1358,9 @@ async def main():
         try:
             await verify_saved_source(browser)
             await verify_setup_entry(browser)
+            await verify_empty_onboarding(browser)
+            await verify_quick_open_links(browser)
+            await verify_overlay_motion(browser)
             await verify_lookup_races_and_tasks(browser)
             await verify_read_during_regeneration(browser)
             await verify_details_and_export(browser)

@@ -17,6 +17,7 @@ export function TitleBar({
   updateStatus,
   onUpdateAction,
   onNavigate,
+  settingsBackLabel,
   onBackFromSettings,
   onTasks,
   onQuickOpen,
@@ -33,6 +34,7 @@ export function TitleBar({
   updateStatus?: AppUpdateStatus
   onUpdateAction?: () => void
   onNavigate: (next: "create" | "library") => void
+  settingsBackLabel: string
   onBackFromSettings: () => void
   onTasks: () => void
   onQuickOpen: () => void
@@ -57,12 +59,12 @@ export function TitleBar({
           <button
             className="titlebar-back"
             type="button"
-            aria-label={tr("Back")}
-            data-tooltip={tr("Back")}
+            aria-label={tr("Back to {0}", settingsBackLabel)}
+            data-tooltip={tr("Back to {0}", settingsBackLabel)}
             onClick={onBackFromSettings}
           >
             <ChevronLeft size={17} strokeWidth={2.1} aria-hidden="true" />
-            <span>{tr("Back")}</span>
+            <span>{settingsBackLabel}</span>
           </button>
         )}
         {screen === "reader" && <div className="titlebar-slot" ref={readerLeadingRef} />}

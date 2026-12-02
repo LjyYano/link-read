@@ -59,12 +59,21 @@ test("only the selected settings section is shown", () => {
   }
 })
 
-test("the standard reading preview uses the same line height as the reader", () => {
-  const preview = renderSettings("reading").match(/<p class="reading-preview-sample"[^>]*>/)?.[0]
+test("both reading preview paragraphs use the reader line height and paragraph spacing", () => {
+  const preview = renderSettings("reading")
+  const paragraphs = [...preview.matchAll(/<p class="reading-preview-sample"[^>]*>/g)]
   const reader = readFileSync(new URL("../../src/linkread_desktop/renderers/reader.html", import.meta.url), "utf8")
   const standardHeight = reader.match(/data-reading-spacing=standard\][^{}]*\{line-height:([\d.]+)/)?.[1]
   assert.equal(standardHeight, "1.8")
-  assert.match(preview, /(?:;|")line-height:1\.8(?:;|")/)
+  assert.equal(paragraphs.length, 2)
+  for (const [paragraph] of paragraphs) assert.match(paragraph, /(?:;|")line-height:1\.8(?:;|")/)
+  assert.match(preview, /class="reading-preview-inner" lang="zh-CN"/)
+  for (const [lineSpacing, gap] of Object.entries({ compact: "0.72em", standard: "0.88em", relaxed: "1.12em" })) {
+    const html = renderToStaticMarkup(createElement(Settings, { ...base, target: "reading", reading: { ...base.reading, lineSpacing } }))
+    assert.ok(html.includes(`--preview-para-gap:${gap}`), lineSpacing)
+  }
+  const css = readFileSync(new URL("../src/settings.css", import.meta.url), "utf8")
+  assert.match(css, /@media \(min-width: 561px\)[\s\S]*?\.reading-preview-sample\s*\{[^}]*text-align: justify;[^}]*hyphens: auto;/)
 })
 
 test("the preview and the standalone reader share the system font stacks", () => {
@@ -77,7 +86,7 @@ test("the preview and the standalone reader share the system font stacks", () =>
   const preview = renderToStaticMarkup(createElement(Settings, {
     ...base, target: "reading", reading: { ...base.reading, fontFamily: "serif" },
   }))
-  assert.match(preview, /class="reading-preview-inner" style="font-family:var\(--font-serif\)"/)
+  assert.match(preview, /class="reading-preview-inner"[^>]*style="font-family:var\(--font-serif\);/)
 })
 
 test("settings sections form a vertical list with focus on the selected entry", () => {
@@ -121,16 +130,21 @@ test("a section that is not selected takes no space in the content", () => {
   assert.match(css, /\.settings-form \[role="tabpanel"\]\[hidden\]\s*\{\s*display:\s*none/)
 })
 
-test("the AI section lists every tool as a radio and shows only the selected tool's fields", () => {
+test("the AI section lists every tool as a tab and identifies the initial default", () => {
   const html = renderSettings("ai")
   const group = html.match(/<div class="ai-tool-list"[^>]*>/)?.[0]
   assert.ok(group)
-  assert.match(group, /role="radiogroup"/)
-  assert.match(group, /aria-label="默认 AI 工具"/)
+  assert.match(group, /role="tablist"/)
+  assert.match(group, /aria-orientation="vertical"/)
+  assert.match(group, /aria-label="AI 工具"/)
   const rows = [...html.matchAll(/<button id="ai-tool-([a-z-]+)"([^>]*)>/g)]
   assert.deepEqual(rows.map(match => match[1]), ["codex", "claude", "api", "copilot", "antigravity"])
-  assert.deepEqual(rows.filter(match => /aria-checked="true"/.test(match[2])).map(match => match[1]), ["codex"])
+  assert.deepEqual(rows.filter(match => /aria-selected="true"/.test(match[2])).map(match => match[1]), ["codex"])
   assert.deepEqual(rows.filter(match => /tabindex="0"/.test(match[2])).map(match => match[1]), ["codex"])
+  assert.deepEqual(rows.filter(match => /is-default/.test(match[2])).map(match => match[1]), ["codex"])
+  assert.match(html, /class="ai-tool-default-badge">默认</)
+  assert.match(html, /class="ai-tool-default-status">.*?默认提供方</)
+  assert.match(html, /id="ai-tool-panel-codex" role="tabpanel" aria-labelledby="ai-tool-codex"/)
   assert.match(html, /id="codex-model"/)
   assert.match(html, /id="codex-path"/)
   assert.doesNotMatch(html, /id="claude-path"/)
@@ -141,11 +155,11 @@ test("the AI section lists every tool as a radio and shows only the selected too
 test("selecting another tool shows its fields instead", () => {
   const claude = renderToStaticMarkup(createElement(Settings, { ...base,
     preferences: { ...base.preferences, provider: "claude" } }))
-  assert.match(claude, /<button id="ai-tool-claude"[^>]*aria-checked="true"/)
+  assert.match(claude, /<button id="ai-tool-claude"[^>]*aria-selected="true"/)
   assert.match(claude, /id="claude-path"/)
   assert.doesNotMatch(claude, /id="codex-path"/)
   const api = renderToStaticMarkup(createElement(Settings, { ...base, preferences: { ...base.preferences, provider: "api" } }))
-  assert.match(api, /<button id="ai-tool-api"[^>]*aria-checked="true"/)
+  assert.match(api, /<button id="ai-tool-api"[^>]*aria-selected="true"/)
   assert.match(api, /id="api-token"/)
   assert.doesNotMatch(api, /id="codex-model"/)
   const antigravity = renderToStaticMarkup(createElement(Settings, { ...base,
@@ -169,7 +183,7 @@ test("the tool list turns into wrapping labels in narrow windows and the AI card
   const css = readFileSync(new URL("../src/settings.css", import.meta.url), "utf8")
   const narrow = css.slice(css.indexOf("@media (max-width: 916px)"))
   assert.match(narrow.slice(0, narrow.indexOf("@media (max-width: 776px)")),
-    /\.ai-tool-list\s*\{[^}]*position:\s*static[^}]*repeat\(auto-fill, minmax\(160px, 1fr\)\)/)
+    /\.ai-tool-list\s*\{[^}]*position:\s*static[^}]*repeat\(auto-fill, minmax\(min\(190px, 100%\), 1fr\)\)/)
   for (const text of [
     "本机工具（Codex、Claude Code 等）使用本机已安装并登录的程序，留空程序路径会自动查找。自定义 API 使用 OpenAI 兼容接口：地址填 API 根地址，模型填服务商提供的模型 ID，本机 localhost/127.0.0.1 服务可留空密钥。绿点只表示找到程序或配置齐全，不代表已登录。密钥保存在本机私有文件中。",
   ]) {

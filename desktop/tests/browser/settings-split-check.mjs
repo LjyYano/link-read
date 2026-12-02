@@ -8,8 +8,7 @@
 //   LINKREAD_ENGINE=chrome node settings-split-build.mjs && node settings-split-check.mjs [--shots]
 //
 // LINKREAD_ENGINE: `chrome` (the installed Google Chrome; default), `chromium` or `webkit`
-// (Playwright builds), matching LINKREAD_ENGINE in the neighbouring Python checks. Only
-// `chrome` has been exercised by the author of this script.
+// (Playwright builds), matching LINKREAD_ENGINE in the neighbouring Python checks.
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -115,7 +114,7 @@ const measure = page => page.evaluate(selector => {
     formScroll: form && { top: form.scrollTop, height: form.scrollHeight, client: form.clientHeight, width: form.scrollWidth, clientWidth: form.clientWidth },
     sidebarScroll: sidebar && { height: sidebar.scrollHeight, client: sidebar.clientHeight },
     workspace: workspace && { height: workspace.scrollHeight, client: workspace.clientHeight },
-    shown: [...document.querySelectorAll(`${selector} [role="tabpanel"]:not([hidden])`)].map(el => el.id),
+    shown: [...document.querySelectorAll(`${selector} > [role="tabpanel"]:not([hidden])`)].map(el => el.id),
     selected: document.querySelector('.settings-tab.is-active')?.id ?? null,
     labels: [...document.querySelectorAll('.settings-tab-label')].map(el => ({ text: el.textContent, clipped: el.scrollWidth > el.clientWidth })),
     pageWidth: document.documentElement.scrollWidth, innerWidth,
@@ -313,6 +312,7 @@ async function verifySepiaWorkspace() {
       const fonts = await page.locator('.reading-preview-inner').evaluate(element =>
         [...element.querySelectorAll('.reading-preview-title,.reading-preview-sample')].map(text => getComputedStyle(text).fontFamily))
       assert.ok(fonts[0].startsWith('ui-serif,') && fonts[0] === fonts[1])
+      assert.match(await page.locator('.titlebar-back').getAttribute('aria-label'), /返回阅读器|Back to Reader/)
       await page.locator('.titlebar-back').click()
       await page.waitForSelector('html[data-reader-tone="sepia"] .desktop-reader-frame')
       await page.locator('.desktop-reader-back').click()
@@ -571,7 +571,7 @@ async function toolListChecks() {
       try {
         await openSettings(app.page)
         await app.page.click('#settings-tab-ai')
-        const icons = app.page.locator('.ai-tool-icon')
+        const icons = app.page.locator('.ai-tool-list .ai-tool-icon')
         const rendered = await icons.evaluateAll(elements => Promise.all(elements.map(async element => {
           const img = element.querySelector('img')
           if (img) await img.decode()
@@ -616,10 +616,12 @@ async function toolListChecks() {
   await check('720×580 下没有横向滚动', async () => {
     const widths = []
     for (const language of ['zh-CN', 'en']) {
-      const app = await openApp({ width: 720, height: 580, init: { language } })
+      const app = await openApp({ width: 720, height: 580, init: { language, provider: 'copilot', foundTools: ['copilot'] } })
       try {
         await openSettings(app.page)
         await app.page.click('#settings-tab-ai')
+        assert.equal(await app.page.locator('#ai-tool-copilot .ai-tool-default-badge').textContent(), language === 'en' ? 'Default' : '默认')
+        await app.page.waitForSelector('#ai-tool-copilot.is-found')
         const tools = await app.page.locator('.ai-tool').evaluateAll(rows => rows.map(row => row.id.slice('ai-tool-'.length)))
         assert.deepEqual(tools, ["codex", "claude", "api", "copilot", "antigravity"])
         for (const tool of tools) {
@@ -767,9 +769,20 @@ async function toolListChecks() {
       await openSettings(app.page)
       await app.page.click('#settings-tab-ai')
       assert.ok(await app.page.$('#codex-path'), 'Codex is the saved tool')
-      await app.page.click('#ai-tool-antigravity')
+      const save = app.page.locator('#settings-panel-ai button[type="submit"]')
+      for (const tool of ['claude', 'api', 'copilot', 'antigravity']) {
+        await app.page.click(`#ai-tool-${tool}`)
+        assert.equal(await app.page.getAttribute(`#ai-tool-${tool}`, 'aria-selected'), 'true')
+        assert.equal(await app.page.locator('.ai-tool.is-default').getAttribute('id'), 'ai-tool-codex')
+        assert.equal(await save.isEnabled(), false)
+        assert.equal(await app.page.locator('.settings-tab-dot').count(), 0)
+      }
+      assert.equal(await app.page.evaluate(() => window.__settingsFixture.calls.filter(call => call.command === 'save_preferences').length), 0)
       assert.ok(await app.page.$('#antigravity-path'), 'the Antigravity fields are shown')
       assert.equal(await app.page.$('#codex-path'), null, 'the Codex fields are gone')
+      await app.page.click('.ai-tool-set-default')
+      assert.equal(await app.page.locator('.ai-tool.is-default').getAttribute('id'), 'ai-tool-antigravity')
+      assert.equal(await save.isEnabled(), true)
       await app.page.fill('#antigravity-path', '/fixture/agy')
       await app.page.click(`${scroller} button[type="submit"]`)
       await app.page.waitForFunction(() => window.__settingsFixture.calls.some(call => call.command === 'save_preferences'))
@@ -777,7 +790,12 @@ async function toolListChecks() {
       const saved = await app.page.evaluate(() => window.__settingsFixture.calls.find(call => call.command === 'save_preferences').args.preferences.preferences)
       assert.equal(saved.provider, 'antigravity')
       assert.equal(saved.paths.antigravity, '/fixture/agy')
-      assert.equal(await app.page.getAttribute('#ai-tool-antigravity', 'aria-checked'), 'true')
+      assert.equal(await app.page.getAttribute('#ai-tool-antigravity', 'aria-selected'), 'true')
+      await app.page.locator('#settings-panel-ai .settings-save-status[data-state="saved"]').waitFor()
+      await app.page.click('#settings-tab-youtube')
+      assert.equal(await app.page.locator('#settings-panel-youtube .settings-save-status').textContent(), '')
+      await app.page.click('#settings-tab-ai')
+      assert.equal(await app.page.locator('#settings-panel-ai .settings-save-status').textContent(), '')
       return `save_preferences carried provider "${saved.provider}"`
     } finally { await closeApp(app) }
   })
@@ -795,7 +813,230 @@ async function toolListChecks() {
       const message = await app.page.textContent('.settings-test-error')
       await app.page.click('#ai-tool-api')
       assert.equal(await app.page.textContent('.settings-test-error'), message, 'reselecting the row cleared the test result')
+      await app.page.keyboard.press('End')
+      assert.equal(await app.page.evaluate(() => document.activeElement.id), 'ai-tool-antigravity')
+      await app.page.keyboard.press('Home')
+      assert.equal(await app.page.evaluate(() => document.activeElement.id), 'ai-tool-codex')
+      await app.page.click('#ai-tool-api')
+      assert.equal(await app.page.textContent('.settings-test-error'), message)
       return message
+    } finally { await closeApp(app) }
+  })
+}
+
+async function settingsLoopChecks() {
+  await check('Discard, save shortcut, and cross-tab unsaved actions share the draft', async () => {
+    const app = await openApp({ width: 720, height: 580, init: { language: 'en' } })
+    const { page } = app
+    const saved = () => page.evaluate(() => window.__settingsFixture.calls
+      .filter(call => call.command === 'save_preferences').map(call => call.args.preferences.preferences))
+    const banner = page.locator('.settings-unsaved-banner:visible')
+    try {
+      await openSettings(page)
+      assert.equal(await page.locator('.titlebar-back').getAttribute('aria-label'), 'Back to Home')
+      await page.click('#settings-tab-ai')
+      await page.fill('#codex-path', '/fixture/discard-me')
+      await page.getByRole('button', { name: 'Discard', exact: true }).click()
+      assert.equal(await page.inputValue('#codex-path'), '')
+      assert.equal(await page.locator('.settings-tab-dot').count(), 0)
+      assert.deepEqual(await saved(), [])
+
+      await page.fill('#codex-path', '/fixture/shortcut')
+      await page.keyboard.press('Control+s')
+      await page.locator('#settings-panel-ai .settings-save-status[data-state="saved"]').waitFor()
+      assert.equal((await saved()).at(-1).paths.codex, '/fixture/shortcut')
+      await page.keyboard.press('Control+s')
+      assert.equal((await saved()).length, 1, 'a clean shortcut does not persist again')
+
+      await page.fill('#codex-path', '/fixture/general-banner')
+      await page.click('#settings-tab-youtube')
+      await page.click('#youtube-cookie-mode label:has([value="browser"])')
+      await page.click('#settings-tab-general')
+      assert.match(await banner.textContent(), /Unsaved changes in AI generation · YouTube cookies/)
+      const width = await banner.evaluate(el => {
+        const form = el.closest('.settings-form')
+        return [el.scrollWidth <= el.clientWidth, form.scrollWidth <= form.clientWidth]
+      })
+      assert.deepEqual(width, [true, true])
+      await banner.getByRole('button', { name: 'Review', exact: true }).click()
+      assert.equal(await page.locator('#settings-tab-ai').getAttribute('aria-selected'), 'true')
+      assert.equal(await page.inputValue('#codex-path'), '/fixture/general-banner')
+      await page.click('#settings-tab-reading')
+      await banner.getByRole('button', { name: 'Discard', exact: true }).click()
+      await banner.waitFor({ state: 'hidden' })
+      assert.equal(await page.locator('.settings-tab-dot').count(), 0)
+
+      await page.click('#settings-tab-ai')
+      assert.equal(await page.inputValue('#codex-path'), '/fixture/shortcut')
+      await page.fill('#codex-path', '/fixture/reading-banner')
+      await page.click('#settings-tab-reading')
+      await banner.getByRole('button', { name: 'Save settings', exact: true }).click()
+      await banner.waitFor({ state: 'hidden' })
+      assert.equal((await saved()).at(-1).paths.codex, '/fixture/reading-banner')
+      assert.equal((await saved()).length, 2)
+    } finally { await closeApp(app) }
+  })
+
+  await check('Save & leave returns on success and focuses the failed provider field on validation failure', async () => {
+    const app = await openApp({ init: { language: 'en', token: null } })
+    const { page } = app
+    const dialog = page.locator('dialog.confirm-dialog[open]')
+    try {
+      await openSettings(page)
+      await page.click('#settings-tab-ai')
+      await page.click('#ai-tool-api')
+      const testConnection = page.getByRole('button', { name: 'Test connection', exact: true })
+      assert.equal(await testConnection.isDisabled(), true)
+      assert.equal(await testConnection.getAttribute('title'), 'Enter the API URL, model, and key to test')
+      await page.fill('#api-url', 'http://localhost:1234/v1')
+      assert.equal(await testConnection.isDisabled(), true, 'loopback still requires a model')
+      await page.fill('#api-model', 'example-model')
+      assert.equal(await testConnection.isEnabled(), true, 'loopback can test without a key')
+      await page.fill('#api-url', 'https://api.example.com/v1')
+      assert.equal(await testConnection.isDisabled(), true, 'remote API requires a key')
+      await page.click('.ai-tool-set-default')
+      await page.click('#ai-tool-claude')
+      await page.click('#settings-tab-general')
+      await page.keyboard.press('Escape')
+      await dialog.waitFor()
+      assert.deepEqual(await dialog.locator('footer button').allTextContents(), ['Cancel', 'Discard and leave', 'Save & leave'])
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await dialog.waitFor({ state: 'hidden' })
+      assert.equal(await page.locator('#settings-tab-general').getAttribute('aria-selected'), 'true')
+      await page.keyboard.press('Escape')
+      await dialog.getByRole('button', { name: 'Save & leave', exact: true }).click()
+      await dialog.waitFor({ state: 'hidden' })
+      await page.waitForFunction(() => document.activeElement?.id === 'api-token')
+      assert.equal(await page.locator('#ai-tool-api').getAttribute('aria-selected'), 'true')
+      assert.match(await page.textContent('#settings-error'), /key/i)
+      await onScreen(page, '#api-token')
+      await page.fill('#api-url', 'http://localhost:1234/v1')
+      await page.keyboard.press('Escape')
+      await dialog.getByRole('button', { name: 'Save & leave', exact: true }).click()
+      await page.waitForSelector('.home-page')
+      const final = await page.evaluate(() => window.__settingsFixture.calls
+        .filter(call => call.command === 'save_preferences').map(call => call.args.preferences.preferences.provider))
+      assert.deepEqual(final, ['api'])
+
+      await openSettings(page)
+      await page.click('#settings-tab-ai')
+      await page.fill('#api-model', 'discard-this-model')
+      await page.keyboard.press('Escape')
+      await dialog.getByRole('button', { name: 'Discard and leave', exact: true }).click()
+      await page.waitForSelector('.home-page')
+      await openSettings(page)
+      await page.click('#settings-tab-ai')
+      assert.equal(await page.inputValue('#api-model'), 'example-model')
+    } finally { await closeApp(app) }
+  })
+
+  await check('Task Center can repeatedly target Settings without changing its Library origin', async () => {
+    const now = 1800000000000, source = 'https://www.youtube.com/watch?v=abcdefghijk'
+    const app = await openApp({ width: 1440, height: 900, init: { language: 'en', journal: { version: 1, tasks: [{
+      id: 'qa-settings-link', createdAt: now, updatedAt: now, status: 'error',
+      input: { source, sourceKey: source, localFile: false, replaceRequested: false },
+      metadata: { title: 'Fixture video', platform: 'youtube' },
+      settings: { provider: 'codex', executable: '', baseUrl: '', model: '',
+        asr: { enabled: false, reuseToken: false, baseUrl: 'https://dashscope.aliyuncs.com/api/v1',
+          model: 'paraformer-v2', maxMinutes: 120, chunkMinutes: 5, ffmpegPath: '' } },
+      progress: { step: 0, percent: 0, message: 'Fixture requires sign-in' },
+      failure: { code: 'subtitles_unavailable', message: 'Fixture requires sign-in', retryable: false, action: 'source', stage: 'extract' },
+    }] } } })
+    const { page } = app
+    try {
+      await page.click('.library-nav-filters .library-nav-item:first-child')
+      await page.waitForSelector('.bookshelf-page')
+      await openSettings(page)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await page.click('#settings-tab-general')
+        await page.click('.titlebar-tasks')
+        const tasks = page.locator('dialog.task-center[open]')
+        const attention = tasks.locator('.task-center-attention .task-center-disclosure')
+        if (await attention.getAttribute('aria-expanded') === 'false') await attention.click()
+        await tasks.getByRole('button', { name: 'Configure YouTube cookies', exact: true }).click()
+        await page.waitForFunction(() => document.activeElement?.id === 'youtube-cookie-mode')
+        assert.equal(await page.locator('#settings-tab-youtube').getAttribute('aria-selected'), 'true')
+        assert.equal(await page.locator('.titlebar-back').getAttribute('aria-label'), 'Back to Library')
+      }
+      await page.click('.titlebar-back')
+      await page.waitForSelector('.bookshelf-page')
+      await page.locator('.settings-page').waitFor({ state: 'hidden' })
+    } finally { await closeApp(app) }
+  })
+
+  await check('Instant-save feedback stays in its own card and settles', async () => {
+    const app = await openApp({ init: { language: 'en' } })
+    const { page } = app
+    const updates = page.locator('[aria-labelledby="settings-updates-heading"]')
+    const languageStatus = page.locator('[aria-labelledby="settings-language-heading"] .settings-auto-save')
+    try {
+      await openSettings(page)
+      await updates.locator('#settings-update-auto-check').click()
+      const saved = updates.getByText('Saved automatically', { exact: true })
+      await saved.waitFor()
+      assert.equal(await languageStatus.textContent(), 'Auto-saves')
+      await saved.waitFor({ state: 'hidden', timeout: 4000 })
+      assert.equal(await updates.getByText('Auto-saves', { exact: true }).isVisible(), true)
+      await page.getByLabel('Generated page language').selectOption('zh-CN')
+      await page.waitForFunction(() => document.querySelector('[aria-labelledby="settings-language-heading"] .settings-auto-save').textContent.trim() === 'Saved automatically')
+      assert.equal(await saved.isVisible(), false)
+      await page.click('#settings-tab-reading')
+      await page.click('#settings-tab-general')
+      assert.equal(await languageStatus.textContent(), 'Auto-saves')
+    } finally { await closeApp(app) }
+  })
+
+  await check('Reading preview matches book alignment and only saves the latest slider value', async () => {
+    const app = await openApp({ width: 1060, height: 750, init: { language: 'en' } })
+    const { page } = app
+    const fontWrites = () => page.evaluate(() => window.__settingsFixture.calls
+      .filter(call => call.command === 'save_preferences').map(call => call.args.preferences.reading.fontSize))
+    try {
+      await openSettings(page)
+      await page.click('#settings-tab-asr')
+      const asrPanel = page.locator('#settings-panel-asr')
+      assert.equal(await asrPanel.getByRole('switch').isChecked(), false)
+      assert.match(await asrPanel.locator('.settings-card-summary').textContent(), /Off by default.*Model Studio speech charges/)
+      await page.click('#settings-tab-reading')
+      const samples = page.locator('.reading-preview-sample')
+      assert.equal(await samples.count(), 2)
+      assert.equal(await page.locator('.reading-preview-inner').getAttribute('lang'), 'en')
+      for (const [preset, gap] of [['compact', 0.72], ['standard', 0.88], ['relaxed', 1.12]]) {
+        await page.click(`#reading-line-spacing label:has([value="${preset}"])`)
+        await page.waitForFunction(expected => document.querySelector('.reading-preview-inner').style.getPropertyValue('--preview-para-gap') === expected, `${gap}em`)
+        const styles = await samples.evaluateAll(paragraphs => paragraphs.map(element => {
+          const style = getComputedStyle(element)
+          return [style.textAlign, style.hyphens, parseFloat(style.marginBottom) / parseFloat(style.fontSize)]
+        }))
+        assert.deepEqual(styles.map(([align, hyphens]) => [align, hyphens]), [['justify', 'auto'], ['justify', 'auto']])
+        assert.ok(Math.abs(styles[0][2] - gap) < 0.002 && styles[1][2] === 0, JSON.stringify(styles))
+      }
+      const slider = page.locator('.reading-size-slider')
+      await slider.scrollIntoViewIfNeeded()
+      const writeCount = (await fontWrites()).length
+      const inputValues = (element, { values, commit }) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+        for (const value of values) {
+          setter.call(element, value)
+          element.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+        const writes = window.__settingsFixture.calls.filter(call => call.command === 'save_preferences').length
+        if (commit) element.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+        return writes
+      }
+      assert.equal(await slider.evaluate(inputValues, { values: [18, 19, 20, 21, 22], commit: false }), writeCount)
+      assert.equal(await page.locator('.reading-size-value').textContent(), '22 px')
+      assert.equal(await samples.first().evaluate(element => getComputedStyle(element).fontSize), '22px')
+      await page.waitForFunction(count => window.__settingsFixture.calls.filter(call => call.command === 'save_preferences').length > count, writeCount)
+      assert.deepEqual((await fontWrites()).slice(writeCount), [22])
+      assert.equal(await slider.evaluate(inputValues, { values: [23, 24], commit: true }), writeCount + 1)
+      await page.waitForFunction(count => window.__settingsFixture.calls.filter(call => call.command === 'save_preferences').length > count, writeCount + 1)
+      assert.deepEqual((await fontWrites()).slice(writeCount), [22, 24])
+      await page.getByRole('button', { name: 'Decrease font size' }).click()
+      await page.waitForFunction(count => window.__settingsFixture.calls.filter(call => call.command === 'save_preferences').length > count, writeCount + 2)
+      assert.deepEqual((await fontWrites()).slice(writeCount), [22, 24, 23])
+      await page.setViewportSize({ width: 560, height: 580 })
+      assert.deepEqual(await samples.evaluateAll(elements => elements.map(element => getComputedStyle(element).textAlign)), ['left', 'left'])
     } finally { await closeApp(app) }
   })
 }
@@ -838,6 +1079,7 @@ try {
   await layoutChecks('1060×640 dark', { width: 1060, height: 640, scheme: 'dark', init: { theme: 'dark', asrEnabled: true } })
   await layoutChecks('1440×900', { width: 1440, height: 900, init: { asrEnabled: true } })
   await toolListChecks()
+  await settingsLoopChecks()
   if (process.argv.includes('--shots')) await screenshots()
 } finally { await browser.close() }
 

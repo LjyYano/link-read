@@ -40,7 +40,7 @@ test('source identity prefers the saved author and preserves the platform separa
 test('missing authors fall back to platform names without guessing from titles', () => {
   for (const author of [undefined, null, '', ' \n ']) {
     assert.deepEqual(sourcePresentation({ platform: 'bilibili', author, durationMs: 29 * 60_000 }), {
-      name: 'B 站', platformLabel: 'B 站', duration: '视频约 29 分钟',
+      name: '哔哩哔哩', platformLabel: '哔哩哔哩', duration: '视频约 29 分钟',
     })
   }
   assert.deepEqual(sourcePresentation({ platform: 'local' }), { name: '本地字幕', platformLabel: '本地字幕', duration: '' })

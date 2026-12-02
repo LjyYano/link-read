@@ -27,7 +27,7 @@ export function displayLibraryPath(path: string): string {
 export function storageModeLabel(mode: StorageMode): string {
   if (mode === "icloud") return "iCloud Drive"
   if (mode === "custom") return tr("Custom folder")
-  return tr("Default")
+  return tr("Default location")
 }
 
 export function storageStatusBadge(status: StorageLocationStatus): { text: string; active: boolean } {

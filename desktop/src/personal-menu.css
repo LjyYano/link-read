@@ -53,6 +53,8 @@
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
 }
+.personal-menu[data-placement="below"] { animation: popover-in var(--duration-normal) var(--ease-out); }
+.personal-menu[data-placement="above"] { animation: popover-up-in var(--duration-normal) var(--ease-out); }
 .personal-overview { display: grid; gap: 10px; padding: 7px; }
 .personal-overview-heading { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .personal-overview-heading strong { font-weight: 600; }
@@ -153,5 +155,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .personal-menu[data-placement] { animation: none; }
   .personal-trigger, .personal-action, .personal-segmented button { transition: none; }
 }

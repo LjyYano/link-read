@@ -365,7 +365,7 @@ test("dirtySettingsTabs, instantSaveStatus, and formSaveBarState track per-card 
     saving: false,
     testing: false,
     asrTesting: false,
-    savedNotice: false,
+    savedNoticeTab: null,
   }
   assert.deepEqual(formSaveBarState({ ...formBase, dirty: true, tabDirty: true }), {
     statusText: "有未保存的修改",
@@ -375,10 +375,16 @@ test("dirtySettingsTabs, instantSaveStatus, and formSaveBarState track per-card 
     statusText: "其他标签页有未保存的修改",
     statusSaved: false,
   })
-  assert.deepEqual(formSaveBarState({ ...formBase, savedNotice: true }), {
+  assert.deepEqual(formSaveBarState({ ...formBase, savedNoticeTab: "ai" }), {
     statusText: "设置已保存",
     statusSaved: true,
   })
+
+  for (const overrides of [{ tab: "youtube" }, { dirty: true }, { saving: true }]) {
+    const status = formSaveBarState({ ...formBase, savedNoticeTab: "ai", ...overrides })
+    assert.notEqual(status.statusText, "设置已保存")
+    assert.equal(status.statusSaved, false)
+  }
 
   setLocale("en")
   try {

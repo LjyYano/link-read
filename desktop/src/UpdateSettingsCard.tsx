@@ -15,12 +15,16 @@ export function UpdateSettingsCard({
   updates,
   installBlocker,
   disabled = false,
+  saveStatus,
+  error,
 }: {
   value: UpdatePreferences
   onChange: (next: UpdatePreferences) => void
   updates: AppUpdatesController
   installBlocker?: UpdateInstallBlocker
   disabled?: boolean
+  saveStatus?: { text: string; saved: boolean }
+  error?: string
 }) {
   if (!isTauri()) return null
 
@@ -72,16 +76,21 @@ export function UpdateSettingsCard({
         <div className="settings-card-title">
           <h2 id="settings-updates-heading">{tr("Software Updates")}</h2>
         </div>
-        {statusBadge && (
-          <span
-            className="settings-auto-save storage-status-badge"
-            role="status"
-            data-state={statusBadge.active ? "saved" : undefined}
-          >
-            {statusBadge.active && <span className="settings-green-dot" aria-hidden="true" />}
-            {statusBadge.text}
-          </span>
-        )}
+        <div className="settings-card-header-actions">
+          {saveStatus?.text && <span className="settings-auto-save" role="status" data-state={saveStatus.saved ? "saved" : undefined}>
+            {saveStatus.text}
+          </span>}
+          {statusBadge && (
+            <span
+              className="settings-auto-save storage-status-badge"
+              role="status"
+              data-state={statusBadge.active ? "saved" : undefined}
+            >
+              {statusBadge.active && <span className="settings-green-dot" aria-hidden="true" />}
+              {statusBadge.text}
+            </span>
+          )}
+        </div>
       </header>
       <div className="settings-card-body">
         <div className="update-settings-version-row">
@@ -152,6 +161,7 @@ export function UpdateSettingsCard({
           </div>
         </div>
 
+        {error && <p className="error-line" role="alert">{error}</p>}
         {blockerText && <small className="settings-field-hint update-settings-blocker">{blockerText}</small>}
 
         <label className="settings-field reading-toggle-field" htmlFor="settings-update-auto-check">

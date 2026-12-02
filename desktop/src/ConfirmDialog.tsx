@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react"
+import { useLayoutEffect, useId, useRef, useState } from "react"
 import { LoaderCircle } from "lucide-react"
 import { tr } from "./language.ts"
 import "./article-dialog.css"
@@ -9,6 +9,7 @@ export type ConfirmDialogProps = {
   confirmLabel?: string
   cancelLabel?: string
   danger?: boolean
+  primaryAction?: { label: string; onClick: () => void | Promise<void>; disabled?: boolean }
   onConfirm: () => void | Promise<void>
   onCancel: () => void
 }
@@ -19,6 +20,7 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   danger = false,
+  primaryAction,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -28,10 +30,10 @@ export function ConfirmDialog({
   const confirmButton = useRef<HTMLButtonElement>(null)
   const mounted = useRef(true)
   const running = useRef(false)
-  const [pending, setPending] = useState(false)
+  const [pending, setPending] = useState<"confirm" | "primary">()
   const [error, setError] = useState("")
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true
     const previous = document.activeElement
     const element = dialog.current
@@ -44,18 +46,18 @@ export function ConfirmDialog({
     }
   }, [danger])
 
-  async function handleConfirm() {
+  async function runAction(action: "confirm" | "primary", run: () => void | Promise<void>) {
     if (running.current) return
     running.current = true
-    setPending(true)
+    setPending(action)
     setError("")
     try {
-      await onConfirm()
+      await run()
     } catch (failure) {
       if (mounted.current) setError(failure instanceof Error ? failure.message : String(failure))
     } finally {
       running.current = false
-      if (mounted.current) setPending(false)
+      if (mounted.current) setPending(undefined)
     }
   }
 
@@ -102,7 +104,7 @@ export function ConfirmDialog({
           ref={cancelButton}
           type="button"
           className="secondary"
-          disabled={pending}
+          disabled={Boolean(pending)}
           onClick={onCancel}
         >
           {cancelLabel ?? tr("Cancel")}
@@ -111,12 +113,19 @@ export function ConfirmDialog({
           ref={confirmButton}
           type="button"
           className={danger ? "danger-button" : "primary"}
-          disabled={pending}
-          onClick={() => void handleConfirm()}
+          disabled={Boolean(pending)}
+          onClick={() => void runAction("confirm", onConfirm)}
         >
-          {pending && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
+          {pending === "confirm" && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
           {confirmLabel ?? tr("Confirm")}
         </button>
+        {primaryAction && (
+          <button type="button" className="primary" disabled={Boolean(pending) || primaryAction.disabled}
+            onClick={() => void runAction("primary", primaryAction.onClick)}>
+            {pending === "primary" && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
+            {primaryAction.label}
+          </button>
+        )}
       </footer>
     </dialog>
   )

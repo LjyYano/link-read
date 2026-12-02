@@ -52,9 +52,10 @@ export function PlatformIcon({ platform }: { platform?: Article["platform"] }) {
   return <Captions size={16} strokeWidth={1.7} className="shelf-local-icon" aria-hidden="true" />
 }
 
-export function Cover({ platform, thumbnailUrl, localCover, title, sourceUrl, withBackdrop, editorial }: ArticleIdentity & {
+export function Cover({ platform, thumbnailUrl, localCover, title, sourceUrl, withBackdrop, editorial, localOnly }: ArticleIdentity & {
   withBackdrop?: boolean
   editorial?: boolean
+  localOnly?: boolean
 }) {
   const text = coverText(title)
   const coverPlatform = platform === "local" && sourceUrl && previewKey(sourceUrl)?.startsWith("apple_podcasts:")
@@ -65,11 +66,11 @@ export function Cover({ platform, thumbnailUrl, localCover, title, sourceUrl, wi
   const [loaded, setLoaded] = useState<string>()
   const [broken, setBroken] = useState<string[]>([])
   const local = localCoverSource(localCover)
-  const provided = thumbnailSource(thumbnailUrl)
+  const provided = localOnly ? undefined : thumbnailSource(thumbnailUrl)
   // Old archives may predate local cover and thumbnail persistence. Resolve metadata
   // only for visible Bilibili/podcast cards, without altering transcript/note JSON or re-running AI.
   const preview = useLinkPreview(
-    visible && (platform === "bilibili" || platform === "apple_podcasts") && !local && !provided ? sourceUrl || "" : "",
+    !localOnly && visible && (platform === "bilibili" || platform === "apple_podcasts") && !local && !provided ? sourceUrl || "" : "",
     false,
   )
   const remote = provided || (preview.status === "ready" ? thumbnailSource(preview.metadata.thumbnailUrl) : undefined)

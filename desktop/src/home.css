@@ -193,6 +193,67 @@
 .home-setup-banner > span { flex: 1; min-width: 0; }
 .home-setup-banner > button { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
+.home-onboarding {
+  width: 100%;
+  margin-top: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  box-shadow: var(--shadow-card);
+}
+.home-onboarding-setup, .home-onboarding-intro {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px 16px;
+  font-size: var(--text-control);
+  line-height: var(--leading-ui);
+}
+.home-onboarding-setup {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--tint-strong);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: var(--tint);
+}
+.home-onboarding-intro {
+  align-items: flex-start;
+  border-bottom: 1px solid var(--line);
+}
+.home-onboarding-intro > svg { margin-top: 2px; }
+.home-onboarding-setup > svg, .home-onboarding-intro > svg { flex-shrink: 0; color: var(--accent-dark); }
+.home-onboarding-copy { flex: 1; display: grid; gap: 3px; min-width: 0; }
+.home-onboarding-copy h2, .home-onboarding-copy strong { margin: 0; font-size: var(--text-item); font-weight: 600; }
+.home-onboarding-copy span, .home-onboarding-copy p { margin: 0; color: var(--muted); }
+.home-onboarding-setup .home-onboarding-copy span { color: var(--ink); }
+.home-onboarding-setup > button { margin-inline-start: auto; }
+.home-onboarding-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
+  margin: 0;
+  padding: 9px 16px;
+  list-style: none;
+  font-size: var(--text-meta);
+  line-height: var(--leading-ui);
+  color: var(--muted);
+}
+.home-onboarding-sources li, .home-onboarding-import { display: inline-flex; align-items: center; gap: 6px; }
+.home-onboarding-import {
+  min-height: 30px;
+  margin-inline-start: -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--accent-dark);
+  font-weight: 500;
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease;
+}
+.home-onboarding-import .shelf-local-icon { color: inherit; }
+.home-onboarding-import:hover { background: var(--hover); color: var(--ink); }
+.home-onboarding > .shelf-warning { margin: 0; padding: 0 16px 12px; }
+
 .home-inline-failure-bar {
   display: flex;
   align-items: center;
@@ -777,7 +838,7 @@ button.shelf-article-link:focus-visible { outline-offset: 1px; }
 
 @media (prefers-reduced-motion: reduce) {
   .home-dropzone, .shelf-row, .shelf-overflow-panel button, .shelf-filters .shelf-star-filter, .shelf-select-trigger, .shelf-select-chevron, .shelf-select-panel button, .shelf-search,
-  .home-input-mark, .shelf-article-title, .continue-reading-copy strong { transition: none; }
+  .home-input-mark, .shelf-article-title, .continue-reading-copy strong, .home-onboarding-import { transition: none; }
   .home-dropzone .home-primary, .home-dropzone .home-primary:active:not(:disabled),
   .home-primary-icon, .home-dropzone .home-primary:hover:not(:disabled) .home-primary-icon,
   .home-section-title .text-button svg, .home-section-title .text-button:hover svg,

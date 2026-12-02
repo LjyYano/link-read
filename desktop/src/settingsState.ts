@@ -45,19 +45,20 @@ export function formSaveBarState(state: {
   saving: boolean
   testing: boolean
   asrTesting: boolean
-  savedNotice: boolean
+  savedNoticeTab: FormSettingsTabId | null
 }): {
   statusText: string
   statusSaved: boolean
 } {
+  const saved = state.savedNoticeTab === state.tab && !state.dirty
   const statusText = state.loading ? tr("Loading settings…")
     : state.saving ? tr("Saving settings…")
     : state.asrTesting ? tr("Testing transcription…")
     : state.testing ? tr("Testing connection…")
     : state.dirty ? (state.tabDirty ? tr("Unsaved changes") : tr("Unsaved changes on another tab"))
-    : state.savedNotice ? tr("Settings saved")
+    : saved ? tr("Settings saved")
     : ""
-  return { statusText, statusSaved: state.savedNotice && !state.dirty }
+  return { statusText, statusSaved: saved && !state.loading && !state.saving && !state.testing && !state.asrTesting }
 }
 
 export type SettingsDraft = { preferences: Preferences; apiToken: string; asrToken: string }
