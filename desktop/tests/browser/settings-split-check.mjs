@@ -78,12 +78,16 @@ async function openApp({ width = 1060, height = 640, scheme = 'light', init = {}
   const page = await context.newPage()
   page.on('pageerror', error => errors.push(String(error)))
   await page.goto(`${origin}/`)
-  await page.waitForSelector('.titlebar-settings', { timeout: 15000 })
+  await page.waitForSelector('[data-personal-trigger]:visible', { timeout: 15000 })
   return { context, page, external, errors }
 }
 
 async function openSettings(page) {
-  await page.click('.titlebar-settings')
+  const trigger = page.locator('[data-personal-trigger]:visible')
+  const expectedParent = page.viewportSize().width >= 1180 ? '.personal-footer' : '.titlebar-leading'
+  assert.ok(await trigger.evaluate((el, selector) => Boolean(el.closest(selector)), expectedParent))
+  await trigger.click()
+  await page.getByRole('menu').getByRole('menuitem', { name: /Settings…|设置…/ }).click()
   await page.mouse.move(2, 2)
   await page.waitForSelector(scroller)
   await page.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-busy') === 'false', scroller)
@@ -128,10 +132,12 @@ async function verifyDarkControls() {
     assert.ok(brightness(thumb) > brightness(track), `the selected pill ${thumb} should sit above the track ${track}`)
   try {
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
-    checkElevation(await page.locator('.titlebar-segmented').evaluate(el => ({
+    await page.locator('.personal-footer .personal-trigger').click()
+    checkElevation(await page.locator('.personal-segmented').evaluate(el => ({
       track: getComputedStyle(el).backgroundColor,
-      thumb: getComputedStyle(el.querySelector('.is-active')).backgroundColor,
+      thumb: getComputedStyle(el.querySelector('[aria-checked="true"]')).backgroundColor,
     })))
+    await page.keyboard.press('Escape')
     await openSettings(page)
     await page.click('#settings-tab-reading')
     const tracks = await page.locator('#settings-panel-reading .settings-toggle').evaluateAll(controls => controls.map(control => {

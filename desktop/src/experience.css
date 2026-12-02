@@ -80,6 +80,8 @@
 .task-card-info h3 { margin: 0 0 8px; font-size: 15px; line-height: 1.45; font-weight: 600; overflow-wrap: anywhere; }
 .task-card-actions { display: flex; flex: 0 0 auto; gap: 4px; align-items: center; }
 .task-card-progress { margin: 14px 0 0 calc(var(--task-cover-width) + 16px); }
+.task-card:not(.task-card-active) .task-card-progress { margin-inline-start: 0; }
+.task-card-recovery { margin-top: 10px; flex-wrap: wrap; }
 .task-status-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .task-status { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; color: var(--ink); }
 .task-status .spin { color: var(--accent); }

@@ -94,8 +94,8 @@ export function QuickOpen({ library, error, recent, onClose, onRead, onLibrary, 
             </small>
           </span>
           <span className="quick-open-flags">
-            {article.isStarred && <Star size={14} aria-label={tr("Starred")} />}
-            {article.isRead && <CircleCheck size={14} aria-label={tr("Read")} />}
+            {article.isStarred && <Star className="shelf-status-star" size={14} fill="currentColor" role="img" aria-label={tr("Starred")} />}
+            {article.isRead && <CircleCheck className="shelf-status-read" size={14} role="img" aria-label={tr("Read")} />}
           </span>
           {index === selected && <CornerDownLeft className="quick-open-enter" size={15} aria-hidden="true" />}
         </li>

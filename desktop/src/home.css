@@ -461,9 +461,7 @@ button.shelf-article-link:focus-visible { outline-offset: 1px; }
 .bookshelf-title {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  margin-bottom: 18px;
 }
 
 .bookshelf-title h1 { font-size: var(--text-page); font-weight: 600; line-height: 1.3; }

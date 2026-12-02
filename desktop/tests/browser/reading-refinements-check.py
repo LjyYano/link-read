@@ -367,6 +367,103 @@ async def verify_channel_navigation(browser):
     RESULTS.append({'check': 'Wide channels show live counts, filter rows, and collapse the toolbar controls; narrower layouts expose the dropdown'})
 
 
+async def verify_personal_workspace(browser):
+    rows = [
+        {**article(), 'isRead': True},
+        {**article('qa-local-personal', '本地资料', None), 'platform': 'local', 'isStarred': False},
+    ]
+    context, page, errors, _ = await open_app(browser, library_articles=rows, native_menu=True, width=1710)
+    nav = page.locator('.library-navigation')
+    home = nav.get_by_role('button', name='首页', exact=True)
+    personal = nav.locator('.personal-trigger')
+    compact = page.locator('.titlebar-leading .titlebar-personal-trigger')
+    menu = page.get_by_role('menu', name='个人阅读库')
+    await expect(home).to_have_attribute('aria-current', 'page')
+    await expect(nav.locator('[aria-pressed="true"]')).to_have_count(0)
+    await expect(page.locator('.titlebar-create .titlebar-segmented')).to_be_hidden()
+    await expect(page.locator('.titlebar-tools').get_by_role('button', name='设置', exact=True)).to_have_count(0)
+    await expect(compact).to_be_hidden()
+
+    await personal.click()
+    await expect(menu.locator('.personal-stats dd')).to_have_text(['2', '1', '1'])
+    await expect(menu.locator('.personal-version')).to_have_text('v0.1.0')
+    await expect(menu.locator('kbd')).to_have_text('⌘,')
+    await expect(menu.get_by_role('menuitemradio', name='跟随系统')).to_be_focused()
+    await page.keyboard.press('End')
+    await expect(menu.get_by_role('menuitem', name='检查更新…')).to_be_focused()
+    await page.keyboard.press('Home')
+    await expect(menu.get_by_role('menuitemradio', name='跟随系统')).to_be_focused()
+    await menu.get_by_role('menuitemradio', name='深色').click()
+    await expect(menu).to_be_visible()
+    await expect(menu.get_by_role('menuitemradio', name='深色')).to_be_checked()
+    await expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
+    await menu.get_by_role('menuitem', name='打开资料库文件夹').click()
+    await expect(menu).to_have_count(0)
+    assert await count_calls(page, 'open_library_folder') == 1
+
+    starred = nav.get_by_role('button', name='已收藏 1', exact=True)
+    await starred.click()
+    await expect(starred).to_have_attribute('aria-pressed', 'true')
+    await expect(page.locator('.shelf-row')).to_have_count(1)
+    await home.click()
+    unread = nav.get_by_role('button', name='未读 1', exact=True)
+    await unread.click()
+    await expect(unread).to_have_attribute('aria-pressed', 'true')
+    await expect(starred).to_have_attribute('aria-pressed', 'false')
+    await expect(page.locator('.shelf-article-title')).to_have_text(rows[1]['title'])
+    await home.click()
+    youtube = nav.get_by_role('button', name='YouTube 1', exact=True)
+    await youtube.click()
+    await expect(youtube).to_have_attribute('aria-pressed', 'true')
+    await expect(page.locator('.shelf-article-title')).to_have_text(rows[0]['title'])
+    await expect(page.locator('.bookshelf-count')).to_have_text('1')
+    assert await page.locator('.bookshelf-controls').evaluate("""element => {
+      const center = selector => { const box = element.querySelector(selector).getBoundingClientRect(); return box.top + box.height / 2; };
+      return Math.abs(center('.bookshelf-title') - center('.shelf-search')) < 1
+        && Math.abs(center('.shelf-search') - center('.bookshelf-create')) < 1;
+    }""")
+    await expect(personal).to_be_visible()
+
+    await page.keyboard.press('Control+k')
+    option = page.locator('.quick-open [role="option"]').filter(has_text=rows[0]['title'])
+    await expect(option.locator('.shelf-status-star')).to_have_attribute('fill', 'currentColor')
+    await expect(option.locator('.shelf-status-star')).to_have_css('color', 'rgb(255, 179, 64)')
+    await expect(option.locator('.shelf-status-read')).to_have_css('color', 'rgb(48, 209, 88)')
+    assert await page.locator('.quick-open [aria-selected="true"]').evaluate("el=>getComputedStyle(el).boxShadow.startsWith('rgba') && getComputedStyle(el).boxShadow.includes('inset')")
+    await page.keyboard.press('Escape')
+
+    await page.locator('.shelf-article-link').click()
+    frame = page.locator('.desktop-reader-frame')
+    await expect(frame).to_be_visible()
+    await personal.click()
+    await expect(menu).to_be_visible()
+    await page.keyboard.press('Escape')
+    await expect(menu).to_have_count(0)
+    await expect(personal).to_be_focused()
+    await expect(frame).to_be_visible()
+    await personal.click()
+    await menu.get_by_role('menuitem', name='阅读与排版').click()
+    await expect(page.locator('#settings-tab-reading')).to_have_attribute('aria-selected', 'true')
+    await page.locator('.titlebar-back').click()
+    await expect(frame).to_be_visible()
+    await personal.click()
+    await page.set_viewport_size({'width': 740, 'height': 640})
+    await expect(menu).to_have_count(0)
+    await expect(nav).to_be_hidden()
+    await expect(compact).to_be_visible()
+    await compact.click()
+    assert (await menu.bounding_box())['y'] > (await compact.bounding_box())['y']
+    await page.keyboard.press('Escape')
+    await expect(compact).to_be_focused()
+    await expect(frame).to_be_visible()
+    await page.keyboard.press('Control+,')
+    await expect(page.locator('#settings-tab-general')).to_have_attribute('aria-selected', 'true')
+    assert not errors, errors
+    await close_app(context)
+    RESULTS.append({'check': 'Persistent personal entry shows real stats, changes appearance, opens settings and library actions, and consumes Escape at both reader widths'})
+    RESULTS.append({'check': 'Home shortcuts reset old filters, full Library header stays on one line, and Quick Open matches the shelf status and selection styles'})
+
+
 async def verify_details_and_export(browser):
     context, page, errors, _ = await open_app(browser)
     await page.get_by_role('button', name='查看书架', exact=False).click()
@@ -601,6 +698,7 @@ async def main():
             await verify_details_and_export(browser)
             await verify_library_panes(browser)
             await verify_channel_navigation(browser)
+            await verify_personal_workspace(browser)
             await verify_local_subtitle_source_link(browser)
             await verify_menu_and_updates(browser)
             await verify_dark_narrow(browser)

@@ -5,7 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import {
   articleTranscriptPath, cancelGeneration, checkDuplicate, checkTool, deleteArticle,
-  exportSubtitles, generateArticle, listArticles, loadPreferencesNative, loadTaskJournal,
+  exportSubtitles, generateArticle, listArticles, loadPreferencesNative, loadTaskJournal, openLibraryFolder,
   normalizeGenerationFailure, openVideo, pickSubtitle, providerNames, readSubtitleClipboard,
   resolveSubtitlePath, savePastedSubtitle, savePreferencesNative, saveTaskJournal, setNativeLanguage,
   syncMenuContext, updateArticleState,
@@ -15,7 +15,7 @@ import {
 import { AppUpdateDialog } from "./AppUpdateDialog"
 import { menuStatusForUpdate, type UpdateInstallBlocker } from "./appUpdateState"
 import { ArticleDetailsDialog } from "./ArticleDetailsDialog"
-import { Bookshelf } from "./BookshelfSection"
+import { Bookshelf, LibraryNavigation } from "./BookshelfSection"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { mergeArticleMetadata } from "./coverSource"
 import { GenerationSettingsGate, taskSettingsForGeneration } from "./generationSettings"
@@ -23,8 +23,9 @@ import { Home } from "./Home"
 import type { Job, TaskJob } from "./JobCard"
 import { isInterfaceLanguage, isPageLanguage, languageKey, loadLanguageSettings, resolveLocale, setLocale, tr, type LanguageSettings } from "./language.ts"
 import { defaultLibraryListWidth, LibrarySplitter } from "./LibrarySplitter"
-import { ArticleStateChanges, ArticleStateWrites, defaultShelfFilters, withArticleState, type ShelfFilters } from "./libraryState"
+import { ArticleStateChanges, ArticleStateWrites, defaultShelfFilters, shelfCounts, withArticleState, type ShelfFilters } from "./libraryState"
 import { MarkdownExportDialog } from "./MarkdownExportDialog"
+import { PersonalMenu, type PersonalMenuProps } from "./PersonalMenu"
 import { progressFromEvent } from "./progress"
 import { QuickOpen } from "./QuickOpen"
 import { loadRecentArticles, rememberArticle } from "./quickOpenState"
@@ -72,6 +73,7 @@ import "./styles.css"
 import "./source-preview.css"
 import "./experience.css"
 import "./library.css"
+import "./personal-menu.css"
 
 type Screen = "create" | "library" | "settings" | "reader"
 type ReadingOrigin = { screen: Exclude<Screen, "reader">; scroll: number; tasks: boolean; completedArticleId?: string }
@@ -431,6 +433,7 @@ function App() {
   const inputVersion = useRef(0)
   const pasteRequest = useRef<symbol | undefined>(undefined)
   const workspace = useRef<HTMLElement>(null)
+  const homeViewport = useRef<HTMLDivElement>(null)
   const shelfViewport = useRef<HTMLDivElement>(null)
   const shelfScroll = useRef(0)
   const shelfReturnFocus = useRef<string | undefined>(undefined)
@@ -851,7 +854,8 @@ function App() {
     return () => window.clearTimeout(timeout)
   }, [appNotice])
   useLayoutEffect(() => {
-    if (workspace.current) workspace.current.scrollTop = returnScroll.current ?? 0
+    const viewport = homeViewport.current ?? workspace.current
+    if (viewport) viewport.scrollTop = returnScroll.current ?? 0
     if (libraryWorkspace && shelfViewport.current) {
       shelfViewport.current.scrollTop = shelfScroll.current
       if (screen === "library" && shelfReturnFocus.current) {
@@ -981,14 +985,21 @@ function App() {
 
   function goToLibrary() {
     runWithLeaveGuard(() => {
-      beginNavigation()
-      if (screen === "create") {
-        shelfScroll.current = 0
-        setShelfSearch("")
+      const isCurrent = beginNavigation()
+      function openShelf() {
+        if (!isCurrent()) return
+        if (screen === "create") {
+          shelfScroll.current = 0
+          setShelfSearch("")
+        }
+        setDragging(false)
+        setScreen("library")
+        void refreshLibrary()
       }
-      setDragging(false)
-      setScreen("library")
-      void refreshLibrary()
+      if (screen === "reader") {
+        rememberShelfScroll()
+        void flushReadingPositions().then(openShelf)
+      } else openShelf()
     })
   }
 
@@ -1448,7 +1459,7 @@ function App() {
 
   function rememberReadingOrigin(completedArticleId?: string) {
     if (screen === "reader") return
-    const scroll = workspace.current?.scrollTop ?? 0
+    const scroll = (homeViewport.current ?? workspace.current)?.scrollTop ?? 0
     readingOrigin.current = { screen, scroll, tasks: taskCenterOpen, completedArticleId }
     if (screen === "library") rememberShelfScroll()
   }
@@ -1659,6 +1670,20 @@ function App() {
     }).catch(() => {})
   }, [screen, menuModalOpen, activeTasks, menuUpdatePhase, menuUpdateVersion, menuUpdatePercent])
 
+  const home = screen === "create"
+  const sidebarAvailable = home || (libraryWorkspace && (screen !== "reader" || !libraryPanesHidden))
+  const personalMenu: PersonalMenuProps = {
+    counts: library ? shelfCounts(library.articles, false) : undefined,
+    version: update.currentVersion,
+    theme: themeMode,
+    onTheme: next => { if (next !== themeMode) void changeTheme(next).catch(() => {}) },
+    onSettings: target => { void showSettings(target) },
+    onOpenLibrary: isTauri() ? () => {
+      void openLibraryFolder().catch(() => setAppNotice(tr("Could not open the library folder")))
+    } : undefined,
+    onUpdateAction: isTauri() ? () => update.check(true) : undefined,
+    updateAvailable: update.status.kind === "available" || update.status.kind === "ready",
+  }
   const reader = screen === "reader" && article && <Reader key={`${article.id}:${readerSession}`} article={article} onBack={returnFromReader} backLabel={backLabel}
     onRegenerate={regenerate} onDelete={removeArticle} onStateChange={changeArticleState}
     standalonePreview={standaloneDownload && article.previewId === standaloneDownload.previewId
@@ -1681,20 +1706,16 @@ function App() {
         screen={screen}
         taskCount={activeTasks}
         unreadTasks={unreadTaskIds.length}
-        themeMode={themeMode}
-        resolvedTheme={resolvedAppTheme}
+        sidebarAvailable={sidebarAvailable}
+        personalMenu={screen !== "settings" && <PersonalMenu key={screen} compact {...personalMenu} />}
         updateStatus={update.status}
         onUpdateAction={update.openDialog}
-        onToggleTheme={next => {
-          void changeTheme(next).catch(() => {})
-        }}
         onNavigate={next => {
           if (next === "library") goToLibrary()
           else navigateTo("create")
         }}
         onBackFromSettings={() => navigateTo(previousScreen)}
         onTasks={showTasks}
-        onSettings={() => void showSettings()}
         onQuickOpen={showQuickOpen}
         readerLeadingRef={setReaderLeadingSlot}
         readerCenterRef={setReaderCenterSlot}
@@ -1707,42 +1728,49 @@ function App() {
           },
         } : undefined}
       />
-      <main ref={workspace} className={screen === "reader" || libraryWorkspace ? "workspace workspace-reader" : "workspace"}>
-        {screen === "create" && (
-          <Home {...shelfActions} linkPreview={linkPreview} source={source} setSource={setLink} localPath={localPath}
-            nativePaste={nativePaste} pasting={pasting} onPaste={paste}
-            onPick={pick} onClear={() => setLink("")} onStart={() => void start()} busy={busy} jobs={jobs}
-            reviewedTaskIds={reviewedTasks} onDismissTaskFailure={id => markReviewed([id])}
-            onCancel={cancel} onRetry={retry} onRemove={removeJob} toolWarning={toolWarning}
-            preferencesReady={preferencesReady} inputError={inputError}
-            journalLoading={journalLoading} journalError={journalError} onRetryJournal={retryJournal}
-            onTasks={showTasks} taskSummary={{ queued: groupedTasks.queued.length, attention: groupedTasks.attention.length, unread: unreadTaskIds.length }} resume={resume}
-            existingArticle={existingArticle} existingTask={Boolean(existingTask)}
-            onViewExistingTask={() => openTasks(existingTask?.id)}
-            sourceBlocked={!hasDownloadedSubtitles && sourceReadiness.blocked}
-            sourceNeedsYoutubeCookies={sourceNeedsYoutubeCookies}
-            sourceNeedsAsr={sourceNeedsAsr}
-            youtubeCookiesConfigured={youtubeCookiesConfigured}
-            asrEnabled={preferences.asr.enabled}
-            focusComposerNonce={focusComposerNonce}
-            sourceReadiness={sourceReadiness.eligible ? <SourceReadinessPanel state={sourceReadiness}
-              subtitleDownload={subtitleDownload} isYoutube={isYoutubeLink}
-              youtubeCookiesConfigured={youtubeCookiesConfigured}
-              onPreviewDownloaded={downloaded => { void openDownloadedPreview(downloaded) }}
-              onExportDownloaded={async (previewId, format: SubtitleExportFormat) => { await exportSubtitles(previewId, format, true) }}
-              onYoutubeSettings={() => void showSettings("youtube")}
-              onImport={pick} onOpenSource={() => { void openVideo(sourceReadiness.source).catch(error => setInputError(String(error))) }}
-              onSettings={() => void showSettings("asr")} asrEnabled={preferences.asr.enabled} /> : undefined}
-            onSettings={target => void showSettings(target ?? "ai")} onLibrary={goToLibrary} dragging={dragging} />
-        )}
-        {libraryWorkspace ? (
-          <div className="library-workspace" data-reading={screen === "reader"} data-panes-hidden={libraryPanesHidden}
+      <main ref={workspace} className={home ? "workspace workspace-home" : screen === "reader" || libraryWorkspace ? "workspace workspace-reader" : "workspace"}>
+        {home || libraryWorkspace ? (
+          <div className="library-workspace" data-home={home} data-reading={screen === "reader"} data-panes-hidden={libraryPanesHidden}
             style={{ "--library-list-width": `${libraryListWidth}px` } as CSSProperties}>
-            <Bookshelf {...shelfActions} search={shelfSearch} onSearch={setShelfSearch} filters={shelfFilters}
+            {sidebarAvailable && <LibraryNavigation library={library} home={home} onHome={() => navigateTo("create")}
+              search={home ? "" : shelfSearch} filters={home ? defaultShelfFilters : shelfFilters}
+              onFilters={filters => {
+                setShelfFilters(filters)
+                if (home) goToLibrary()
+              }}
+              footer={<PersonalMenu key={screen} {...personalMenu} />} />}
+            {home && <div className="home-viewport" ref={homeViewport}>
+                <Home {...shelfActions} linkPreview={linkPreview} source={source} setSource={setLink} localPath={localPath}
+                  nativePaste={nativePaste} pasting={pasting} onPaste={paste}
+                  onPick={pick} onClear={() => setLink("")} onStart={() => void start()} busy={busy} jobs={jobs}
+                  reviewedTaskIds={reviewedTasks} onDismissTaskFailure={id => markReviewed([id])}
+                  onCancel={cancel} onRetry={retry} onRemove={removeJob} toolWarning={toolWarning}
+                  preferencesReady={preferencesReady} inputError={inputError}
+                  journalLoading={journalLoading} journalError={journalError} onRetryJournal={retryJournal}
+                  onTasks={showTasks} taskSummary={{ queued: groupedTasks.queued.length, attention: groupedTasks.attention.length, unread: unreadTaskIds.length }} resume={resume}
+                  existingArticle={existingArticle} existingTask={Boolean(existingTask)}
+                  onViewExistingTask={() => openTasks(existingTask?.id)}
+                  sourceBlocked={!hasDownloadedSubtitles && sourceReadiness.blocked}
+                  sourceNeedsYoutubeCookies={sourceNeedsYoutubeCookies}
+                  sourceNeedsAsr={sourceNeedsAsr}
+                  youtubeCookiesConfigured={youtubeCookiesConfigured}
+                  asrEnabled={preferences.asr.enabled}
+                  focusComposerNonce={focusComposerNonce}
+                  sourceReadiness={sourceReadiness.eligible ? <SourceReadinessPanel state={sourceReadiness}
+                    subtitleDownload={subtitleDownload} isYoutube={isYoutubeLink}
+                    youtubeCookiesConfigured={youtubeCookiesConfigured}
+                    onPreviewDownloaded={downloaded => { void openDownloadedPreview(downloaded) }}
+                    onExportDownloaded={async (previewId, format: SubtitleExportFormat) => { await exportSubtitles(previewId, format, true) }}
+                    onYoutubeSettings={() => void showSettings("youtube")}
+                    onImport={pick} onOpenSource={() => { void openVideo(sourceReadiness.source).catch(error => setInputError(String(error))) }}
+                    onSettings={() => void showSettings("asr")} asrEnabled={preferences.asr.enabled} /> : undefined}
+                  onSettings={target => void showSettings(target ?? "ai")} onLibrary={goToLibrary} dragging={dragging} />
+            </div>}
+            {libraryWorkspace && <Bookshelf {...shelfActions} search={shelfSearch} onSearch={setShelfSearch} filters={shelfFilters}
               selectedId={screen === "reader" ? article?.id : undefined} scrollRef={shelfViewport}
               onScroll={rememberShelfScroll} onDelete={removeShelfArticle}
               onRead={selected => { if (screen !== "reader" || selected.id !== article?.id) void read(selected, { fromShelf: true }) }}
-              onFilters={setShelfFilters} onCreate={() => navigateTo("create")} />
+              onFilters={setShelfFilters} onCreate={() => navigateTo("create")} />}
             {reader && <LibrarySplitter width={libraryListWidth} onResize={setLibraryListWidth} />}
             {reader}
           </div>

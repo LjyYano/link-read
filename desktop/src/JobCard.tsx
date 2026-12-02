@@ -234,21 +234,12 @@ export function JobRow({ job, queuePosition, onCancel, onRetry, onRemove, onSett
           <h3 title={title}>{title}</h3>
           <SourceDetails {...job} />
         </div>
-        <div className="task-card-actions">
-          {active || queued ? (
-            <button className="icon-button" type="button" aria-label={queued ? tr("Cancel queued task") : tr("Cancel generation")}
-              title={queued ? tr("Cancel queued task") : tr("Cancel generation")} disabled={job.status === "cancelling"} onClick={onCancel}>
-              <X size={17} />
-            </button>
-          ) : <>
-            <button className="secondary" type="button" disabled={removing} onClick={recover}>{recoveryLabel}</button>
-            {recoveryAction !== "retry" && !unsupportedAudio && <button className="text-button" type="button" disabled={removing} onClick={onRetry}>{tr("Retry")}</button>}
-            <button className="icon-button" type="button" disabled={removing} title={tr("Remove task record")} aria-label={tr("Remove task record")}
-              onClick={() => { if (!removing) setConfirmRemoveOpen(true) }}>
-              <Trash2 size={16} />
-            </button>
-          </>}
-        </div>
+        {(active || queued) && <div className="task-card-actions">
+          <button className="icon-button" type="button" aria-label={queued ? tr("Cancel queued task") : tr("Cancel generation")}
+            title={queued ? tr("Cancel queued task") : tr("Cancel generation")} disabled={job.status === "cancelling"} onClick={onCancel}>
+            <X size={17} />
+          </button>
+        </div>}
       </div>
       <div className="task-card-progress">
         <div className="task-status-line">
@@ -304,6 +295,14 @@ export function JobRow({ job, queuePosition, onCancel, onRetry, onRemove, onSett
           </>}
         </details>}
       </div>
+      {!active && !queued && <div className="task-card-actions task-card-recovery">
+        <button className="secondary" type="button" disabled={removing} onClick={recover}>{recoveryLabel}</button>
+        {recoveryAction !== "retry" && !unsupportedAudio && <button className="text-button" type="button" disabled={removing} onClick={onRetry}>{tr("Retry")}</button>}
+        <button className="icon-button" type="button" disabled={removing} title={tr("Remove task record")} aria-label={tr("Remove task record")}
+          onClick={() => { if (!removing) setConfirmRemoveOpen(true) }}>
+          <Trash2 size={16} />
+        </button>
+      </div>}
       {confirmRemoveOpen && (
         <ConfirmDialog
           title={tr("Remove task record")}

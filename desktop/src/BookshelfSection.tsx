@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
 import {
   ArrowDownToLine, ArrowUpRight, BookOpen, Circle, CircleAlert, CircleCheck, FolderOpen, LayoutGrid,
   House, LoaderCircle, MoreHorizontal, Pencil, Plus, Search, Sparkles, Star, Trash2, X,
@@ -344,6 +344,73 @@ export function LibraryState({ library, error, onRefresh }: Pick<ArticleListProp
   return null
 }
 
+function shelfFilterOptions(matching: Article[], filters: ShelfFilters) {
+  const counts = shelfCounts(matching, filters.starred, filters.platform)
+  const platformCounts = shelfPlatformCounts(matching, filters)
+  const readOptions: ShelfSelectOption<ReadFilter>[] = [
+    { key: "all", label: tr("All statuses"), count: counts.all, icon: <BookOpen size={15} strokeWidth={1.8} /> },
+    { key: "unread", label: tr("Unread"), count: counts.unread, icon: <Circle size={15} strokeWidth={1.8} /> },
+    { key: "completed", label: tr("Read"), count: counts.completed, icon: <CircleCheck size={15} strokeWidth={1.8} /> },
+  ]
+  const channelOptions: ShelfSelectOption<PlatformFilter>[] = [
+    { key: "all", label: tr("All channels"), count: platformCounts.all, icon: <LayoutGrid size={15} strokeWidth={1.8} /> },
+    { key: "youtube", label: "YouTube", count: platformCounts.youtube, icon: <PlatformIcon platform="youtube" /> },
+    { key: "bilibili", label: tr("Bilibili"), count: platformCounts.bilibili, icon: <PlatformIcon platform="bilibili" /> },
+    { key: "apple_podcasts", label: tr("Apple Podcasts"), count: platformCounts.apple_podcasts, icon: <PlatformIcon platform="apple_podcasts" /> },
+    { key: "local", label: tr("Local subtitles"), count: platformCounts.local, icon: <PlatformIcon platform="local" /> },
+  ]
+  return { counts, readOptions, channelOptions }
+}
+
+export function LibraryNavigation({ library, search, filters, home, onHome, onFilters, footer }: {
+  library: Library | undefined
+  search: string
+  filters: ShelfFilters
+  home: boolean
+  onHome: () => void
+  onFilters: (filters: ShelfFilters) => void
+  footer: ReactNode
+}) {
+  const { counts, readOptions, channelOptions } = shelfFilterOptions(searchArticles(library?.articles ?? [], search), filters)
+
+  return (
+    <nav className="library-navigation" aria-label={tr("Library navigation")}>
+      <div className="library-nav-scroll">
+        <button className="library-nav-item" type="button" aria-current={home ? "page" : undefined} onClick={onHome}>
+          <House size={16} aria-hidden="true" /><span>{tr("Home")}</span>
+        </button>
+        <div className="library-nav-filters" role="group" aria-label={tr("Reading status")}>
+          {readOptions.map(option => <button className="library-nav-item" key={option.key} type="button"
+            aria-pressed={!home && filters.read === option.key}
+            disabled={option.key !== "all" && option.count === 0 && (home || filters.read !== option.key)}
+            onClick={() => onFilters({ ...filters, read: option.key })}>
+            <span className="shelf-select-icon" aria-hidden="true">{option.icon}</span>
+            <span>{option.key === "all" ? tr("All articles") : option.label}</span>
+            <span className="library-nav-count">{option.count}</span>
+          </button>)}
+          <button className="library-nav-item" type="button" aria-pressed={!home && filters.starred}
+            onClick={() => onFilters({ ...filters, starred: !filters.starred })}>
+            <Star size={16} fill={filters.starred ? "currentColor" : "none"} aria-hidden="true" />
+            <span>{tr("Starred")}</span>
+            <span className="library-nav-count">{counts.starred}</span>
+          </button>
+        </div>
+        <div className="library-nav-channels" role="group" aria-labelledby="library-channels-label">
+          <div className="library-nav-label" id="library-channels-label">{tr("Channels")}</div>
+          {channelOptions.map(option => <button className="library-nav-item" key={option.key} type="button"
+            aria-pressed={!home && filters.platform === option.key} disabled={option.count === 0 && (home || filters.platform !== option.key)}
+            onClick={() => onFilters({ ...filters, platform: option.key })}>
+            <span className="shelf-select-icon" aria-hidden="true">{option.icon}</span>
+            <span>{option.label}</span>
+            <span className="library-nav-count">{option.count}</span>
+          </button>)}
+        </div>
+      </div>
+      <div className="personal-footer">{footer}</div>
+    </nav>
+  )
+}
+
 export function Bookshelf({
   library, error, onRead, onRefresh, onDelete, onRegenerate, onStateChange, onCreate, search, onSearch, filters, onFilters,
   onEdit, onExportMarkdown, selectedId, scrollRef, onScroll,
@@ -357,21 +424,8 @@ export function Bookshelf({
   const searchField = useRef<HTMLInputElement>(null)
   const matching = searchArticles(library?.articles ?? [], search)
   const articles = filterArticles(matching, filters)
-  const counts = shelfCounts(matching, filters.starred, filters.platform)
-  const platformCounts = shelfPlatformCounts(matching, filters)
   const filtered = Boolean(search.trim() || filters.read !== "all" || filters.starred || filters.platform !== "all")
-  const readOptions: ShelfSelectOption<ReadFilter>[] = [
-    { key: "all", label: tr("All statuses"), count: counts.all, icon: <BookOpen size={15} strokeWidth={1.8} /> },
-    { key: "unread", label: tr("Unread"), count: counts.unread, icon: <Circle size={15} strokeWidth={1.8} /> },
-    { key: "completed", label: tr("Read"), count: counts.completed, icon: <CircleCheck size={15} strokeWidth={1.8} /> },
-  ]
-  const channelOptions: ShelfSelectOption<PlatformFilter>[] = [
-    { key: "all", label: tr("All channels"), count: platformCounts.all, icon: <LayoutGrid size={15} strokeWidth={1.8} /> },
-    { key: "youtube", label: "YouTube", count: platformCounts.youtube, icon: <PlatformIcon platform="youtube" /> },
-    { key: "bilibili", label: tr("Bilibili"), count: platformCounts.bilibili, icon: <PlatformIcon platform="bilibili" /> },
-    { key: "apple_podcasts", label: tr("Apple Podcasts"), count: platformCounts.apple_podcasts, icon: <PlatformIcon platform="apple_podcasts" /> },
-    { key: "local", label: tr("Local subtitles"), count: platformCounts.local, icon: <PlatformIcon platform="local" /> },
-  ]
+  const { counts, readOptions, channelOptions } = shelfFilterOptions(matching, filters)
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -399,88 +453,57 @@ export function Bookshelf({
   }
 
   return (
-    <>
-      <nav className="library-navigation" aria-label={tr("Library navigation")}>
-        <button className="library-nav-item" type="button" onClick={onCreate}>
-          <House size={16} aria-hidden="true" /><span>{tr("Home")}</span>
-        </button>
-        <div className="library-nav-filters" role="group" aria-label={tr("Reading status")}>
-          {readOptions.map(option => <button className="library-nav-item" key={option.key} type="button"
-            aria-pressed={filters.read === option.key} disabled={option.count === 0 && filters.read !== option.key}
-            onClick={() => onFilters({ ...filters, read: option.key })}>
-            <span className="shelf-select-icon" aria-hidden="true">{option.icon}</span>
-            <span>{option.key === "all" ? tr("All articles") : option.label}</span>
-            <span className="library-nav-count">{option.count}</span>
-          </button>)}
-        </div>
-        <button className="library-nav-item" type="button" aria-pressed={filters.starred}
-          onClick={() => onFilters({ ...filters, starred: !filters.starred })}>
-          <Star size={16} fill={filters.starred ? "currentColor" : "none"} aria-hidden="true" />
-          <span>{tr("Starred")}</span>
-          <span className="library-nav-count">{counts.starred}</span>
-        </button>
-        <div className="library-nav-channels" role="group" aria-labelledby="library-channels-label">
-          <div className="library-nav-label" id="library-channels-label">{tr("Channels")}</div>
-          {channelOptions.map(option => <button className="library-nav-item" key={option.key} type="button"
-            aria-pressed={filters.platform === option.key} disabled={option.count === 0 && filters.platform !== option.key}
-            onClick={() => onFilters({ ...filters, platform: option.key })}>
-            <span className="shelf-select-icon" aria-hidden="true">{option.icon}</span>
-            <span>{option.label}</span>
-            <span className="library-nav-count">{option.count}</span>
-          </button>)}
-        </div>
-      </nav>
-      <section className="bookshelf-page" id="bookshelf-pane" aria-labelledby="bookshelf-title">
-        <div className="bookshelf-controls">
-          <header className="bookshelf-title">
-            <h1 id="bookshelf-title">{tr("Library")}</h1>
-            <button className="primary bookshelf-create" type="button" title={tr("New article")} aria-label={tr("New article")}
-              onClick={onCreate}><Plus size={16} aria-hidden="true" /><span>{tr("New article")}</span></button>
-          </header>
-          {library && library.articles.length > 0 && <div className="shelf-toolbar">
-            <div className="shelf-filters" role="group" aria-label={tr("Filter articles")}>
-              <div className="shelf-read-filter"><ShelfSelect label={tr("Reading status")} value={filters.read} options={readOptions}
-                onChange={read => onFilters({ ...filters, read })} /></div>
-              <div className="shelf-channel-filter"><ShelfSelect label={tr("Channel")} value={filters.platform} options={channelOptions}
-                onChange={platform => onFilters({ ...filters, platform })} /></div>
-              <button className="shelf-star-filter" type="button" aria-pressed={filters.starred} title={tr("Starred")}
-                onClick={() => onFilters({ ...filters, starred: !filters.starred })}>
-                <Star size={14} aria-hidden="true" fill={filters.starred ? "currentColor" : "none"} />
-                <span className="shelf-star-label">{tr("Starred")}</span><span className="shelf-filter-count">{counts.starred}</span>
-              </button>
-            </div>
-            <span className="shelf-search">
-              <Search size={16} aria-hidden="true" />
-              <input ref={searchField} aria-label={tr("Search library")} type="search" value={search} placeholder={tr("Search library")}
-                title={tr("Search by title, author, category, or source")}
-                onChange={event => onSearch(event.target.value)} />
-              {search && <button className="icon-button" type="button" aria-label={tr("Clear search")} title={tr("Clear search")} onClick={clearSearch}><X size={15} /></button>}
-            </span>
-            <span className="sr-only" aria-live="polite">{tr("Show")} {articles.length} {tr("articles")}</span>
-          </div>}
-        </div>
-        <div className="bookshelf-scroll" ref={scrollRef} onScroll={onScroll}>
-          {articles.length > 0 ? <ul className="shelf-list" onKeyDown={event => {
-            if (!(event.target instanceof HTMLButtonElement) || !event.target.matches(".shelf-article-link")) return
-            if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing || event.keyCode === 229) return
-            const row = event.target.parentElement
-            const target = event.key === "ArrowDown" ? row?.nextElementSibling
-              : event.key === "ArrowUp" ? row?.previousElementSibling : null
-            if (!target) return
-            event.preventDefault()
-            target.querySelector<HTMLButtonElement>(".shelf-article-link")?.focus()
-          }}>
-            {articles.map(article => <ArticleRow key={article.id} article={article} selected={article.id === selectedId}
-              onRead={onRead} onDelete={onDelete} onRegenerate={onRegenerate} onStateChange={onStateChange} onEdit={onEdit} onExportMarkdown={onExportMarkdown} />)}
-          </ul> : library && !error && <div className="shelf-state bookshelf-empty" role="status">
-            {filtered ? <><Search size={20} aria-hidden="true" /><span>{tr("No matching articles")}</span>
-              <button className="text-button" type="button" onClick={resetFilters}>{tr("Clear search and filters")}</button>
-            </> : <><BookOpen size={24} strokeWidth={1.5} aria-hidden="true" /><span>{tr("Your library is empty")}</span>
-            </>}
-          </div>}
-          <LibraryState library={library} error={error} onRefresh={onRefresh} />
-        </div>
-      </section>
-    </>
+    <section className="bookshelf-page" id="bookshelf-pane" aria-labelledby="bookshelf-title">
+      <div className="bookshelf-controls">
+        <header className="bookshelf-title">
+          <h1 id="bookshelf-title">{tr("Library")}</h1>
+          {library && <span className="bookshelf-count" aria-label={tr("{0} articles", articles.length)}>{articles.length}</span>}
+        </header>
+        {library && library.articles.length > 0 && <div className="shelf-toolbar">
+          <div className="shelf-filters" role="group" aria-label={tr("Filter articles")}>
+            <div className="shelf-read-filter"><ShelfSelect label={tr("Reading status")} value={filters.read} options={readOptions}
+              onChange={read => onFilters({ ...filters, read })} /></div>
+            <div className="shelf-channel-filter"><ShelfSelect label={tr("Channel")} value={filters.platform} options={channelOptions}
+              onChange={platform => onFilters({ ...filters, platform })} /></div>
+            <button className="shelf-star-filter" type="button" aria-pressed={filters.starred} title={tr("Starred")}
+              onClick={() => onFilters({ ...filters, starred: !filters.starred })}>
+              <Star size={14} aria-hidden="true" fill={filters.starred ? "currentColor" : "none"} />
+              <span className="shelf-star-label">{tr("Starred")}</span><span className="shelf-filter-count">{counts.starred}</span>
+            </button>
+          </div>
+          <span className="shelf-search">
+            <Search size={16} aria-hidden="true" />
+            <input ref={searchField} aria-label={tr("Search library")} type="search" value={search} placeholder={tr("Search library")}
+              title={tr("Search by title, author, category, or source")}
+              onChange={event => onSearch(event.target.value)} />
+            {search && <button className="icon-button" type="button" aria-label={tr("Clear search")} title={tr("Clear search")} onClick={clearSearch}><X size={15} /></button>}
+          </span>
+          <span className="sr-only" aria-live="polite">{tr("Show")} {articles.length} {tr("articles")}</span>
+        </div>}
+        <button className="primary bookshelf-create" type="button" title={tr("New article")} aria-label={tr("New article")}
+          onClick={onCreate}><Plus size={16} aria-hidden="true" /><span>{tr("New article")}</span></button>
+      </div>
+      <div className="bookshelf-scroll" ref={scrollRef} onScroll={onScroll}>
+        {articles.length > 0 ? <ul className="shelf-list" onKeyDown={event => {
+          if (!(event.target instanceof HTMLButtonElement) || !event.target.matches(".shelf-article-link")) return
+          if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing || event.keyCode === 229) return
+          const row = event.target.parentElement
+          const target = event.key === "ArrowDown" ? row?.nextElementSibling
+            : event.key === "ArrowUp" ? row?.previousElementSibling : null
+          if (!target) return
+          event.preventDefault()
+          target.querySelector<HTMLButtonElement>(".shelf-article-link")?.focus()
+        }}>
+          {articles.map(article => <ArticleRow key={article.id} article={article} selected={article.id === selectedId}
+            onRead={onRead} onDelete={onDelete} onRegenerate={onRegenerate} onStateChange={onStateChange} onEdit={onEdit} onExportMarkdown={onExportMarkdown} />)}
+        </ul> : library && !error && <div className="shelf-state bookshelf-empty" role="status">
+          {filtered ? <><Search size={20} aria-hidden="true" /><span>{tr("No matching articles")}</span>
+            <button className="text-button" type="button" onClick={resetFilters}>{tr("Clear search and filters")}</button>
+          </> : <><BookOpen size={24} strokeWidth={1.5} aria-hidden="true" /><span>{tr("Your library is empty")}</span>
+          </>}
+        </div>}
+        <LibraryState library={library} error={error} onRefresh={onRefresh} />
+      </div>
+    </section>
   )
 }

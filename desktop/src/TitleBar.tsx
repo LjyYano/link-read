@@ -1,10 +1,9 @@
-import type { Ref } from "react"
+import type { ReactNode, Ref } from "react"
 import { isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import { ArrowUpCircle, ChevronLeft, ListTodo, LoaderCircle, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon, Sun } from "lucide-react"
+import { ArrowUpCircle, ChevronLeft, ListTodo, LoaderCircle, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react"
 import type { AppUpdateStatus } from "./appUpdateState"
 import { tr } from "./language.ts"
-import { nextThemeMode, type ResolvedTheme, type ThemeMode } from "./themeState"
 import { titlebarMouseDown } from "./titlebarActions"
 
 export type TitleBarScreen = "create" | "library" | "settings" | "reader"
@@ -13,15 +12,13 @@ export function TitleBar({
   screen,
   taskCount,
   unreadTasks,
-  themeMode,
-  resolvedTheme,
+  personalMenu,
+  sidebarAvailable,
   updateStatus,
   onUpdateAction,
-  onToggleTheme,
   onNavigate,
   onBackFromSettings,
   onTasks,
-  onSettings,
   onQuickOpen,
   readerLeadingRef,
   readerCenterRef,
@@ -31,30 +28,25 @@ export function TitleBar({
   screen: TitleBarScreen
   taskCount: number
   unreadTasks: number
-  themeMode: ThemeMode
-  resolvedTheme: ResolvedTheme
+  personalMenu?: ReactNode
+  sidebarAvailable: boolean
   updateStatus?: AppUpdateStatus
   onUpdateAction?: () => void
-  onToggleTheme: (next: ThemeMode) => void
   onNavigate: (next: "create" | "library") => void
   onBackFromSettings: () => void
   onTasks: () => void
-  onSettings: () => void
   onQuickOpen: () => void
   readerLeadingRef?: Ref<HTMLDivElement>
   readerCenterRef?: Ref<HTMLDivElement>
   readerActionsRef?: Ref<HTMLDivElement>
   libraryPanes?: { hidden: boolean; toggle: () => void }
 }) {
-  const themeLabel = themeMode === "system"
-    ? tr("Appearance: System")
-    : themeMode === "dark" ? tr("Appearance: Dark") : tr("Appearance: Light")
   const tasksTooltip = tr("Task center{0}", unreadTasks ? tr(" · {0} to review", unreadTasks) : "")
   const panesLabel = libraryPanes?.hidden ? tr("Show library panes") : tr("Hide library panes")
   const PanesIcon = libraryPanes?.hidden ? PanelLeftOpen : PanelLeftClose
 
   return (
-    <header className={`titlebar titlebar-${screen}`}>
+    <header className={`titlebar titlebar-${screen}`} data-sidebar-available={sidebarAvailable}>
       <div className="titlebar-drag" onMouseDown={event => {
         if (!isTauri()) return
         void titlebarMouseDown(event, getCurrentWindow()).catch(() => {
@@ -62,6 +54,7 @@ export function TitleBar({
         })
       }} />
       <div className="titlebar-leading">
+        {personalMenu}
         {screen === "settings" && (
           <button
             className="titlebar-back"
@@ -181,32 +174,6 @@ export function TitleBar({
         >
           <Search size={16} aria-hidden="true" />
         </button>
-        {(screen === "create" || screen === "library") && (
-          <>
-            <button
-              className="icon-button"
-              type="button"
-              aria-label={themeLabel}
-              data-tooltip={themeLabel}
-              onClick={() => onToggleTheme(nextThemeMode(themeMode))}
-            >
-              {themeMode === "system"
-                ? <Monitor size={16} aria-hidden="true" />
-                : resolvedTheme === "dark"
-                ? <Moon size={16} aria-hidden="true" />
-                : <Sun size={16} aria-hidden="true" />}
-            </button>
-            <button
-              className="icon-button titlebar-settings"
-              type="button"
-              aria-label={tr("Settings")}
-              data-tooltip={tr("Settings")}
-              onClick={onSettings}
-            >
-              <SettingsIcon size={16} aria-hidden="true" />
-            </button>
-          </>
-        )}
       </div>
     </header>
   )

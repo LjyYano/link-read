@@ -78,12 +78,11 @@
 }
 .task-center .task-card-heading .cover-kicker,
 .task-center .task-card-heading .cover-rule { display: none; }
-.task-center .task-card-heading .cover-typography { padding: 5px; }
-.task-center .task-card-heading .cover-title { font-size: 11px; }
+.task-center .task-card-heading .cover-typography { padding: 4px; }
+.task-center .task-card-heading .cover-title { font-size: 11px; line-height: 1.15; -webkit-line-clamp: 2; }
 .task-center .task-card-info h3 { margin-bottom: 4px; font-size: 13px; line-height: 1.45; font-weight: 600; }
 .task-center .shelf-source { font-size: 12px; line-height: 1.45; gap: 4px; flex-wrap: wrap; white-space: normal; }
-.task-center .task-card:not(.task-card-active) .task-card-info { grid-column: 2 / -1; }
-.task-center .task-card:not(.task-card-active) .task-card-actions { grid-column: 2 / -1; flex-wrap: wrap; }
+.task-center .task-card-heading .task-card-info:last-child { grid-column: 2 / -1; }
 .task-center .task-card-actions .secondary,
 .task-center .task-card-actions .text-button { font-size: 12px; min-height: 28px; padding-inline: 8px; }
 .task-center .task-card-progress { margin: 12px 0 0; }

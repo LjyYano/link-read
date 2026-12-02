@@ -246,7 +246,7 @@ async def queue_video(page, index):
 
 
 async def verify_tasks(browser):
-    context, page, errors, confirmations = await open_app(browser, old_count=20)
+    context, page, errors, _ = await open_app(browser, old_count=20)
     for index in (1, 2, 3):
         await queue_video(page, index)
     await expect(page.locator('.home-tasks .task-card')).to_have_count(1)
@@ -275,17 +275,28 @@ async def verify_tasks(browser):
     cards = dialog.locator('.task-center-attention .task-card')
     await expect(cards.first).to_have_attribute('data-task-id', cancelled_id)
     await expect(cards.nth(1)).to_have_attribute('data-task-id', first_id)
+    assert await cards.nth(1).evaluate("""card => {
+      const heading = card.querySelector('.task-card-heading');
+      const summary = card.querySelector('.task-error-summary');
+      const recovery = card.querySelector('.task-card-recovery');
+      return heading.getBoundingClientRect().bottom <= summary.getBoundingClientRect().top
+        && summary.getBoundingClientRect().bottom <= recovery.getBoundingClientRect().top
+        && Boolean(summary.compareDocumentPosition(recovery) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }""")
     await cards.nth(1).locator('.task-error-summary').scroll_into_view_if_needed()
     await page.wait_for_function("id => JSON.parse(localStorage.getItem('linkread-reviewed-tasks-v1')).includes(id)", arg=first_id)
     await page.evaluate('window.taskWorkspaceFixture.failJournal=true')
     before = await dialog.locator('.task-card').count()
-    await dialog.get_by_role('button', name='清理已查看记录', exact=False).click()
+    clear_button = dialog.locator('.task-center-footer').get_by_role('button', name='清理已查看记录', exact=False)
+    confirm_clear = page.get_by_role('dialog', name='清理已查看记录', exact=True)
+    await clear_button.click()
+    await expect(confirm_clear).to_contain_text('处理缓存不会删除')
+    await confirm_clear.get_by_role('button', name='清理已查看记录', exact=True).click()
     await expect(dialog).to_contain_text('清理未完成，任务记录已保留')
     await expect(dialog.locator('.task-card')).to_have_count(before)
     assert await page.evaluate('window.taskWorkspaceFixture.journal.tasks.some(task=>task.id==="old-00")')
-    assert confirmations and '处理缓存不会删除' in confirmations[-1]
     await page.evaluate('window.taskWorkspaceFixture.failJournal=false')
-    await dialog.get_by_role('button', name='清理已查看记录', exact=False).click()
+    await confirm_clear.get_by_role('button', name='清理已查看记录', exact=True).click()
     await page.wait_for_function("!window.taskWorkspaceFixture.journal.tasks.some(task=>task.id.startsWith('old-'))")
     assert not await page.evaluate('id=>window.taskWorkspaceFixture.journal.tasks.some(task=>task.id===id)', first_id)
     assert await page.evaluate("window.taskWorkspaceFixture.journal.tasks.some(task=>task.status==='running')")
@@ -340,18 +351,20 @@ async def verify_continue(browser):
     assert not errors, errors
     await context.close()
 
-    context, page, errors, confirmations = await open_app(browser)
+    context, page, errors, _ = await open_app(browser)
     await expect(page.locator('.article-card[data-article-id="qa-resume"]')).to_have_count(1)
     await page.get_by_role('button', name='查看书架', exact=True).click()
     row = page.locator('.shelf-row[data-article-id="qa-resume"]')
     await row.get_by_role('button', name=ARTICLES[2]['title'] + '的更多操作', exact=True).click()
     await row.get_by_role('button', name='删除文章', exact=True).click()
+    confirm_delete = page.get_by_role('dialog', name='删除文章', exact=True)
+    await expect(confirm_delete).to_contain_text('确认永久删除')
+    await confirm_delete.get_by_role('button', name='删除文章', exact=True).click()
     await expect(row).to_have_count(0)
     await page.get_by_role('button', name='新建文章', exact=True).click()
     await expect(page.locator('.home-page')).to_be_visible()
     await expect(page.locator('.continue-reading')).to_have_count(0)
     assert not await page.evaluate("window.taskWorkspaceFixture.library.some(article=>article.id==='qa-resume')")
-    assert confirmations and '确认永久删除' in confirmations[-1]
     assert await page.evaluate("window.taskWorkspaceFixture.calls.filter(call=>call.command==='generate').length") == 0
     RESULTS.append({'check': 'Continue uses current unread membership, exact reading keys and valid saved positions; recent cards include the continued article once; completing or deleting it through the bookshelf menu removes the continuation without generation or reader preparation'})
     assert not errors, errors
@@ -490,13 +503,16 @@ async def verify_bilibili_asr_without_confirmation(browser):
 async def verify_language_preferences(browser):
     context, page, errors, _ = await open_app(browser, locale='fr-FR')
     await expect(page.locator('html')).to_have_attribute('lang', 'en')
-    await page.get_by_role('button', name='Settings', exact=True).click()
+    await page.locator('.personal-footer .personal-trigger').click()
+    await page.get_by_role('menuitem', name='Settings…', exact=False).click()
     await page.get_by_label('Generated page language').select_option('zh-CN')
     await page.get_by_label('Interface language').select_option('zh-CN')
-    await expect(page.get_by_role('heading', name='语言', exact=True)).to_be_visible()
+    await expect(page.get_by_role('heading', name='语言与外观', exact=True)).to_be_visible()
     await page.reload()
     await expect(page.locator('html')).to_have_attribute('lang', 'zh-CN')
-    await page.get_by_role('button', name='设置', exact=True).click()
+    await page.set_viewport_size({'width': 960, 'height': 780})
+    await page.locator('.titlebar-leading .titlebar-personal-trigger').click()
+    await page.get_by_role('menuitem', name='设置…', exact=False).click()
     await expect(page.get_by_label('生成网页语言')).to_have_value('zh-CN')
     await page.get_by_label('界面语言').select_option('en')
     await expect(page.locator('html')).to_have_attribute('lang', 'en')
@@ -506,7 +522,8 @@ async def verify_language_preferences(browser):
     await page.wait_for_function("window.taskWorkspaceFixture.pendingGenerations.length === 1")
     targets = await page.evaluate("""() => {
       const fixture = window.taskWorkspaceFixture, args = fixture.pendingGenerations[0].args;
-      return [args.uiLanguage, args.pageLanguage, fixture.journal.tasks[0].settings.pageLanguage];
+      const language = fixture.calls.findLast(call => call.command === 'set_ui_language')?.args.language;
+      return [language, args.pageLanguage, fixture.journal.tasks[0].settings.pageLanguage];
     }""")
     assert targets == ['en', 'zh-CN', 'zh-CN'], targets
     assert not errors, errors

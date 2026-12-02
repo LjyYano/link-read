@@ -8,7 +8,7 @@ import {
   isLoopbackBaseUrl, SettingsValidationError,
   validateApiConfiguration, validateSettingsDraft,
 } from "../src/settingsState.ts"
-import { loadThemeMode, nextThemeMode, resolveTheme, saveThemeMode, themeStorageKey } from "../src/themeState.ts"
+import { loadThemeMode, resolveTheme, saveThemeMode, themeStorageKey } from "../src/themeState.ts"
 
 const srcDir = fileURLToPath(new URL("../src", import.meta.url))
 
@@ -34,10 +34,6 @@ test("themeState validates stored modes and resolves system/explicit themes", ()
   assert.equal(resolveTheme("system", true), "dark")
   assert.equal(resolveTheme("light", true), "light")
   assert.equal(resolveTheme("dark", false), "dark")
-
-  assert.equal(nextThemeMode("system"), "light")
-  assert.equal(nextThemeMode("light"), "dark")
-  assert.equal(nextThemeMode("dark"), "system")
 })
 
 test("settingsState allows omitted API tokens only for HTTP loopback providers", () => {

@@ -20,9 +20,3 @@ export function resolveTheme(mode: ThemeMode, systemDark: boolean): ResolvedThem
   if (mode === "light" || mode === "dark") return mode
   return systemDark ? "dark" : "light"
 }
-
-export function nextThemeMode(mode: ThemeMode): ThemeMode {
-  if (mode === "system") return "light"
-  if (mode === "light") return "dark"
-  return "system"
-}
