@@ -124,7 +124,7 @@ fn localized_label(id: &str, language: Language) -> Option<&'static str> {
         NAV_LIBRARY => "Bookshelf",
         QUICK_OPEN => "Quick Open…",
         TOGGLE_TASKS => "Task Center",
-        TOGGLE_SIDEBAR => "Toggle Contents Sidebar",
+        TOGGLE_SIDEBAR => "Toggle Contents",
         _ => return None,
     };
     Some(tr(language, text))

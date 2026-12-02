@@ -38,7 +38,8 @@ def test_html_self_contained_metadata_and_cues():
     assert 'id="tab-raw"' not in rendered
     assert 'id="tab-notes"' not in rendered
     assert 'id="tab-shownotes"' in rendered
-    assert '<div class="shell">' in rendered and '<div class="tabs-scroll"' in rendered
+    assert '<main class="main">' in rendered and '<div class="tabs-scroll"' in rendered
+    assert '<aside class="sidebar">' not in rendered
     assert 'data-cue-start="1" data-cue-end="1"' in rendered
     assert 'href="https://www.youtube.com/watch?v=1-Fo8McCD9w"' in rendered
     assert 'href="../../index.html"' not in rendered

@@ -88,7 +88,7 @@ const ZH_CN: &[(&str, &str)] = &[
     ("Subtitle files", "字幕文件"),
     ("Task Center", "任务中心"),
     ("Task Center ({0} active)", "任务中心（{0} 个进行中）"),
-    ("Toggle Contents Sidebar", "切换目录侧栏"),
+    ("Toggle Contents", "切换目录"),
     ("Undo", "撤销"),
     ("Update Available (v{0})…", "发现新版本 v{0}…"),
     ("Upgrade Now…", "立即升级…"),

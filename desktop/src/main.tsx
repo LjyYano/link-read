@@ -535,7 +535,7 @@ function App() {
       return
     }
     if (action === "toggle-sidebar" && screen === "reader") {
-      window.dispatchEvent(new CustomEvent("linkread-reader-toggle-sidebar"))
+      window.dispatchEvent(new CustomEvent("linkread-reader-toggle-contents"))
     }
   })
 

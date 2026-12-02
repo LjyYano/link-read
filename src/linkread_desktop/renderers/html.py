@@ -247,6 +247,16 @@ def render_html(
         style_vars.append(f'--font-reading-custom:"{reading["customFont"]}",var(--font)')
     reading_style = f'<style id="linkread-reading-style">:root{{{";".join(style_vars)}}}</style>'
     transcript_panel_attrs = 'class="panel active"' if initial_tab == "transcript" else 'class="panel" hidden'
+    contents = label("Contents")
+    contents_tool = ""
+    if toc:
+        hidden = " hidden" if initial_tab != "transcript" else ""
+        contents_tool = (
+            f'<div class="reader-tool reader-toc"{hidden}>'
+            f'<button type="button" class="reader-tool-button" id="reader-toc-toggle" '
+            f'aria-label="{contents}" aria-controls="reader-toc" aria-expanded="false">{icon("contents")}</button>'
+            f'<nav class="reader-popover" id="reader-toc" aria-label="{contents}" hidden>{toc}</nav></div>'
+        )
     return fill_template("reader.html", {
         "PAGE_LANGUAGE": "zh-CN" if language == "zh-CN" else "en",
         "HTML_ATTRS": html_attrs,
@@ -256,17 +266,13 @@ def render_html(
         "TITLE": escape(title),
         "DESCRIPTION": escape(description or (overview.lead if overview else title)),
         "HOME": f'<a href="{home}">{label("Library")}</a>' if home else f'<span>{label("Library")}</span>',
-        "SIDEBAR_HOME": f'<a href="{home}">{label("Yano · Library")}</a>' if home else label("Yano · Library"),
         "CATEGORY": f'<span>/</span><span>{escape(category)}</span>' if category else "",
         "COVER": cover,
         "HERO_CLASS": " has-cover" if cover else "",
         "METADATA": _metadata(transcript, language),
         "READING_ACTIONS": reading_actions,
         "TABS": tabs_html,
-        "SIDEBAR_TOC": (f'<div class="toc-label">{label("Contents")}</div><nav class="toc" aria-label="{label("Contents")}">{toc}</nav>'
-                        if toc else ""),
-        "MOBILE_TOC": (f'<details class="mobile-toc"><summary>{label("Contents")}</summary><nav>{toc}</nav></details>'
-                       if toc else ""),
+        "CONTENTS_TOOL": contents_tool,
         "READING_NOTICE": "" if edition and edition.is_translated else _reading_notice(note, language),
         "READING_SIGNATURE": f' data-reading-signature="{signature}"' if signature else "",
         "ARTICLE": article,

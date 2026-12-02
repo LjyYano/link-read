@@ -1,7 +1,7 @@
 import { tr } from "./language.ts"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { ArrowUpRight, ChevronLeft, CircleAlert, Download, Ellipsis, ExternalLink, FileText, FolderOpen, LoaderCircle, PanelLeft, Pencil, Printer, RotateCw, Share, Sparkles, Trash2, X } from "lucide-react"
+import { ArrowUpRight, ChevronLeft, CircleAlert, Download, Ellipsis, ExternalLink, FileText, FolderOpen, LoaderCircle, Pencil, Printer, RotateCw, Share, Sparkles, Trash2, X } from "lucide-react"
 import { exportArticle, exportSubtitles, openArticle, openExternal, openVideo, prepareArticle, preparePreview, refreshShownotes, revealArticle, loadReadingPosition, saveReadingPosition, type Article, type ExportFormat, type SubtitleExportFormat } from "./api"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { menuNavigation } from "./menu"
@@ -59,7 +59,6 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   const [exporting, setExporting] = useState(false)
   const [prepared, setPrepared] = useState<PreparedReader>({ status: "loading" })
   const [shownotesRefresh, setShownotesRefresh] = useState<ShownotesRefresh>({ status: "idle" })
-  const [sidebar, setSidebar] = useState<{ available: boolean; open: boolean }>({ available: false, open: true })
   const youtubeCookiesRef = useRef(youtubeCookies)
   youtubeCookiesRef.current = youtubeCookies
   const prepareVersion = useRef(0)
@@ -197,7 +196,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       if (!event.altKey && (event.metaKey || event.ctrlKey)
         && event.key === "\\" && prepared.status === "ready") {
         event.preventDefault()
-        frame.current?.contentWindow?.postMessage({ linkReadCommand: "toggle-sidebar" }, "*")
+        frame.current?.contentWindow?.postMessage({ linkReadCommand: "toggle-contents" }, "*")
         return
       }
       if (!event.altKey && (event.metaKey || event.ctrlKey)
@@ -230,16 +229,16 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       setMenu(undefined)
       frame.current?.contentWindow?.postMessage({ linkReadCommand: "print" }, "*")
     }
-    const onMenuSidebar = () => {
+    const onMenuContents = () => {
       if (prepared.status !== "ready" || readerShortcutsBlocked()) return
-      frame.current?.contentWindow?.postMessage({ linkReadCommand: "toggle-sidebar" }, "*")
+      frame.current?.contentWindow?.postMessage({ linkReadCommand: "toggle-contents" }, "*")
     }
     window.addEventListener("linkread-reader-print", onMenuPrint)
-    window.addEventListener("linkread-reader-toggle-sidebar", onMenuSidebar)
+    window.addEventListener("linkread-reader-toggle-contents", onMenuContents)
     return () => {
       window.removeEventListener("keydown", back, true)
       window.removeEventListener("linkread-reader-print", onMenuPrint)
-      window.removeEventListener("linkread-reader-toggle-sidebar", onMenuSidebar)
+      window.removeEventListener("linkread-reader-toggle-contents", onMenuContents)
     }
   }, [onBack, menu, onNavigationStart, prepared.status])
 
@@ -255,12 +254,6 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       if (event.data?.linkReadOpenSettings === "reading" && onOpenReadingSettings && !readerShortcutsBlocked()) {
         void leave(onOpenReadingSettings)
       }
-      if (event.data?.linkReadSidebar && typeof event.data.linkReadSidebar === "object") {
-        const next = event.data.linkReadSidebar as { available?: unknown; open?: unknown }
-        if (typeof next.available === "boolean" && typeof next.open === "boolean") {
-          setSidebar({ available: next.available, open: next.open })
-        }
-      }
       if (event.data?.linkReadGoBack === true && !readerShortcutsBlocked()) void leave(onBack)
       if (typeof event.data?.linkReadVideo === "string") {
         setError("")
@@ -273,7 +266,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       if (event.data?.linkReadRefreshShownotes === true && !isPreview) void prepare(true)
       const key = event.data?.linkReadShortcut
       if (key === "\\") {
-        frame.current?.contentWindow?.postMessage({ linkReadCommand: "toggle-sidebar" }, "*")
+        frame.current?.contentWindow?.postMessage({ linkReadCommand: "toggle-contents" }, "*")
       } else if (key === "[") {
         if (!readerShortcutsBlocked()) void leave(onBack)
       } else if (key === "p") {
@@ -343,19 +336,6 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         <ChevronLeft size={17} strokeWidth={2.1} aria-hidden="true" />
         <span>{backLabel}</span>
       </button>
-      {sidebar.available && (
-        <button
-          className={`icon-button desktop-reader-sidebar-toggle${sidebar.open ? " is-active" : ""}`}
-          type="button"
-          disabled={prepared.status !== "ready"}
-          aria-pressed={sidebar.open}
-          aria-label={sidebar.open ? tr("Hide contents") : tr("Show contents")}
-          data-tooltip={sidebar.open ? tr("Hide contents (⌘\\)") : tr("Show contents (⌘\\)")}
-          onClick={() => frame.current?.contentWindow?.postMessage({ linkReadCommand: "toggle-sidebar" }, "*")}
-        >
-          <PanelLeft size={16} aria-hidden="true" />
-        </button>
-      )}
     </div>
   )
 

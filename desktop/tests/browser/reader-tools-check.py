@@ -75,6 +75,37 @@ async def appearance(page):
     await page.locator("#reader-appearance-toggle").click()
     await expect(page.locator("#reader-appearance")).to_be_visible()
 
+async def verify_contents(page):
+    trigger = page.locator("#reader-toc-toggle")
+    contents = page.locator("#reader-toc")
+    main = page.locator(".main")
+    await expect(contents).not_to_be_visible()
+    bounds = await main.bounding_box()
+    await trigger.hover()
+    await expect(contents).to_be_visible()
+    await contents.get_by_role("button").nth(1).hover()
+    await expect(contents).to_be_visible()
+    assert await main.bounding_box() == bounds
+    await page.locator('[data-tab="summary"]').hover()
+    await expect(contents).not_to_be_visible()
+
+    await page.locator('[data-tab="summary"]').click()
+    await expect(trigger).not_to_be_visible()
+    await page.locator('[data-tab="transcript"]').click()
+    await expect(trigger).to_be_visible()
+    await trigger.focus()
+    await page.keyboard.press("Enter")
+    await expect(contents).to_be_visible()
+    await page.keyboard.press("Escape")
+    await expect(contents).not_to_be_visible()
+    await expect(trigger).to_be_focused()
+    await page.keyboard.press("Enter")
+    await contents.get_by_role("button").nth(1).click()
+    await expect(contents).not_to_be_visible()
+    await expect(page.locator("#chapter-12")).to_be_focused()
+    await page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
+    CHECKS.append("contents floats on hover only for the transcript and preserves keyboard chapter navigation")
+
 
 async def position(page, tab="transcript"):
     return await page.evaluate("tab=>{linkreadReadingPosition.capture();return linkreadReadingPosition.getState().tabs[tab]}", tab)
@@ -108,6 +139,8 @@ async def run():
         page = await context.new_page()
         page.on("pageerror", lambda error: ERRORS.append(str(error)))
         try:
+            await open_article(page)
+            await verify_contents(page)
             await open_article(page)
             await page.evaluate("key=>localStorage.setItem(key,JSON.stringify({version:1,fontSize:18}))", PREFS)
             await page.reload()

@@ -42,7 +42,7 @@ test('titlebar action has permission and is not mixed with implicit double-click
   assert.match(titleBar,/className="titlebar-segmented"/)
   assert.doesNotMatch(quickOpenCss,/\.titlebar-drag/)
   assert.doesNotMatch(reader,/aria-label=\{tr\("Print transcript \/ Save PDF"\)\}\s+title=/)
-  assert.match(reader,/linkReadCommand:\s*"toggle-sidebar"/)
+  assert.match(reader,/linkReadCommand:\s*"toggle-contents"/)
   assert.match(bookshelf,/onContextMenu=/)
   assert.match(bookshelf,/className="menu-separator"/)
 })

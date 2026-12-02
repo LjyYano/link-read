@@ -179,7 +179,7 @@ def test_reading_has_h1_h2_and_no_timestamps_in_transcript_panel():
     body = markup.split('<article class="article-body">', 1)[1].split('</article>', 1)[0]
     assert 'line-time' not in body
     assert '第0个谜题' in body and '。' in body
-    assert 'class="mobile-toc"' in markup and 'data-go-section="chapter-11"' in markup
+    assert 'id="reader-toc"' in markup and 'data-go-section="chapter-11"' in markup
     assert 'id="panel-raw"' not in markup
     assert '<!--LR:' not in markup
     assert '<script src=' not in markup

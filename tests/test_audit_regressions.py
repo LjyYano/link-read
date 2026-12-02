@@ -209,7 +209,7 @@ def test_renderers_and_reader_cache_regressions():
     assert 'data-reading-font="serif"' in zh_html
     assert ">暖纸</button>" in zh_html
     assert ">宋体</button>" in zh_html
-    assert "linkread-sidebar-v1" in zh_html
+    assert 'id="reader-toc-toggle"' not in zh_html
 
     md = render_markdown(_sample_doc())
     assert "Sample Video" in md

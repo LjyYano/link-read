@@ -60,7 +60,7 @@ count = build_site(source_path, output_dir)
 
 ## 摘要和目录
 
-`reading.json` 包含一段 `lead`、可选的 `source_note` 和按顺序排列的 `sections`。每一节填写从零开始的 `start_segment_index`、`title`、简短的 `summary`，以及可选的短标签 `label`。章节序号由模板添加。每篇最多显示六节。没有此文件时，HTML 会从旧笔记提取一段导语，并在全文范围内选取最多六个已有章节作为目录和摘要主题。原始逐句字幕和分块笔记可从 JSON 查看。
+`reading.json` 包含一段 `lead`、可选的 `source_note` 和按顺序排列的 `sections`。每一节填写从零开始的 `start_segment_index`、`title`、简短的 `summary`，以及可选的短标签 `label`。章节序号由模板添加。每篇最多显示六节。没有此文件时，HTML 会从旧笔记提取一段导语，并在全文范围内选取最多六个已有章节作为目录和摘要主题。目录在正文工具栏中以浮层展开。原始逐句字幕和分块笔记可从 JSON 查看。
 
 ## 书架元数据
 
