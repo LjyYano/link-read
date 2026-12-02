@@ -79,7 +79,7 @@ async def routes(route):
 
 
 async def open_app(browser, *, hold=False, missing_tool=False, missing_key=False, provider='codex', dark=False, width=1280,
-                   saved_article=None, native_menu=False):
+                   saved_article=None, native_menu=False, library_articles=None):
     context = await browser.new_context(viewport={'width': width, 'height': 920},
                                         color_scheme='dark' if dark else 'light', reduced_motion='reduce', locale='zh-CN')
     await context.route('**/*', routes)
@@ -93,14 +93,14 @@ async def open_app(browser, *, hold=False, missing_tool=False, missing_key=False
 
     page.on('dialog', confirm)
     saved_article = saved_article or article()
-    config = {'library': [saved_article], 'positions': {saved_article['readingKey']: POSITION},
+    config = {'library': library_articles or [saved_article], 'positions': {saved_article['readingKey']: POSITION},
               'holdDuplicates': hold, 'missingTool': missing_tool, 'missingKey': missing_key, 'nativeMenu': native_menu}
     await page.add_init_script('''if(window===window.top){window.__readingRefinementsConfig=CONFIG;
       localStorage.setItem('linkread-preferences',JSON.stringify(PREFS));}'''
                               .replace('CONFIG', json.dumps(config)).replace('PREFS', json.dumps({**PREFS, 'provider': provider})))
     await page.goto(BASE)
     await page.wait_for_function("window.readingRefinementsFixture?.calls.some(call=>call.command==='save_task_journal')")
-    await expect(page.locator('.article-card')).to_have_count(1)
+    await expect(page.locator('.article-card')).to_have_count(min(6, len(config['library'])))
     return context, page, errors, confirmations
 
 
@@ -190,16 +190,18 @@ async def verify_lookup_races_and_tasks(browser):
 
 
 async def verify_read_during_regeneration(browser):
-    context, page, errors, confirmations = await open_app(browser)
+    context, page, errors, _ = await open_app(browser)
     await page.get_by_role('textbox', name='视频或播客链接', exact=True).fill(SOURCE_A)
     await expect(page.locator('.home-primary')).to_have_text('打开文章')
     card = page.locator('.existing-source-preview')
     await card.get_by_role('button', name=article()['title'] + '的更多操作', exact=True).click()
     await card.get_by_role('button', name='重新整理', exact=True).click()
+    dialog = page.get_by_role('dialog')
+    await expect(dialog).to_contain_text('成功后才替换旧文章')
+    await dialog.get_by_role('button', name='重新整理', exact=True).click()
     await page.wait_for_function('window.readingRefinementsFixture.pendingGenerations.length===1')
     await expect(card).to_contain_text('正在更新')
     await expect(page.locator('.home-primary')).to_have_text('打开文章')
-    assert len(confirmations) == 1 and '成功后才替换旧文章' in confirmations[0]
     assert await page.evaluate("window.readingRefinementsFixture.calls.find(call=>call.command==='generate').args.replace") is True
     await page.locator('.home-primary').click()
     frame = page.locator('.desktop-reader-frame')
@@ -215,6 +217,7 @@ async def verify_read_during_regeneration(browser):
     await page.wait_for_function("document.querySelector('.desktop-reader-frame') && window.originalReadingFrame!==document.querySelector('.desktop-reader-frame')")
     await page.get_by_role('button', name='更多操作', exact=True).click()
     await page.get_by_role('button', name='重新整理', exact=True).click()
+    await dialog.get_by_role('button', name='重新整理', exact=True).click()
     await expect(page.get_by_text('正在后台重新整理', exact=True)).to_be_visible()
     await expect(frame).to_be_visible()
     await page.wait_for_function("window.readingRefinementsFixture.calls.filter(call=>call.command==='generate').length===2")
@@ -244,6 +247,69 @@ async def open_shelf_menu(page, title):
     bounds = await page.locator('.shelf-overflow-panel').bounding_box()
     workspace = await page.locator('.workspace').bounding_box()
     assert bounds['y'] >= workspace['y'] and bounds['y'] + bounds['height'] <= workspace['y'] + workspace['height'], bounds
+
+
+async def verify_library_panes(browser):
+    rows = [article(f'qa-series-{index}', f'Series article {index:02d}', f'{SOURCE_A}{index}') for index in range(24)]
+    context, page, errors, _ = await open_app(browser, library_articles=rows)
+    await page.get_by_role('button', name='查看书架', exact=True).click()
+    nav = page.locator('.library-navigation')
+    search = page.get_by_role('searchbox', name='搜索书架')
+    scroll = page.locator('.bookshelf-scroll')
+    links = page.locator('.shelf-article-link')
+    frame = page.locator('.desktop-reader-frame')
+    await expect(nav).to_be_visible()
+    await search.fill('Series')
+    await expect(links).to_have_count(len(rows))
+    await scroll.evaluate('(el) => { el.scrollTop = 390 }')
+    await links.nth(6).focus()
+    await page.keyboard.press('Enter')
+    await expect(frame).to_have_attribute('title', rows[6]['title'])
+    await expect(links.nth(6)).to_have_attribute('aria-current', 'true')
+    await expect(search).to_have_value('Series')
+    await expect(nav).to_be_visible()
+    assert await scroll.evaluate('(el) => el.scrollTop') > 300
+
+    await page.keyboard.press('ArrowDown')
+    await expect(links.nth(7)).to_be_focused()
+    await page.keyboard.press('Enter')
+    await expect(frame).to_have_attribute('title', rows[7]['title'])
+    assert await count_calls(page, 'update_article_state') == 0
+
+    trigger = page.locator('.shelf-overflow-button').nth(7)
+    await trigger.click()
+    await expect(page.locator('.shelf-overflow-panel')).to_be_visible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.shelf-overflow-panel')).to_have_count(0)
+    await expect(trigger).to_be_focused()
+    await expect(frame).to_be_visible()
+    await page.keyboard.press('Control+f')
+    await expect(search).to_be_focused()
+
+    splitter = page.get_by_role('separator', name='文章列表宽度')
+    await splitter.focus()
+    await page.keyboard.press('End')
+    await expect(splitter).to_have_attribute('aria-valuenow', '380')
+    await splitter.dblclick()
+    await expect(splitter).to_have_attribute('aria-valuenow', '332')
+
+    await page.get_by_role('button', name='收起书架分栏').click()
+    await expect(search).not_to_be_visible()
+    await page.get_by_role('button', name='显示书架分栏').click()
+    await expect(search).to_be_visible()
+    await page.set_viewport_size({'width': 1060, 'height': 640})
+    await expect(nav).not_to_be_visible()
+    await expect(search).to_be_visible()
+    await page.set_viewport_size({'width': 720, 'height': 580})
+    await expect(search).not_to_be_visible()
+    await expect(frame).to_be_visible()
+    await page.locator('.desktop-reader-back').click()
+    await expect(search).to_have_value('Series')
+    await expect(links.nth(7)).to_be_focused()
+    assert await scroll.evaluate('(el) => el.scrollTop') > 300
+    assert not errors, errors
+    await context.close()
+    RESULTS.append({'check': 'Library panes resize and collapse, retain the list/filter and focus, and open articles without marking them read'})
 
 
 async def verify_details_and_export(browser):
@@ -481,6 +547,7 @@ async def main():
             await verify_lookup_races_and_tasks(browser)
             await verify_read_during_regeneration(browser)
             await verify_details_and_export(browser)
+            await verify_library_panes(browser)
             await verify_local_subtitle_source_link(browser)
             await verify_menu_and_updates(browser)
             await verify_dark_narrow(browser)

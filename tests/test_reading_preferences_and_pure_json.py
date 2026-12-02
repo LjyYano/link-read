@@ -46,7 +46,7 @@ def test_reading_preferences_validation_and_css_safety():
         "theme": "sepia",
         "fontFamily": "sans",  # custom without valid customFont falls back cleanly
         "customFont": "",
-        "fontSize": 16,
+        "fontSize": 17,
         "lineWidth": "standard",
         "lineSpacing": "standard",
         "defaultTab": "summary",

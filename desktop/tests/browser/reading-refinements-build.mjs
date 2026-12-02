@@ -19,8 +19,10 @@ await build({
     builder.onResolve({ filter: /^@tauri-apps\/api\/(core|webview|window)$/ },
       () => ({ path: path.join(scripts, 'reading-refinements-native.ts') }))
     builder.onLoad({ filter: /desktop\/src\/Reader\.tsx$/ }, async args => ({
-      contents: (await fs.readFile(args.path, 'utf8')).replace(
-        'linkread-reader://localhost/', 'http://reading-refinements.linkread.test/native/'), loader: 'tsx',
+      contents: (await fs.readFile(args.path, 'utf8'))
+        .replace('linkread-reader://localhost/', 'http://reading-refinements.linkread.test/native/')
+        .replace('origin === "linkread-reader://localhost"', 'origin === "http://reading-refinements.linkread.test"'),
+      loader: 'tsx',
     }))
   } }],
 })

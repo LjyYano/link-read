@@ -19,33 +19,45 @@
 [data-theme=sepia]{color-scheme:light;--bg:#f8f3e8;--aside:#f0e9da;--fg:#2c251d;--muted:#6e6253;--soft:#8c7d6b;--line:#e3d9c6;--surface:#efe7d7;--hover:#e6dcc9;--accent:#8a5315;--red:#c4332a;--marked:#f3dc9b}
 [data-theme=dark]{--bg:#1c1c1e;--aside:#222225;--fg:#f5f5f7;--muted:#a1a1a6;--soft:#8e8e93;--line:#323236;--surface:#262629;--hover:#2f2f34;--accent:#409cff;--red:#ff6961}
 .brand,.tab.active,.summary-line strong{font-weight:600}
-.hero h1,.transcript-section h2{font-weight:700}
+:root{--reading-standard-width:720px}
+.hero{margin-bottom:20px}
+.hero h1{margin:0;font-size:clamp(28px,3.2vw,32px);font-weight:650;line-height:1.25;letter-spacing:-.015em;text-wrap:balance}
+.hero .meta{margin-top:8px;gap:4px 16px;font-size:12px;line-height:1.45;font-variant-numeric:tabular-nums}
 .callout{border-left-color:var(--accent);border-radius:6px}
 .toc button,.mobile-toc button,.theme-btn{border-radius:6px}
 [data-theme=dark] .mindmap-wrap{background:linear-gradient(135deg,#1e1d26 0%,#18181f 100%)}
 [data-theme=sepia] .mindmap-wrap{background:linear-gradient(135deg,#f5efe2 0%,#ece3d0 100%)}
-.hero,.tabs,.toolbar,.reading-tools,.panel-inner{max-width:760px}
+.hero,.tabs,.toolbar,.reading-tools,.panel-inner{max-width:var(--reading-standard-width)}
 :root[data-sidebar=collapsed] .shell{grid-template-columns:minmax(0,1fr)}
 :root[data-sidebar=collapsed] .sidebar{display:none}
 .linkread-desktop .shell.no-toc{grid-template-columns:minmax(0,1fr)}
 .linkread-desktop .shell.no-toc .sidebar{display:none}
 /* Keep the reading column at the top, independent of the active tab's height. */
 .main{margin:0 auto;align-self:start}
+.panel{padding:24px 0 44px}
 .hero h1,.transcript-section h2,.transcript-section h3{overflow-wrap:anywhere}
+.transcript-section{margin-bottom:32px}
+.transcript-section h2{margin:0 0 12px;font-size:22px;font-weight:650;line-height:1.4;letter-spacing:normal}
 .transcript-section h3{font-size:18px;margin:26px 0 12px;line-height:1.5}
 .reading-paragraph.unpolished{border-left:2px solid var(--line);padding-left:12px}
-.reading-paragraph{scroll-margin-top:94px}
-/* The cover sits beside the title; a page without one keeps its text-only header. */
-.hero.has-cover{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:30px;align-items:start}
-.article-cover{grid-row:1/span 3;justify-self:start;width:236px;height:133px;object-fit:cover;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
-.article-cover.is-square{width:168px;height:168px}
+.reading-paragraph{margin:0 0 .95em;line-height:inherit;scroll-margin-top:94px}
+.summary-lead{line-height:1.8}
+.summary-line p{font-size:14px;line-height:1.65}
+/* Keep the title, metadata and tabs on the reading column's leading edge. */
+.hero.has-cover{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto 1fr;column-gap:20px;align-items:start}
+.hero.has-cover :is(h1,.meta,.reading-actions){grid-column:1}
+.article-cover{grid-area:1/2/span 3;display:block;width:176px;height:auto;aspect-ratio:16/9;object-fit:cover;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.article-cover.is-square{width:108px;aspect-ratio:1;object-fit:contain}
 /* The box is reserved so nothing moves when the cover arrives, but it stays invisible
    until then, so a slow or blocked request never shows an empty frame. */
 .js .article-cover{opacity:0;transition:opacity .18s ease}
 .js .article-cover.is-loaded{opacity:1}
 @media(prefers-reduced-motion:reduce){.article-cover{transition:none}}
-@media(max-width:1050px){.article-cover{width:204px;height:115px}.article-cover.is-square{width:148px;height:148px}}
-@media(max-width:790px){.hero.has-cover{column-gap:18px}.article-cover{width:132px;height:74px}.article-cover.is-square{width:96px;height:96px}}
+@media(max-width:790px){.main{padding-inline:clamp(18px,4vw,32px)}.article-cover{width:144px}.article-cover.is-square{width:96px}}
+@media(max-width:520px){
+  .hero.has-cover{grid-template-columns:minmax(0,1fr);grid-template-rows:auto}
+  .hero.has-cover .article-cover{grid-area:auto;grid-column:1;order:1;margin-top:12px}
+}
 .keyword-atlas {
   --cloud-blue:#284997;--cloud-violet:#67439e;--cloud-teal:#176257;
   --cloud-berry:#96396c;--cloud-gold:#89501d;--cloud-indigo:#465ba6;
@@ -108,7 +120,7 @@
 }
 
 .reader-icon{width:18px;height:18px;flex:none;vertical-align:middle}
-.tab{display:inline-flex;align-items:center;gap:7px;font-size:14px;line-height:1.45;padding:14px 13px;transition:color .15s,border-color .15s}
+.tab{display:inline-flex;align-items:center;gap:7px;font-size:13px;line-height:1.45;padding:11px 12px;transition:color .15s,border-color .15s}
 .tab.active{border-bottom-color:var(--accent)}.tab .reader-icon{width:17px;height:17px}
 .reader-tab-row{display:flex;align-items:stretch;gap:8px;min-width:0}
 .reader-tab-strip{display:flex;align-items:center;flex:1;min-width:0}
@@ -157,14 +169,14 @@
 .reader-appearance-status{display:block;color:var(--muted);font-size:11px;line-height:1.5;border-top:1px solid var(--line);margin-top:9px;padding-top:8px}
 .reader-appearance-status[data-error=true]{color:var(--red)}
 /* Only reading text changes width, spacing and typeface. Map geometry and other views stay stable. */
-.article-body{font-size:var(--reading-font-size,16px)}
+.article-body,.shownotes-copy{font-family:var(--font);font-size:var(--reading-font-size,17px);letter-spacing:normal}
 #panel-transcript,#panel-shownotes{max-width:1024px}
-#panel-transcript .panel-inner,#panel-shownotes .panel-inner{max-width:var(--reading-column,760px)}
+#panel-transcript .panel-inner,#panel-shownotes .panel-inner{max-width:var(--reading-column,var(--reading-standard-width))}
 :root[data-reading-width=narrow]{--reading-column:660px}
 :root[data-reading-width=wide]{--reading-column:940px}
 :root[data-reading-spacing=compact] .article-body,:root[data-reading-spacing=compact] .reading-paragraph,:root[data-reading-spacing=compact] .shownotes-copy{line-height:1.7}
-:root[data-reading-spacing=standard] .article-body,:root[data-reading-spacing=standard] .reading-paragraph,:root[data-reading-spacing=standard] .shownotes-copy{line-height:1.9}
-:root[data-reading-font=serif] .article-body,:root[data-reading-font=serif] .shownotes-copy{font-family:var(--font-serif);letter-spacing:.015em}
+:root[data-reading-spacing=standard] .article-body,:root[data-reading-spacing=standard] .reading-paragraph,:root[data-reading-spacing=standard] .shownotes-copy{line-height:1.8}
+:root[data-reading-font=serif] .article-body,:root[data-reading-font=serif] .shownotes-copy{font-family:var(--font-serif)}
 :root[data-reading-font=custom] .article-body,:root[data-reading-font=custom] .shownotes-copy{font-family:var(--font-reading-custom,var(--font))}
 :root[data-reading-highlights=off] .article-body .red{color:inherit}
 :root[data-reading-highlights=off] .article-body strong{font-weight:inherit}
@@ -198,7 +210,7 @@
 .reading-tools{max-width:830px;margin:0 auto 20px;display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11px}
 .reading-tools button{padding:4px 9px;color:var(--muted)}.reading-tools #print-page{margin-left:auto}
 .shownotes-source{color:var(--muted);font-size:12px;margin:0 0 23px}
-.shownotes-copy{font-size:calc(var(--reading-font-size,16px) - 1px);line-height:1.9;overflow-wrap:anywhere}
+.shownotes-copy{line-height:2.05;overflow-wrap:anywhere}
 .shownotes-copy>:first-child{margin-top:0}.shownotes-copy p,.shownotes-copy div{margin:0 0 1em}.shownotes-copy ul,.shownotes-copy ol{padding-left:1.6em}
 .shownotes-copy h2,.shownotes-copy h3,.shownotes-copy h4,.shownotes-copy h5,.shownotes-copy h6{font-size:17px;line-height:1.5;margin:1.5em 0 .6em}
 .shownotes-copy blockquote{border-left:3px solid var(--line);margin:1em 0;padding-left:1em;color:var(--muted)}

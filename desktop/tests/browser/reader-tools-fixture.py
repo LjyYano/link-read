@@ -62,7 +62,7 @@ def main():
 
         def generate(self, prompt, schema, *, timeout_seconds):
             inputs = json.loads(prompt.splitlines()[-1])
-            return {"translations": [{"index": i, "text": "离线中文译文。"} for i, _ in inputs]}
+            return {"translations": {key: "离线中文译文。" for key in inputs}}
 
     edition = prepare_edition(OUT, translation_note.transcript, "zh-CN", OfflineTranslation(), max_chars=4500,
                               timeout_seconds=10, workers=1, progress=None, cache_dir=OUT / "cache")

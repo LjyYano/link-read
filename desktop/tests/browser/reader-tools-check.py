@@ -114,7 +114,7 @@ async def run():
             await settled(page)
             await expect(page.locator(".article-body")).to_have_css("font-size", "18px")
             await expect(page.locator("html")).to_have_attribute("data-reading-width", "standard")
-            await expect(page.locator("html")).to_have_attribute("data-reading-spacing", "relaxed")
+            await expect(page.locator("html")).to_have_attribute("data-reading-spacing", "standard")
             original = await page.locator(".article-body").text_content()
             standard_width = await page.locator("#panel-transcript .panel-inner").evaluate("el=>el.getBoundingClientRect().width")
             await page.locator('.reading-paragraph[data-cue-start="13"]').evaluate("""p=>{
@@ -162,16 +162,17 @@ async def run():
             await settled(page)
             assert await page.locator(".mindmap-wrap").evaluate("el=>[el.clientWidth,el.clientHeight]") == map_before
             saved = await page.evaluate("key=>JSON.parse(localStorage.getItem(key))", PREFS)
-            assert saved == {"version": 1, "fontSize": None, "lineWidth": "standard", "lineSpacing": "relaxed"}, saved
+            assert saved == {"version": 1, "fontSize": 17, "lineWidth": "standard", "lineSpacing": "standard",
+                             "fontFamily": "sans", "customFont": "", "showHighlights": True, "showCover": True}, saved
             await expect(page.locator("#font-reset")).to_be_disabled()
             CHECKS.append("appearance persists across source identities, applies to Shownotes, and resets without changing the map canvas")
 
-            for raw, size in [(json.dumps({"version": 1, "fontSize": 22, "lineWidth": "broken", "lineSpacing": []}), "22px"), ("{broken", "16px")]:
+            for raw, size in [(json.dumps({"version": 1, "fontSize": 22, "lineWidth": "broken", "lineSpacing": []}), "22px"), ("{broken", "17px")]:
                 await page.evaluate("args=>localStorage.setItem(args[0],args[1])", [PREFS, raw])
                 await open_article(page, "another")
                 await expect(page.locator(".article-body")).to_have_css("font-size", size)
                 await expect(page.locator("html")).to_have_attribute("data-reading-width", "standard")
-                await expect(page.locator("html")).to_have_attribute("data-reading-spacing", "relaxed")
+                await expect(page.locator("html")).to_have_attribute("data-reading-spacing", "standard")
             stored = await page.evaluate("key=>localStorage.getItem(key)", PREFS)
             await page.evaluate("""key=>{
               const original=Storage.prototype.setItem;

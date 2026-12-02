@@ -184,6 +184,9 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   useEffect(() => {
     function back(event: KeyboardEvent) {
       if (readerShortcutsBlocked() || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      const inLibrary = event.target instanceof Element && event.target.closest(".bookshelf-page, .library-navigation")
+      if (inLibrary && ((event.key === "Escape" && inLibrary.querySelector("[data-action-menu]"))
+        || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f"))) return
       if (!event.altKey && (event.metaKey || event.ctrlKey)
         && event.key.toLowerCase() === "f" && prepared.status === "ready") {
         event.preventDefault()

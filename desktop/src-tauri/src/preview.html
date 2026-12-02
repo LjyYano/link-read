@@ -31,7 +31,6 @@
     const effectiveTheme = validTheme(theme) ? theme : systemTheme.matches ? "dark" : "light";
     document.documentElement.dataset.theme = effectiveTheme;
     window.linkreadSyncThemeButtons?.();
-    window.parent.postMessage({ linkReadTheme: effectiveTheme }, "*");
   }
   applyTheme();
   window.linkreadEnableDesktopControls?.();
@@ -56,6 +55,7 @@
     if (event.data?.linkReadCommand !== "toggle-theme") return;
     theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     applyTheme();
+    window.parent.postMessage({ linkReadTheme: theme }, "*");
   });
 
   document.addEventListener("click", event => {

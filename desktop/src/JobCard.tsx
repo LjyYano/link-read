@@ -95,9 +95,7 @@ export function Cover({ platform, thumbnailUrl, localCover, title, sourceUrl, wi
     <span ref={cover} className="shelf-cover" data-platform={coverPlatform}
       data-cover-tone={text.tone} data-cover-loaded={Boolean(showCover && loaded === resolved)} aria-hidden="true">
       <span className="cover-typography">
-        <span className="cover-kicker">LINKREAD / {platform === "local" ? tr("Subtitle notes") : platform === "apple_podcasts" ? tr("Podcast notes") : tr("Reading notes")}</span>
         <span className="cover-title" data-compact={text.compact}>{text.label}</span>
-        <span className="cover-rule" />
       </span>
       {withBackdrop && coverPlatform === "apple_podcasts" && showCover && resolved && loaded === resolved &&
         <img className="cover-backdrop" alt="" src={resolved} referrerPolicy="no-referrer" />}
@@ -108,8 +106,8 @@ export function Cover({ platform, thumbnailUrl, localCover, title, sourceUrl, wi
   )
 }
 
-export function SourceDetails({ platform, author, durationMs }: ArticleIdentity) {
-  const source = sourcePresentation({ platform, author, durationMs })
+export function SourceDetails({ platform, author, durationMs, compact }: ArticleIdentity & { compact?: boolean }) {
+  const source = sourcePresentation({ platform, author, durationMs }, compact)
   if (!source.name && !source.duration) return null
   return (
     <span className="shelf-source">

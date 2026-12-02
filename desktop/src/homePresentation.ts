@@ -26,7 +26,7 @@ export function selectRecentArticles(
 
 type SourceIdentity = Partial<Pick<Article, "platform" | "author" | "durationMs">>
 
-export function sourcePresentation({ platform, author, durationMs }: SourceIdentity): {
+export function sourcePresentation({ platform, author, durationMs }: SourceIdentity, compact = false): {
   name: string; platformLabel: string; duration: string
 } {
   const platformLabel = platform ? tr(platformNames[platform] ?? "") : ""
@@ -39,7 +39,7 @@ export function sourcePresentation({ platform, author, durationMs }: SourceIdent
     const time = durationMs < 60_000
       ? tr("{0} sec", Math.max(1, Math.floor(durationMs / 1000)))
       : tr("{0} min", Math.round(durationMs / 60_000))
-    duration = tr("{0} · about {1}", medium, time)
+    duration = compact ? time : tr("{0} · about {1}", medium, time)
   }
   return { name, platformLabel, duration }
 }

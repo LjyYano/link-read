@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react"
 import {
   ArrowDownToLine, ArrowUpRight, BookOpen, Circle, CircleAlert, CircleCheck, FolderOpen, LayoutGrid,
-  LoaderCircle, MoreHorizontal, Pencil, Plus, Search, Sparkles, Star, Trash2, X,
+  House, LoaderCircle, MoreHorizontal, Pencil, Plus, Search, Sparkles, Star, Trash2, X,
 } from "lucide-react"
 import { exportArticle, openVideo, revealArticle, type Article, type ExportFormat, type Library } from "./api"
 import { ConfirmDialog } from "./ConfirmDialog"
@@ -87,9 +87,12 @@ export function ArticleActions({ article, onDelete, onRegenerate, onEdit, onExpo
       const bottom = Math.min(window.innerHeight, workspace?.bottom ?? window.innerHeight) - 8
       const above = Math.max(0, anchor.top - top - 5), below = Math.max(0, bottom - anchor.bottom - 5)
       const upwards = below < panel.current.scrollHeight + 2 && above > below
+      const height = Math.min(panel.current.scrollHeight + 2, upwards ? above : below)
       setMenuLayout({
-        insetBlockStart: upwards ? "auto" : "calc(100% + 5px)",
-        insetBlockEnd: upwards ? "calc(100% + 5px)" : "auto",
+        position: "fixed",
+        insetBlockStart: upwards ? Math.max(top, anchor.top - 5 - height) : anchor.bottom + 5,
+        insetBlockEnd: "auto",
+        insetInlineEnd: Math.max(8, window.innerWidth - anchor.right),
         maxHeight: upwards ? above : below,
         overflowY: "auto",
       })
@@ -237,8 +240,9 @@ export function ArticleActions({ article, onDelete, onRegenerate, onEdit, onExpo
   )
 }
 
-function ArticleRow({ article, onRead, onDelete, onRegenerate, onStateChange, onEdit, onExportMarkdown }: {
+function ArticleRow({ article, selected, onRead, onDelete, onRegenerate, onStateChange, onEdit, onExportMarkdown }: {
   article: Article
+  selected: boolean
   onRead: (article: Article) => void
   onDelete: (id: string) => Promise<void>
   onRegenerate: (article: Article) => Promise<void>
@@ -249,13 +253,16 @@ function ArticleRow({ article, onRead, onDelete, onRegenerate, onStateChange, on
   const { isRead, isStarred } = articleState(article)
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
   return (
-    <li className="shelf-row" data-platform={article.platform} data-article-id={article.id}
+    <li className="shelf-row" data-platform={article.platform} data-article-id={article.id} data-selected={selected}
       onContextMenu={event => {
         if (event.target instanceof Element && event.target.closest("[data-action-menu]")) return
         event.preventDefault()
         setContextMenu({ x: event.clientX, y: event.clientY })
       }}>
-      <button type="button" className="shelf-article-link" onClick={() => onRead(article)}>
+      <button type="button" className="shelf-article-link" aria-current={selected || undefined} onClick={event => {
+        event.currentTarget.focus({ preventScroll: true })
+        onRead(article)
+      }}>
         <span className="shelf-media"><Cover {...article} withBackdrop /></span>
         <span className="shelf-article-info">
           <span className="shelf-article-heading">
@@ -270,7 +277,7 @@ function ArticleRow({ article, onRead, onDelete, onRegenerate, onStateChange, on
             </span>}
           </span>
           <span className="shelf-article-meta">
-            <SourceDetails {...article} />
+            <SourceDetails {...article} compact />
             <ArticleUpdatedAt value={article.updatedAt} />
             {article.hasAnalysis === false && <span className="shelf-raw">{tr("Raw transcript")}</span>}
           </span>
@@ -304,7 +311,7 @@ export function ArticleCard({ article, onRead, onDelete, onRegenerate, onStateCh
         <span className="article-card-media"><Cover {...article} withBackdrop /></span>
         <span className="article-card-info">
           <span className="article-card-title" title={article.title}>{article.title}</span>
-          <SourceDetails {...article} />
+          <SourceDetails {...article} compact />
         </span>
       </button>
       <div className="article-card-footer">
@@ -329,10 +336,14 @@ export function LibraryState({ library, error, onRefresh }: Pick<ArticleListProp
 }
 
 export function Bookshelf({
-  library, error, onRead, onRefresh, onDelete, onRegenerate, onStateChange, onCreate, search, onSearch, filters, onFilters, onEdit, onExportMarkdown,
+  library, error, onRead, onRefresh, onDelete, onRegenerate, onStateChange, onCreate, search, onSearch, filters, onFilters,
+  onEdit, onExportMarkdown, selectedId, scrollRef, onScroll,
 }: ArticleListProps & {
   onCreate: () => void; search: string; onSearch: (text: string) => void
   filters: ShelfFilters; onFilters: (filters: ShelfFilters) => void
+  selectedId?: string
+  scrollRef: RefObject<HTMLDivElement | null>
+  onScroll: () => void
 }) {
   const searchField = useRef<HTMLInputElement>(null)
   const matching = searchArticles(library?.articles ?? [], search)
@@ -357,6 +368,7 @@ export function Bookshelf({
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return
+      if (selectedId && !searchField.current?.closest(".bookshelf-page")?.contains(document.activeElement)) return
       if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
       if (!searchField.current) return
       event.preventDefault()
@@ -365,7 +377,7 @@ export function Bookshelf({
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [])
+  }, [selectedId])
 
   function clearSearch() {
     onSearch("")
@@ -378,39 +390,77 @@ export function Bookshelf({
   }
 
   return (
-    <section className="bookshelf-page" aria-labelledby="bookshelf-title">
-      <header className="bookshelf-title">
-        <h1 id="bookshelf-title">{tr("Library")}</h1>
-        <button className="primary" type="button" onClick={onCreate}><Plus size={16} aria-hidden="true" />{tr("New article")}</button>
-      </header>
-      {library && library.articles.length > 0 && <div className="shelf-toolbar">
-        <div className="shelf-filters" role="group" aria-label={tr("Filter articles")}>
-          <ShelfSelect label={tr("Reading status")} value={filters.read} options={readOptions}
-            onChange={read => onFilters({ ...filters, read })} />
-          <ShelfSelect label={tr("Channel")} value={filters.platform} options={channelOptions}
-            onChange={platform => onFilters({ ...filters, platform })} />
-          <button className="shelf-star-filter" type="button" aria-pressed={filters.starred}
-            onClick={() => onFilters({ ...filters, starred: !filters.starred })}>
-            <Star size={14} aria-hidden="true" fill={filters.starred ? "currentColor" : "none"} />{tr("Star")}<span>{counts.starred}</span>
-          </button>
+    <>
+      <nav className="library-navigation" aria-label={tr("Library navigation")}>
+        <button className="library-nav-item" type="button" onClick={onCreate}>
+          <House size={16} aria-hidden="true" /><span>{tr("Home")}</span>
+        </button>
+        <div className="library-nav-filters" role="group" aria-label={tr("Reading status")}>
+          {readOptions.map(option => <button className="library-nav-item" key={option.key} type="button"
+            aria-pressed={filters.read === option.key} disabled={option.count === 0 && filters.read !== option.key}
+            onClick={() => onFilters({ ...filters, read: option.key })}>
+            <span className="shelf-select-icon" aria-hidden="true">{option.icon}</span>
+            <span>{option.key === "all" ? tr("All articles") : option.label}</span>
+            <span className="library-nav-count">{option.count}</span>
+          </button>)}
         </div>
-        <span className="shelf-search">
-          <Search size={16} aria-hidden="true" />
-          <input ref={searchField} aria-label={tr("Search library")} type="search" value={search} placeholder={tr("Search by title, author, category, or source")}
-            onChange={event => onSearch(event.target.value)} />
-          {search && <button className="icon-button" type="button" aria-label={tr("Clear search")} title={tr("Clear search")} onClick={clearSearch}><X size={15} /></button>}
-        </span>
-        <span className="sr-only" aria-live="polite">{tr("Show")} {articles.length} {tr("articles")}</span>
-      </div>}
-      {articles.length > 0 ? <ul className="shelf-list">
-        {articles.map(article => <ArticleRow key={article.id} article={article} onRead={onRead} onDelete={onDelete} onRegenerate={onRegenerate} onStateChange={onStateChange} onEdit={onEdit} onExportMarkdown={onExportMarkdown} />)}
-      </ul> : library && !error && <div className="shelf-state bookshelf-empty" role="status">
-        {filtered ? <><Search size={20} aria-hidden="true" /><span>{tr("No matching articles")}</span>
-          <button className="text-button" type="button" onClick={resetFilters}>{tr("Clear search and filters")}</button>
-        </> : <><BookOpen size={24} strokeWidth={1.5} aria-hidden="true" /><span>{tr("Your library is empty")}</span>
-        </>}
-      </div>}
-      <LibraryState library={library} error={error} onRefresh={onRefresh} />
-    </section>
+        <button className="library-nav-item" type="button" aria-pressed={filters.starred}
+          onClick={() => onFilters({ ...filters, starred: !filters.starred })}>
+          <Star size={16} fill={filters.starred ? "currentColor" : "none"} aria-hidden="true" />
+          <span>{tr("Starred")}</span>
+          <span className="library-nav-count">{counts.starred}</span>
+        </button>
+      </nav>
+      <section className="bookshelf-page" id="bookshelf-pane" aria-labelledby="bookshelf-title">
+        <div className="bookshelf-controls">
+          <header className="bookshelf-title">
+            <h1 id="bookshelf-title">{tr("Library")}</h1>
+            <button className="primary" type="button" onClick={onCreate}><Plus size={16} aria-hidden="true" />{tr("New article")}</button>
+          </header>
+          {library && library.articles.length > 0 && <div className="shelf-toolbar">
+            <div className="shelf-filters" role="group" aria-label={tr("Filter articles")}>
+              <div className="shelf-read-filter"><ShelfSelect label={tr("Reading status")} value={filters.read} options={readOptions}
+                onChange={read => onFilters({ ...filters, read })} /></div>
+              <ShelfSelect label={tr("Channel")} value={filters.platform} options={channelOptions}
+                onChange={platform => onFilters({ ...filters, platform })} />
+              <button className="shelf-star-filter" type="button" aria-pressed={filters.starred} title={tr("Starred")}
+                onClick={() => onFilters({ ...filters, starred: !filters.starred })}>
+                <Star size={14} aria-hidden="true" fill={filters.starred ? "currentColor" : "none"} />
+                <span className="shelf-star-label">{tr("Starred")}</span><span className="shelf-filter-count">{counts.starred}</span>
+              </button>
+            </div>
+            <span className="shelf-search">
+              <Search size={16} aria-hidden="true" />
+              <input ref={searchField} aria-label={tr("Search library")} type="search" value={search} placeholder={tr("Search library")}
+                title={tr("Search by title, author, category, or source")}
+                onChange={event => onSearch(event.target.value)} />
+              {search && <button className="icon-button" type="button" aria-label={tr("Clear search")} title={tr("Clear search")} onClick={clearSearch}><X size={15} /></button>}
+            </span>
+            <span className="sr-only" aria-live="polite">{tr("Show")} {articles.length} {tr("articles")}</span>
+          </div>}
+        </div>
+        <div className="bookshelf-scroll" ref={scrollRef} onScroll={onScroll}>
+          {articles.length > 0 ? <ul className="shelf-list" onKeyDown={event => {
+            if (!(event.target instanceof HTMLButtonElement) || !event.target.matches(".shelf-article-link")) return
+            if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing || event.keyCode === 229) return
+            const row = event.target.parentElement
+            const target = event.key === "ArrowDown" ? row?.nextElementSibling
+              : event.key === "ArrowUp" ? row?.previousElementSibling : null
+            if (!target) return
+            event.preventDefault()
+            target.querySelector<HTMLButtonElement>(".shelf-article-link")?.focus()
+          }}>
+            {articles.map(article => <ArticleRow key={article.id} article={article} selected={article.id === selectedId}
+              onRead={onRead} onDelete={onDelete} onRegenerate={onRegenerate} onStateChange={onStateChange} onEdit={onEdit} onExportMarkdown={onExportMarkdown} />)}
+          </ul> : library && !error && <div className="shelf-state bookshelf-empty" role="status">
+            {filtered ? <><Search size={20} aria-hidden="true" /><span>{tr("No matching articles")}</span>
+              <button className="text-button" type="button" onClick={resetFilters}>{tr("Clear search and filters")}</button>
+            </> : <><BookOpen size={24} strokeWidth={1.5} aria-hidden="true" /><span>{tr("Your library is empty")}</span>
+            </>}
+          </div>}
+          <LibraryState library={library} error={error} onRefresh={onRefresh} />
+        </div>
+      </section>
+    </>
   )
 }

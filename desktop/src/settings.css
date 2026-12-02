@@ -97,7 +97,7 @@
 .settings-card-header-actions { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
 .settings-auto-save { color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; }
 .settings-auto-save[data-state="saved"] { color: var(--settings-success); font-weight: 500; }
-.settings-card-header h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; line-height: 1.4; font-weight: 600; letter-spacing: -0.015em; }
+.settings-card-header h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--text-section); line-height: var(--leading-title); font-weight: 600; }
 .settings-card-title { position: relative; display: flex; align-items: center; gap: 8px; }
 .settings-card-body { display: grid; gap: 14px; margin-top: 18px; min-width: 0; }
 .settings-card-body > .settings-card-footer { margin-top: 4px; }
@@ -191,7 +191,7 @@
 .settings-field select:focus {
   border-color: var(--accent);
 }
-.settings-field input::placeholder { color: var(--tertiary); }
+.settings-field input::placeholder { color: var(--muted); }
 .settings-field input:disabled, .settings-field select:disabled { color: var(--muted); background: var(--surface-subtle); opacity: 0.7; }
 .settings-select { display: block; position: relative; min-width: 0; }
 .settings-select select { appearance: none; -webkit-appearance: none; padding-inline-end: 34px; }

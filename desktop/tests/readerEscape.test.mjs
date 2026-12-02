@@ -10,7 +10,8 @@ const read = path => readFileSync(sourceRoot ? `${sourceRoot}/${path}` : new URL
 // Execute the shipped map and desktop bridge event handlers together. The DOM
 // harness leaves rendering dormant; the browser suite verifies rendered layers.
 function mapFrame() {
-  const listeners = new Map(), messages = [], nodes = new Map()
+  const listeners = new Map(), messages = [], themeMessages = [], nodes = new Map()
+  const listen = (name, callback) => { const list = listeners.get(name) || []; list.push(callback); listeners.set(name, list) }
   let focused
   const element = () => ({
     hidden: true, dataset: {}, textContent: '',
@@ -32,11 +33,18 @@ function mapFrame() {
     querySelector: selector => selector === '[data-panel="mindmap"]' ? panel : null,
     querySelectorAll: () => [],
     getElementById: id => ({ textContent: id === 'yano-mindmap-data' ? '"# Root\\n## Topic"' : '{}' }),
-    addEventListener(name, callback) { const list = listeners.get(name) || []; list.push(callback); listeners.set(name, list) },
+    addEventListener: listen,
     async exitFullscreen() { this.fullscreenElement = null; dispatch('fullscreenchange') },
   }
-  const parent = { postMessage: value => { if (value.linkReadShortcut) messages.push(value) } }
-  const window = { parent, addEventListener() {}, LinkReadReadingPosition: { fingerprint: () => 'map', visibleCenter: x => x } }
+  const parent = { postMessage: value => {
+    if (value.linkReadShortcut) messages.push(value)
+    if (value.linkReadTheme) themeMessages.push(value.linkReadTheme)
+  } }
+  const window = {
+    parent, addEventListener: listen,
+    linkreadApplyReading(_reading, theme) { document.documentElement.dataset.theme = theme },
+    LinkReadReadingPosition: { fingerprint: () => 'map', visibleCenter: x => x },
+  }
   const sandbox = createContext({ document, window, localStorage: { getItem: () => null },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     MutationObserver: class { observe() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
@@ -51,8 +59,19 @@ function mapFrame() {
     for (const callback of listeners.get(name) || []) { callback(event); if (event.stopped) break }
     return event
   }
-  return { document, wrap, messages, dispatch, fullscreenButton: nodes.get('[data-mindmap-fullscreen]'), focused: () => focused }
+  return { document, wrap, messages, themeMessages, parent, dispatch, fullscreenButton: nodes.get('[data-mindmap-fullscreen]'), focused: () => focused }
 }
+
+test('the embedded reader applies the host theme without reporting its startup fallback', () => {
+  const frame = mapFrame()
+  assert.deepEqual(frame.themeMessages, [])
+  frame.dispatch('message', {
+    source: frame.parent, origin: 'http://localhost:1420',
+    data: { linkReadCommand: 'set-reading', reading: {}, effectiveTheme: 'dark' },
+  })
+  assert.equal(frame.document.documentElement.dataset.theme, 'dark')
+  assert.deepEqual(frame.themeMessages, [])
+})
 
 test('CSS fullscreen consumes one Escape before the native bridge can navigate', () => {
   const frame = mapFrame()

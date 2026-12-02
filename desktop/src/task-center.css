@@ -89,13 +89,13 @@
 .task-center .task-card-progress { margin: 12px 0 0; }
 .task-center .task-status-line { align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .task-center .task-status { font-size: 12px; }
-.task-center .task-elapsed { margin-left: auto; font-size: 11px; }
+.task-center .task-elapsed { margin-left: auto; font-size: var(--text-meta); }
 .task-center .task-detail-line,
 .task-center .task-error-summary { font-size: 12px; }
 .task-center .task-stage-list { padding: 9px 10px; }
 .task-center .task-stage-list li { gap: 6px; flex-wrap: wrap; }
 .task-center .task-stage-list li > span:last-child { margin-left: auto; }
-.task-center .task-event-list li { font-size: 11px; }
+.task-center .task-event-list li { font-size: var(--text-meta); }
 .task-center .task-list[hidden] { display: none; }
 
 .task-center-queue { list-style: none; margin: 0; padding: 0; }

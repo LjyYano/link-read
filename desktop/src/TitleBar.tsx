@@ -1,7 +1,7 @@
 import type { Ref } from "react"
 import { isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import { ArrowUpCircle, ChevronLeft, ListTodo, LoaderCircle, Monitor, Moon, Search, Settings as SettingsIcon, Sun } from "lucide-react"
+import { ArrowUpCircle, ChevronLeft, ListTodo, LoaderCircle, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon, Sun } from "lucide-react"
 import type { AppUpdateStatus } from "./appUpdateState"
 import { tr } from "./language.ts"
 import { nextThemeMode, type ResolvedTheme, type ThemeMode } from "./themeState"
@@ -26,6 +26,7 @@ export function TitleBar({
   readerLeadingRef,
   readerCenterRef,
   readerActionsRef,
+  libraryPanes,
 }: {
   screen: TitleBarScreen
   taskCount: number
@@ -43,11 +44,14 @@ export function TitleBar({
   readerLeadingRef?: Ref<HTMLDivElement>
   readerCenterRef?: Ref<HTMLDivElement>
   readerActionsRef?: Ref<HTMLDivElement>
+  libraryPanes?: { hidden: boolean; toggle: () => void }
 }) {
   const themeLabel = themeMode === "system"
     ? tr("Appearance: System")
     : themeMode === "dark" ? tr("Appearance: Dark") : tr("Appearance: Light")
   const tasksTooltip = tr("Task center{0}", unreadTasks ? tr(" · {0} to review", unreadTasks) : "")
+  const panesLabel = libraryPanes?.hidden ? tr("Show library panes") : tr("Hide library panes")
+  const PanesIcon = libraryPanes?.hidden ? PanelLeftOpen : PanelLeftClose
 
   return (
     <header className={`titlebar titlebar-${screen}`}>
@@ -71,6 +75,11 @@ export function TitleBar({
           </button>
         )}
         {screen === "reader" && <div className="titlebar-slot" ref={readerLeadingRef} />}
+        {libraryPanes && <button className="icon-button titlebar-library-toggle" type="button"
+          aria-expanded={!libraryPanes.hidden} aria-controls="bookshelf-pane" aria-label={panesLabel}
+          data-tooltip={panesLabel} onClick={libraryPanes.toggle}>
+          <PanesIcon size={16} aria-hidden="true" />
+        </button>}
       </div>
       <div className="titlebar-center">
         {(screen === "create" || screen === "library") && (

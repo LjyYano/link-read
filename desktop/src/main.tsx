@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from "react"
 import { createRoot } from "react-dom/client"
 import { isTauri } from "@tauri-apps/api/core"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
@@ -22,6 +22,7 @@ import { GenerationSettingsGate, taskSettingsForGeneration } from "./generationS
 import { Home } from "./Home"
 import type { Job, TaskJob } from "./JobCard"
 import { isInterfaceLanguage, isPageLanguage, languageKey, loadLanguageSettings, resolveLocale, setLocale, tr, type LanguageSettings } from "./language.ts"
+import { defaultLibraryListWidth, LibrarySplitter } from "./LibrarySplitter"
 import { ArticleStateChanges, ArticleStateWrites, defaultShelfFilters, withArticleState, type ShelfFilters } from "./libraryState"
 import { MarkdownExportDialog } from "./MarkdownExportDialog"
 import { progressFromEvent } from "./progress"
@@ -70,6 +71,7 @@ import { YoutubeSubtitleDialog } from "./YoutubeSubtitleDialog"
 import "./styles.css"
 import "./source-preview.css"
 import "./experience.css"
+import "./library.css"
 
 type Screen = "create" | "library" | "settings" | "reader"
 type ReadingOrigin = { screen: Exclude<Screen, "reader">; scroll: number; tasks: boolean; completedArticleId?: string }
@@ -399,9 +401,13 @@ function App() {
   const resume = useContinueReading(library?.articles, recentArticles, screen === "create", storageVersion)
   const [shelfFilters, setShelfFilters] = useState<ShelfFilters>(defaultShelfFilters)
   const [article, setArticle] = useState<Article>()
+  const [libraryListWidth, setLibraryListWidth] = useState(defaultLibraryListWidth)
+  const [libraryPanesHidden, setLibraryPanesHidden] = useState(false)
   const [openedCompletion, setOpenedCompletion] = useState<string>()
   const [readerSession, setReaderSession] = useState(0)
   const readingOrigin = useRef<ReadingOrigin>({ screen: "library", scroll: 0, tasks: false })
+  const libraryWorkspace = screen === "library"
+    || (screen === "reader" && Boolean(article) && readingOrigin.current.screen === "library")
   const returnScroll = useRef<number | undefined>(undefined)
   const [detailsArticle, setDetailsArticle] = useState<Article>()
   const [exportArticle, setExportArticle] = useState<Article>()
@@ -425,7 +431,9 @@ function App() {
   const inputVersion = useRef(0)
   const pasteRequest = useRef<symbol | undefined>(undefined)
   const workspace = useRef<HTMLElement>(null)
+  const shelfViewport = useRef<HTMLDivElement>(null)
   const shelfScroll = useRef(0)
+  const shelfReturnFocus = useRef<string | undefined>(undefined)
   const loadingVersion = useRef(0)
   const articleStateChanges = useRef(new ArticleStateChanges())
   const articleStateWrites = useRef(new ArticleStateWrites())
@@ -676,8 +684,13 @@ function App() {
 
   function navigateTo(next: Screen) {
     runWithLeaveGuard(() => {
-      beginNavigation()
-      setScreen(next)
+      rememberShelfScroll()
+      const isCurrent = beginNavigation()
+      if (screen === "reader" && next !== "reader") {
+        void flushReadingPositions().then(() => { if (isCurrent()) setScreen(next) })
+      } else {
+        setScreen(next)
+      }
     })
   }
 
@@ -838,9 +851,29 @@ function App() {
     return () => window.clearTimeout(timeout)
   }, [appNotice])
   useLayoutEffect(() => {
-    if (workspace.current) workspace.current.scrollTop = returnScroll.current ?? (screen === "library" ? shelfScroll.current : 0)
+    if (workspace.current) workspace.current.scrollTop = returnScroll.current ?? 0
+    if (libraryWorkspace && shelfViewport.current) {
+      shelfViewport.current.scrollTop = shelfScroll.current
+      if (screen === "library" && shelfReturnFocus.current) {
+        const selected = shelfViewport.current.querySelector<HTMLButtonElement>(
+          `[data-article-id="${CSS.escape(shelfReturnFocus.current)}"] .shelf-article-link`,
+        )
+        ;(selected ?? workspace.current?.querySelector<HTMLInputElement>(".shelf-search input"))?.focus({ preventScroll: true })
+        shelfReturnFocus.current = undefined
+      }
+    }
     returnScroll.current = undefined
   }, [screen])
+
+  useLayoutEffect(() => {
+    if (!libraryPanesHidden && shelfViewport.current)
+      shelfViewport.current.scrollTop = shelfScroll.current
+  }, [libraryPanesHidden])
+
+  function rememberShelfScroll() {
+    const list = shelfViewport.current
+    if (list?.clientWidth) shelfScroll.current = list.scrollTop
+  }
 
   const resolvedAppTheme = resolveTheme(themeMode, systemDark)
   const effectiveReaderTheme = resolveEffectiveReaderTheme(reading.theme, resolvedAppTheme)
@@ -904,7 +937,7 @@ function App() {
     const isCurrent = beginNavigation()
     if (screen === "reader") await flushReadingPositions()
     if (!isCurrent()) return
-    if (screen === "library") shelfScroll.current = workspace.current?.scrollTop ?? 0
+    rememberShelfScroll()
     setPreviousScreen(screen)
     setSettingsTarget(target)
     setDragging(false)
@@ -1417,12 +1450,17 @@ function App() {
     if (screen === "reader") return
     const scroll = workspace.current?.scrollTop ?? 0
     readingOrigin.current = { screen, scroll, tasks: taskCenterOpen, completedArticleId }
-    if (screen === "library") shelfScroll.current = scroll
+    if (screen === "library") rememberShelfScroll()
   }
 
   function returnFromReader() {
     const origin = readingOrigin.current
-    returnScroll.current = origin.scroll
+    if (origin.screen === "library") {
+      rememberShelfScroll()
+      if (!origin.tasks) shelfReturnFocus.current = article?.id
+    } else {
+      returnScroll.current = origin.scroll
+    }
     setReaderTheme(undefined)
     if (origin.screen === "settings") setSettingsTarget(undefined)
     setScreen(origin.screen)
@@ -1434,6 +1472,14 @@ function App() {
     if (origin.screen === "library") void refreshLibrary()
   }
 
+  async function removeShelfArticle(id: string) {
+    if (screen !== "reader" || article?.id !== id) return removeArticle(id)
+    const isCurrent = beginNavigation()
+    await flushReadingPositions()
+    await removeArticle(id)
+    if (isCurrent()) returnFromReader()
+  }
+
   function latestCompletion(id: string) {
     const current = jobsRef.current
     for (let index = current.length - 1; index >= 0; index--) {
@@ -1442,13 +1488,15 @@ function App() {
     }
   }
 
-  async function read(selected: Article, positionFlushed = false) {
+  async function read(selected: Article, { positionFlushed = false, fromShelf = false } = {}) {
     runWithLeaveGuard(() => {
       void (async () => {
         const isCurrent = beginNavigation()
         if (screen === "reader" && !positionFlushed) await flushReadingPositions()
         if (!isCurrent()) return
         rememberReadingOrigin(taskCenterOpen ? selected.id : undefined)
+        if (fromShelf && readingOrigin.current.tasks)
+          readingOrigin.current = { screen: "library", scroll: 0, tasks: false }
         setTaskCenterOpen(false)
         setOpenedCompletion(latestCompletion(selected.id)?.id)
         if (screen === "reader" && article?.id === selected.id) setReaderSession(current => current + 1)
@@ -1611,6 +1659,22 @@ function App() {
     }).catch(() => {})
   }, [screen, menuModalOpen, activeTasks, menuUpdatePhase, menuUpdateVersion, menuUpdatePercent])
 
+  const reader = screen === "reader" && article && <Reader key={`${article.id}:${readerSession}`} article={article} onBack={returnFromReader} backLabel={backLabel}
+    onRegenerate={regenerate} onDelete={removeArticle} onStateChange={changeArticleState}
+    standalonePreview={standaloneDownload && article.previewId === standaloneDownload.previewId
+      ? { onGenerate: () => { void start(standaloneDownload) } } : undefined}
+    onNavigationStart={beginNavigation}
+    onThemeChange={setReaderTheme}
+    reading={reading}
+    effectiveTheme={effectiveReaderTheme}
+    onReadingChange={patch => { void changeReading(patch).catch(() => {}) }}
+    onOpenReadingSettings={() => void showSettings("reading")}
+    toolbarSlots={{ leading: readerLeadingSlot, center: readerCenterSlot, actions: readerActionsSlot }}
+    youtubeCookies={preferences.youtubeCookies}
+    onViewRegeneration={readerTask ? () => openTasks(readerTask.id) : undefined}
+    onOpenUpdated={readerUpdate ? () => void read(readerUpdate, { positionFlushed: true }) : undefined}
+    onEdit={shelfActions.onEdit} onExportMarkdown={shelfActions.onExportMarkdown} detailsRevision={detailsRevisions[article.id]} />
+
   return (
     <div className="app-shell">
       <TitleBar
@@ -1635,8 +1699,15 @@ function App() {
         readerLeadingRef={setReaderLeadingSlot}
         readerCenterRef={setReaderCenterSlot}
         readerActionsRef={setReaderActionsSlot}
+        libraryPanes={libraryWorkspace && screen === "reader" ? {
+          hidden: libraryPanesHidden,
+          toggle: () => {
+            rememberShelfScroll()
+            setLibraryPanesHidden(value => !value)
+          },
+        } : undefined}
       />
-      <main ref={workspace} className={screen === "reader" ? "workspace workspace-reader" : "workspace"}>
+      <main ref={workspace} className={screen === "reader" || libraryWorkspace ? "workspace workspace-reader" : "workspace"}>
         {screen === "create" && (
           <Home {...shelfActions} linkPreview={linkPreview} source={source} setSource={setLink} localPath={localPath}
             nativePaste={nativePaste} pasting={pasting} onPaste={paste}
@@ -1664,10 +1735,18 @@ function App() {
               onSettings={() => void showSettings("asr")} asrEnabled={preferences.asr.enabled} /> : undefined}
             onSettings={target => void showSettings(target ?? "ai")} onLibrary={goToLibrary} dragging={dragging} />
         )}
-        {screen === "library" && (
-          <Bookshelf {...shelfActions} search={shelfSearch} onSearch={setShelfSearch} filters={shelfFilters}
-            onFilters={setShelfFilters} onCreate={() => navigateTo("create")} />
-        )}
+        {libraryWorkspace ? (
+          <div className="library-workspace" data-reading={screen === "reader"} data-panes-hidden={libraryPanesHidden}
+            style={{ "--library-list-width": `${libraryListWidth}px` } as CSSProperties}>
+            <Bookshelf {...shelfActions} search={shelfSearch} onSearch={setShelfSearch} filters={shelfFilters}
+              selectedId={screen === "reader" ? article?.id : undefined} scrollRef={shelfViewport}
+              onScroll={rememberShelfScroll} onDelete={removeShelfArticle}
+              onRead={selected => { if (screen !== "reader" || selected.id !== article?.id) void read(selected, { fromShelf: true }) }}
+              onFilters={setShelfFilters} onCreate={() => navigateTo("create")} />
+            {reader && <LibrarySplitter width={libraryListWidth} onResize={setLibraryListWidth} />}
+            {reader}
+          </div>
+        ) : reader}
         {screen === "settings" && (
           <Settings preferences={preferences} onSave={configure} leaveGuard={settingsLeaveGuard} target={settingsTarget}
             language={language} onLanguageChange={changeLanguage} languageError={languageError}
@@ -1683,21 +1762,6 @@ function App() {
             settingsGate={settingsGate.current} settingsRecovery={settingsRecovery}
             onBack={() => navigateTo(previousScreen)} />
         )}
-        {screen === "reader" && article && <Reader key={`${article.id}:${readerSession}`} article={article} onBack={returnFromReader} backLabel={backLabel}
-          onRegenerate={regenerate} onDelete={removeArticle} onStateChange={changeArticleState}
-          standalonePreview={standaloneDownload && article.previewId === standaloneDownload.previewId
-            ? { onGenerate: () => { void start(standaloneDownload) } } : undefined}
-          onNavigationStart={beginNavigation}
-          onThemeChange={setReaderTheme}
-          reading={reading}
-          effectiveTheme={effectiveReaderTheme}
-          onReadingChange={patch => { void changeReading(patch).catch(() => {}) }}
-          onOpenReadingSettings={() => void showSettings("reading")}
-          toolbarSlots={{ leading: readerLeadingSlot, center: readerCenterSlot, actions: readerActionsSlot }}
-          youtubeCookies={preferences.youtubeCookies}
-          onViewRegeneration={readerTask ? () => openTasks(readerTask.id) : undefined}
-          onOpenUpdated={readerUpdate ? () => void read(readerUpdate, true) : undefined}
-          onEdit={shelfActions.onEdit} onExportMarkdown={shelfActions.onExportMarkdown} detailsRevision={detailsRevisions[article.id]} />}
       </main>
       {detailsArticle && <ArticleDetailsDialog key={detailsArticle.id} article={detailsArticle} onSaved={articleDetailsSaved} onClose={() => setDetailsArticle(undefined)} />}
       {exportArticle && <MarkdownExportDialog key={exportArticle.id} article={exportArticle} onClose={() => setExportArticle(undefined)} />}

@@ -415,6 +415,7 @@ $('[data-refresh-shownotes]')?.addEventListener('click',()=>{
 });
 const article=$('.article-body');
 const preferencesKey='linkread-reading-preferences-v1',readingText=$$('.article-body,.shownotes-copy');
+const defaultAppearance={fontSize:17,lineWidth:'standard',lineSpacing:'standard',fontFamily:'sans',customFont:'',showHighlights:true,showCover:true};
 const forbiddenFontChars=/[\x00-\x1f\x7f-\x9f<>{};:"'\\/()*]/;
 function cleanCustomFont(value){
   if(typeof value!=='string')return '';
@@ -422,7 +423,7 @@ function cleanCustomFont(value){
   return trimmed&&trimmed.length<=128&&!forbiddenFontChars.test(trimmed)?trimmed:'';
 }
 function parseReadingDefaults(){
-  const base={fontSize:16,lineWidth:'standard',lineSpacing:'relaxed',fontFamily:'sans',customFont:'',showHighlights:true,showCover:true};
+  const base={...defaultAppearance};
   try{
     const saved=JSON.parse($('#linkread-reading-defaults')?.textContent||'null');
     if(!saved||typeof saved!=='object'||Array.isArray(saved))return base;
@@ -482,9 +483,8 @@ function paintAppearance(){
   }
   const moreBtn=$('#reader-more-settings');
   if(moreBtn)moreBtn.hidden=!isDesktopEmbedded();
-  const isDefault=isDesktopEmbedded()
-    ?(appearance.fontSize===16&&appearance.lineWidth==='standard'&&appearance.lineSpacing==='relaxed'&&appearance.fontFamily==='sans'&&!appearance.customFont&&appearance.showHighlights&&appearance.showCover)
-    :(appearance.fontSize===bakedDefaults.fontSize&&appearance.lineWidth===bakedDefaults.lineWidth&&appearance.lineSpacing===bakedDefaults.lineSpacing&&appearance.fontFamily===bakedDefaults.fontFamily);
+  const defaults=isDesktopEmbedded()?defaultAppearance:bakedDefaults;
+  const isDefault=Object.keys(defaults).every(key=>appearance[key]===defaults[key]);
   $('#font-reset').disabled=isDefault;
   $$('[data-reading-font]').filter(button=>button.tagName==='BUTTON').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.readingFont===document.documentElement.dataset.readingFont)));
   $$('[data-reading-width]').filter(button=>button.tagName==='BUTTON').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.readingWidth===appearance.lineWidth)));
@@ -494,9 +494,9 @@ function changeAppearance(patch){
   const restore=readingPosition?.preserveLayout();
   if(patch===null){
     if(isDesktopEmbedded()){
-      appearance={version:1,fontSize:16,lineWidth:'standard',lineSpacing:'relaxed',fontFamily:'sans',customFont:'',showHighlights:true,showCover:true};
+      appearance={version:1,...defaultAppearance};
       paintAppearance();
-      window.parent.postMessage({linkReadReadingUpdate:{theme:'auto',fontFamily:'sans',customFont:'',fontSize:16,lineWidth:'standard',lineSpacing:'relaxed',showHighlights:true,showCover:true}},'*');
+      window.parent.postMessage({linkReadReadingUpdate:{theme:'auto',...defaultAppearance}},'*');
       restore?.();
       return;
     }
