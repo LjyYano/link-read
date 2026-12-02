@@ -12,7 +12,7 @@ import type { ResolvedTheme } from "./themeState"
 
 const sansStack = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Noto Sans CJK SC", sans-serif'
 const serifStack = '"New York", "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, "Times New Roman", serif'
-const lineHeightValues: Record<ReaderLineSpacing, number> = { compact: 1.7, standard: 1.9, relaxed: 2.05 }
+const lineHeightValues: Record<ReaderLineSpacing, number> = { compact: 1.7, standard: 1.8, relaxed: 2.05 }
 
 export function ReadingSettingsCard({
   value, onChange, appResolvedTheme, disabled = false, error, saveStatus,

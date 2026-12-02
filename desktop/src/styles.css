@@ -25,6 +25,8 @@
   --reader-bg: #ffffff;
   --surface: #ededf0;
   --surface-subtle: #f7f7f9;
+  --segment-track: var(--surface);
+  --segment-thumb: var(--paper);
   --titlebar-bg: rgba(247, 247, 249, 0.84);
   --titlebar-bg-solid: #f7f7f9;
   --titlebar-reader-bg: rgba(255, 255, 255, 0.88);
@@ -62,6 +64,8 @@
   --reader-bg: #1c1c1e;
   --surface: #2f2f34;
   --surface-subtle: #222225;
+  --segment-track: #1b1b1e;
+  --segment-thumb: #3a3a40;
   --titlebar-bg: rgba(28, 28, 30, 0.84);
   --titlebar-bg-solid: #1c1c1e;
   --titlebar-reader-bg: rgba(28, 28, 30, 0.88);
@@ -180,7 +184,7 @@ svg { flex-shrink: 0; }
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--surface);
+  background: var(--segment-track);
 }
 
 .titlebar-segmented button {
@@ -200,7 +204,7 @@ svg { flex-shrink: 0; }
 .titlebar-segmented button:hover:not(.is-active) { color: var(--ink); }
 .titlebar-segmented button:active:not(.is-active) { background: var(--hover); }
 .titlebar-segmented button.is-active {
-  background: var(--paper);
+  background: var(--segment-thumb);
   color: var(--ink);
   font-weight: 600;
   box-shadow: var(--shadow-segment);

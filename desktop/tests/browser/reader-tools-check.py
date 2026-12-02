@@ -75,6 +75,35 @@ async def appearance(page):
     await page.locator("#reader-appearance-toggle").click()
     await expect(page.locator("#reader-appearance")).to_be_visible()
 
+
+async def verify_appearance_colors(page):
+    await appearance(page)
+    for theme in ("dark", "sepia", "light"):
+        await page.locator(f'[data-theme-choice="{theme}"]').click()
+        await expect(page.locator("html")).to_have_attribute("data-theme", theme)
+        colors = await page.locator(".reader-segmented").evaluate_all(r"""groups => {
+          const luminance = color => color.match(/\d+/g).slice(0, 3).map(value => Number(value) / 255)
+            .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+            .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+          const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+          return groups.map(group => {
+            const trackLight = luminance(getComputedStyle(group).backgroundColor);
+            const thumbLight = luminance(getComputedStyle(group.querySelector('[aria-pressed="true"]')).backgroundColor);
+            const labelContrasts = Array.from(group.querySelectorAll("button:not([hidden])"), button => {
+              const surface = button.getAttribute("aria-pressed") === "true" ? thumbLight : trackLight;
+              return contrast(luminance(getComputedStyle(button).color), surface);
+            });
+            return {
+              elevated: thumbLight > trackLight,
+              contrast: Math.min(...labelContrasts),
+            };
+          });
+        }""")
+        assert len(colors) == 4 and all(color["elevated"] and color["contrast"] >= 4.5 for color in colors), (theme, colors)
+    await page.keyboard.press("Escape")
+    CHECKS.append("Aa choices have elevated selected segments and AA text contrast in Dark, Sepia and Light")
+
+
 async def verify_contents(page):
     trigger = page.locator("#reader-toc-toggle")
     contents = page.locator("#reader-toc")
@@ -115,9 +144,39 @@ async def highlights(page):
     await page.locator('[data-tab="highlights"]').click()
     await settled(page)
     card = page.locator(".anki-card").first
-    await card.locator("summary").click()
+    disclosure = card.locator(".anki-disclosure")
+    await expect(disclosure).to_be_visible()
+    await expect(disclosure).to_have_attribute("aria-hidden", "true")
+    await expect(disclosure).to_have_css("transform", "none")
+    await card.locator("summary").press("Enter")
     await expect(card).to_have_attribute("open", "")
+    await expect(disclosure).to_have_css("transform", "matrix(-1, 0, 0, -1, 0, 0)")
     return card
+
+
+async def verify_tab_fit(page):
+    tabs = page.locator("#reader-tab-list")
+    arrows = page.locator(".tab-scroll-button")
+    await expect(tabs.get_by_role("tab")).to_have_count(6)
+    for viewport, expected_width in [(1480, 720), (718, 660)]:
+        await page.set_viewport_size({"width": viewport, "height": 900})
+        await expect(page.locator(".reader-toc")).to_be_visible()
+        assert abs(await page.locator(".tabs").evaluate("el=>el.clientWidth") - expected_width) <= 2
+        await expect(arrows.first).to_be_hidden()
+        await expect(arrows.last).to_be_hidden()
+        assert await tabs.evaluate("el=>el.scrollWidth <= el.clientWidth + 1")
+        assert await tabs.evaluate("el=>[...el.children].every(tab=>tab.offsetHeight >= 38)")
+
+    await page.set_viewport_size({"width": 420, "height": 760})
+    await expect(arrows.first).to_be_visible()
+    await expect(arrows.last).to_be_visible()
+    await arrows.last.click()
+    await page.wait_for_function("document.querySelector('#reader-tab-list').scrollLeft > 0")
+    await page.set_viewport_size({"width": 1480, "height": 900})
+    await expect(arrows.first).to_be_hidden()
+    await expect(arrows.last).to_be_hidden()
+    assert await tabs.evaluate("el=>el.scrollLeft === 0")
+    CHECKS.append("All six tabs and reading tools fit at 720px and 660px, and arrows disappear after widening from a scrollable 420px viewport")
 
 
 async def copy_source(page, card):
@@ -140,6 +199,8 @@ async def run():
         page.on("pageerror", lambda error: ERRORS.append(str(error)))
         try:
             await open_article(page)
+            await verify_tab_fit(page)
+            await verify_appearance_colors(page)
             await verify_contents(page)
             await open_article(page)
             await page.evaluate("key=>localStorage.setItem(key,JSON.stringify({version:1,fontSize:18}))", PREFS)
@@ -189,11 +250,14 @@ async def run():
             assert abs(shownotes_leading - 1.7) < .01
             await page.locator('[data-tab="mindmap"]').click()
             await settled(page)
-            map_before = await page.locator(".mindmap-wrap").evaluate("el=>[el.clientWidth,el.clientHeight]")
+            mindmap = page.locator(".mindmap-wrap")
+            await expect(mindmap.locator(".markmap-node foreignObject, .yano-fallback-node > text").first).to_be_visible()
+            await expect(mindmap).to_have_css("background-image", "none")
+            map_before = await mindmap.evaluate("el=>[el.clientWidth,el.clientHeight]")
             await appearance(page)
             await page.locator("#font-reset").click()
             await settled(page)
-            assert await page.locator(".mindmap-wrap").evaluate("el=>[el.clientWidth,el.clientHeight]") == map_before
+            assert await mindmap.evaluate("el=>[el.clientWidth,el.clientHeight]") == map_before
             saved = await page.evaluate("key=>JSON.parse(localStorage.getItem(key))", PREFS)
             assert saved == {"version": 1, "fontSize": 17, "lineWidth": "standard", "lineSpacing": "standard",
                              "fontFamily": "sans", "customFont": "", "showHighlights": True, "showCover": True}, saved
@@ -318,6 +382,7 @@ async def run():
             CHECKS.append("visible tab arrows expose Shownotes and keyboard navigation brings Summary back into view")
             keyword_tab = page.get_by_role("tab", name="Keywords")
             await keyword_tab.click()
+            await expect(page.locator(".keyword-atlas")).to_have_css("background-image", "none")
             await expect(page.locator(".keyword-cloud.is-positioned")).to_be_visible()
             word = page.get_by_role("button", name="reading", exact=True)
             await word.hover()

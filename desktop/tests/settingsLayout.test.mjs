@@ -59,6 +59,14 @@ test("only the selected settings section is shown", () => {
   }
 })
 
+test("the standard reading preview uses the same line height as the reader", () => {
+  const preview = renderSettings("reading").match(/<p class="reading-preview-sample"[^>]*>/)?.[0]
+  const reader = readFileSync(new URL("../../src/linkread_desktop/renderers/reader.html", import.meta.url), "utf8")
+  const standardHeight = reader.match(/data-reading-spacing=standard\][^{}]*\{line-height:([\d.]+)/)?.[1]
+  assert.equal(standardHeight, "1.8")
+  assert.match(preview, /(?:;|")line-height:1\.8(?:;|")/)
+})
+
 test("settings sections form a vertical list with focus on the selected entry", () => {
   const html = renderSettings("reading")
   const tablist = html.match(/<div class="settings-tabs"[^>]*>/)?.[0]

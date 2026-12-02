@@ -122,11 +122,14 @@ export function ArticleActions({ article, onDelete, onRegenerate, onEdit, onExpo
         trigger.current.focus({ preventScroll: true })
       } else if (bookshelf?.isConnected) {
         const next = neighbors.find(element => element?.isConnected && element !== row)?.querySelector<HTMLButtonElement>(".shelf-article-link")
-        const filter = bookshelf.querySelector<HTMLButtonElement>(".shelf-star-filter[aria-pressed='true']")
-          ?? bookshelf.querySelector<HTMLButtonElement>(".shelf-select-trigger[data-active='true']")
-          ?? bookshelf.querySelector<HTMLButtonElement>(".shelf-select-trigger")
-          ?? bookshelf.querySelector<HTMLButtonElement>(".bookshelf-title button")
-        ;(next ?? filter)?.focus()
+        const fallback = [
+          bookshelf.querySelector<HTMLButtonElement>(".shelf-star-filter[aria-pressed='true']"),
+          ...bookshelf.querySelectorAll<HTMLButtonElement>(".shelf-select-trigger[data-active='true']"),
+          ...bookshelf.querySelectorAll<HTMLButtonElement>(".shelf-select-trigger"),
+          bookshelf.previousElementSibling?.querySelector<HTMLButtonElement>(".library-nav-channels [aria-pressed='true']"),
+          bookshelf.querySelector<HTMLButtonElement>(".bookshelf-create"),
+        ].find(button => button?.getClientRects().length)
+        ;(next ?? fallback)?.focus()
       }
     })
   }
@@ -240,6 +243,19 @@ export function ArticleActions({ article, onDelete, onRegenerate, onEdit, onExpo
   )
 }
 
+function ArticleStatus({ article }: { article: Article }) {
+  const { isRead, isStarred } = articleState(article)
+  if (!isRead && !isStarred) return null
+  return <span className="shelf-article-status">
+    {isRead && <span className="shelf-status-read" role="img" aria-label={tr("Read")} title={tr("Read")}>
+      <CircleCheck size={14} aria-hidden="true" />
+    </span>}
+    {isStarred && <span className="shelf-status-star" role="img" aria-label={tr("Starred")} title={tr("Starred")}>
+      <Star size={13} fill="currentColor" aria-hidden="true" />
+    </span>}
+  </span>
+}
+
 function ArticleRow({ article, selected, onRead, onDelete, onRegenerate, onStateChange, onEdit, onExportMarkdown }: {
   article: Article
   selected: boolean
@@ -250,7 +266,6 @@ function ArticleRow({ article, selected, onRead, onDelete, onRegenerate, onState
   onEdit?: (article: Article) => void
   onExportMarkdown?: (article: Article) => void
 }) {
-  const { isRead, isStarred } = articleState(article)
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
   return (
     <li className="shelf-row" data-platform={article.platform} data-article-id={article.id} data-selected={selected}
@@ -267,14 +282,7 @@ function ArticleRow({ article, selected, onRead, onDelete, onRegenerate, onState
         <span className="shelf-article-info">
           <span className="shelf-article-heading">
             <span className="shelf-article-title" title={article.title}>{article.title}</span>
-            {(isRead || isStarred) && <span className="shelf-article-status">
-              {isRead && <span className="shelf-status-read" role="img" aria-label={tr("Read")} title={tr("Read")}>
-                <CircleCheck size={14} aria-hidden="true" />
-              </span>}
-              {isStarred && <span className="shelf-status-star" role="img" aria-label={tr("Starred")} title={tr("Starred")}>
-                <Star size={13} fill="currentColor" aria-hidden="true" />
-              </span>}
-            </span>}
+            <ArticleStatus article={article} />
           </span>
           <span className="shelf-article-meta">
             <SourceDetails {...article} compact />
@@ -316,6 +324,7 @@ export function ArticleCard({ article, onRead, onDelete, onRegenerate, onStateCh
       </button>
       <div className="article-card-footer">
         <ArticleUpdatedAt value={article.updatedAt} />
+        <ArticleStatus article={article} />
         <ArticleActions article={article} onDelete={onDelete} onRegenerate={onRegenerate} onEdit={onEdit}
           onExportMarkdown={onExportMarkdown} onStateChange={onStateChange}
           contextMenu={contextMenu} onContextMenuClose={() => setContextMenu(null)} />
@@ -410,19 +419,30 @@ export function Bookshelf({
           <span>{tr("Starred")}</span>
           <span className="library-nav-count">{counts.starred}</span>
         </button>
+        <div className="library-nav-channels" role="group" aria-labelledby="library-channels-label">
+          <div className="library-nav-label" id="library-channels-label">{tr("Channels")}</div>
+          {channelOptions.map(option => <button className="library-nav-item" key={option.key} type="button"
+            aria-pressed={filters.platform === option.key} disabled={option.count === 0 && filters.platform !== option.key}
+            onClick={() => onFilters({ ...filters, platform: option.key })}>
+            <span className="shelf-select-icon" aria-hidden="true">{option.icon}</span>
+            <span>{option.label}</span>
+            <span className="library-nav-count">{option.count}</span>
+          </button>)}
+        </div>
       </nav>
       <section className="bookshelf-page" id="bookshelf-pane" aria-labelledby="bookshelf-title">
         <div className="bookshelf-controls">
           <header className="bookshelf-title">
             <h1 id="bookshelf-title">{tr("Library")}</h1>
-            <button className="primary" type="button" onClick={onCreate}><Plus size={16} aria-hidden="true" />{tr("New article")}</button>
+            <button className="primary bookshelf-create" type="button" title={tr("New article")} aria-label={tr("New article")}
+              onClick={onCreate}><Plus size={16} aria-hidden="true" /><span>{tr("New article")}</span></button>
           </header>
           {library && library.articles.length > 0 && <div className="shelf-toolbar">
             <div className="shelf-filters" role="group" aria-label={tr("Filter articles")}>
               <div className="shelf-read-filter"><ShelfSelect label={tr("Reading status")} value={filters.read} options={readOptions}
                 onChange={read => onFilters({ ...filters, read })} /></div>
-              <ShelfSelect label={tr("Channel")} value={filters.platform} options={channelOptions}
-                onChange={platform => onFilters({ ...filters, platform })} />
+              <div className="shelf-channel-filter"><ShelfSelect label={tr("Channel")} value={filters.platform} options={channelOptions}
+                onChange={platform => onFilters({ ...filters, platform })} /></div>
               <button className="shelf-star-filter" type="button" aria-pressed={filters.starred} title={tr("Starred")}
                 onClick={() => onFilters({ ...filters, starred: !filters.starred })}>
                 <Star size={14} aria-hidden="true" fill={filters.starred ? "currentColor" : "none"} />

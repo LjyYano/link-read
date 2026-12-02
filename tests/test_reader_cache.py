@@ -44,16 +44,20 @@ def test_repeat_reader_reuses_validated_materialization_without_parsing_or_writi
     assert prepared["readingKey"] and len(prepared["revision"]) == 20
 
 
-@pytest.mark.parametrize("change", ["transcript", "metadata", "reading-state", "shownotes", "template", "license"])
+@pytest.mark.parametrize("change", [
+    "transcript", "metadata", "reading-state", "shownotes",
+    "reader.html", "reader.js", "mindmap.css", "quote-card.html", "js-yaml.LICENSE.txt",
+])
 def test_reader_invalidates_actual_inputs_and_implementation(tmp_path, monkeypatch, change):
     article = archive(tmp_path)
-    if change == "license":
+    asset = None
+    if "." in change:
         resources = tmp_path / "shipped-resources"
         resources.mkdir()
-        license_file = resources / "js-yaml.LICENSE.txt"
-        license_file.write_text("Original third-party notice", encoding="utf-8")
+        asset = resources / change
+        asset.write_text("Original asset", encoding="utf-8")
         monkeypatch.setattr(reader_cache, "files", lambda _: resources)
-        # Model a fresh process after a license-only asset update in a frozen build.
+        # Model fresh processes before and after an asset-only update in a frozen build.
         monkeypatch.setattr(reader_cache, "implementation_signature", reader_cache.implementation_signature.__wrapped__)
     first = desktop._prepared_reader(article)
     if change == "transcript":
@@ -70,16 +74,14 @@ def test_reader_invalidates_actual_inputs_and_implementation(tmp_path, monkeypat
         raw = desktop.load_transcript(article.with_name("transcript.json"))
         article.with_name(".source-metadata.json").write_text(json.dumps({"version": 1,
             "sourceKey": _source_key(raw), "description": "New source description", "descriptionFormat": "text"}))
-    elif change == "license":
-        license_file.write_text("Updated third-party notice", encoding="utf-8")
-    else:
-        monkeypatch.setattr(reader_cache, "implementation_signature", lambda: "updated-renderer")
+    elif asset is not None:
+        asset.write_text("Updated asset", encoding="utf-8")
     calls = []
     original = desktop.render_html
     monkeypatch.setattr(desktop, "render_html", lambda *a, **kw: (calls.append(True), original(*a, **kw))[1])
     current = desktop._prepared_reader(article)
     assert calls == [True]
-    if change not in {"template", "license"}:
+    if asset is None:
         assert current["revision"] != first["revision"]
     assert desktop._prepared_reader(article) == current
     assert calls == [True]

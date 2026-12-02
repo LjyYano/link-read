@@ -104,6 +104,12 @@ async def open_app(browser, *, hold=False, missing_tool=False, missing_key=False
     return context, page, errors, confirmations
 
 
+async def close_app(context):
+    # Reader routes consult the parent page, which must remain open until they finish.
+    await context.unroute_all(behavior="wait")
+    await context.close()
+
+
 async def count_calls(page, command):
     return await page.evaluate('command=>window.readingRefinementsFixture.calls.filter(call=>call.command===command).length', command)
 
@@ -140,7 +146,7 @@ async def verify_saved_source(browser):
     assert not confirmations
     assert not errors, errors
     RESULTS.append({'check': 'An archived source opens without AI configuration even after an explicit blocked-source result; duplicate submission does not regenerate or ask for replacement'})
-    await context.close()
+    await close_app(context)
 
 
 async def verify_lookup_races_and_tasks(browser):
@@ -186,7 +192,7 @@ async def verify_lookup_races_and_tasks(browser):
     assert not confirmations
     assert not errors, errors
     RESULTS.append({'check': 'Late lookup and submit responses cannot open the old input or block a new input; an existing task is focused without requeueing; completion during lookup rechecks and opens the finished archive'})
-    await context.close()
+    await close_app(context)
 
 
 async def verify_read_during_regeneration(browser):
@@ -223,7 +229,7 @@ async def verify_read_during_regeneration(browser):
     await page.wait_for_function("window.readingRefinementsFixture.calls.filter(call=>call.command==='generate').length===2")
     assert not errors, errors
     RESULTS.append({'check': 'Regeneration in Home and Reader is explicit; the old iframe stays loaded until the reader opens the replacement; another regeneration stays in the Reader'})
-    await context.close()
+    await close_app(context)
 
 
 async def verify_setup_entry(browser):
@@ -238,7 +244,7 @@ async def verify_setup_entry(browser):
         await expect(link).to_have_value(SOURCE_B)
         assert await count_calls(page, 'generate') == 0
         assert not errors, errors
-        await context.close()
+        await close_app(context)
     RESULTS.append({'check': 'Missing Codex path, Claude key and API URL open focused setup with the original draft retained'})
 
 
@@ -277,6 +283,12 @@ async def verify_library_panes(browser):
     assert await count_calls(page, 'update_article_state') == 0
 
     trigger = page.locator('.shelf-overflow-button').nth(7)
+    await page.mouse.move(0, 0)
+    await search.focus()
+    await expect(trigger).to_have_css('opacity', '0')
+    await links.nth(7).focus()
+    await expect(trigger).to_have_css('opacity', '1')
+    await expect(trigger).to_have_css('pointer-events', 'auto')
     await trigger.click()
     await expect(page.locator('.shelf-overflow-panel')).to_be_visible()
     await page.keyboard.press('Escape')
@@ -308,8 +320,51 @@ async def verify_library_panes(browser):
     await expect(links.nth(7)).to_be_focused()
     assert await scroll.evaluate('(el) => el.scrollTop') > 300
     assert not errors, errors
-    await context.close()
+    await close_app(context)
     RESULTS.append({'check': 'Library panes resize and collapse, retain the list/filter and focus, and open articles without marking them read'})
+
+
+async def verify_channel_navigation(browser):
+    rows = [
+        {**article(), 'isRead': True},
+        {**article('qa-local', '本地字幕示例', None), 'platform': 'local', 'isStarred': False},
+    ]
+    context, page, errors, _ = await open_app(browser, library_articles=rows)
+    status = page.locator('.article-card').first.locator('.article-card-footer')
+    await expect(status.get_by_role('img', name='已读')).to_be_visible()
+    await expect(status.get_by_role('img', name='已收藏')).to_be_visible()
+    await page.get_by_role('button', name='查看书架', exact=True).click()
+    channels = page.locator('.library-nav-channels')
+    all_channels = channels.get_by_role('button').first
+    youtube = channels.get_by_role('button', name='YouTube 1', exact=True)
+    local = channels.get_by_role('button').last
+    await expect(channels.get_by_role('button')).to_have_count(5)
+    await expect(all_channels).to_have_attribute('aria-pressed', 'true')
+    await expect(all_channels.locator('.library-nav-count')).to_have_text('2')
+    await expect(channels.get_by_role('button').nth(2)).to_be_disabled()
+    await expect(page.locator('.shelf-filters')).to_be_hidden()
+    await youtube.click()
+    await expect(youtube).to_have_attribute('aria-pressed', 'true')
+    await expect(page.locator('.shelf-row')).to_have_count(1)
+    await local.click()
+    await expect(page.locator('.shelf-article-title')).to_have_text(rows[1]['title'])
+    await all_channels.click()
+    await page.locator('.shelf-article-link').first.click()
+    await expect(page.locator('.bookshelf-create')).to_have_accessible_name('新建文章')
+    await expect(page.locator('.bookshelf-create > span')).to_be_hidden()
+    await expect(page.locator('.bookshelf-controls')).to_have_css('border-bottom-width', '1px')
+    await page.set_viewport_size({'width': 1060, 'height': 640})
+    await expect(channels).to_be_hidden()
+    await expect(page.locator('.shelf-channel-filter')).to_be_visible()
+    await page.set_viewport_size({'width': 740, 'height': 640})
+    await expect(page.locator('.bookshelf-page')).to_be_hidden()
+    await expect(page.locator('.desktop-reader-frame')).to_be_visible()
+    await page.locator('.desktop-reader-back').click()
+    await expect(page.locator('.shelf-channel-filter')).to_be_visible()
+    await expect(page.locator('.bookshelf-create > span')).to_be_visible()
+    assert not errors, errors
+    await close_app(context)
+    RESULTS.append({'check': 'Wide channels show live counts, filter rows, and collapse the toolbar controls; narrower layouts expose the dropdown'})
 
 
 async def verify_details_and_export(browser):
@@ -415,7 +470,7 @@ async def verify_details_and_export(browser):
     assert not errors, errors
     RESULTS.append({'check': 'Metadata save failures retain draft and old UI; successful title/category edits update search, reader and export; reset sends null; reader position and flags survive refresh; Escape consumes only the dialog and returns focus'})
     RESULTS.append({'check': 'Both Library and reader use Markdown scope options; default readable has no timestamp appendix, Full note can add it, save cancellation/error keeps options, and HTML/explicit transcript printing retain their paths'})
-    await context.close()
+    await close_app(context)
 
 
 async def verify_dark_narrow(browser):
@@ -437,7 +492,7 @@ async def verify_dark_narrow(browser):
     await page.screenshot(path=str(OUT / f'{ENGINE}-markdown-export-dark-narrow.png'))
     assert not errors, errors
     RESULTS.append({'check': 'Metadata and export dialogs fit a 740px dark viewport without horizontal overflow'})
-    await context.close()
+    await close_app(context)
 
 
 async def verify_local_subtitle_source_link(browser):
@@ -505,36 +560,33 @@ async def verify_local_subtitle_source_link(browser):
     assert not errors, errors
     RESULTS.append({'check': 'Local subtitle link previews the current title and cover before saving, preserves manual titles and ignores stale responses'})
     RESULTS.append({'check': 'Local subtitle link saves and reloads a cover and title, retains the draft on failure, and can be cleared'})
-    await context.close()
+    await close_app(context)
 
 
 async def verify_menu_and_updates(browser):
     context, page, errors, _ = await open_app(browser, native_menu=True)
-    update = page.get_by_role('dialog', name='LinkRead 0.2.0 可用', exact=True)
-    await expect(update).to_be_visible()
-    await expect(update.get_by_role('status')).to_contain_text('当前版本 0.1.0')
-    assert await count_calls(page, 'check_app_update') == 1
-    await update.get_by_role('button', name='稍后', exact=True).click()
-    await expect(update).to_have_count(0)
-    assert await count_calls(page, 'install_app_update') == 0
+    update = page.get_by_role('dialog', name='发现新版本 LinkRead 0.2.0', exact=True)
+    await page.wait_for_function("window.readingRefinementsFixture.calls.some(call=>call.command==='check_app_update')")
+    await expect(update).to_be_hidden()
 
     await page.evaluate("window.readingRefinementsFixture.onMenu({payload:'open-settings'})")
     await expect(page.get_by_role('heading', name='设置', exact=True)).to_be_visible()
     await page.evaluate("window.readingRefinementsFixture.onMenu({payload:'check-updates'})")
     await expect(update).to_be_visible()
-    await update.get_by_role('button', name='下载并安装', exact=True).click()
-    await expect(update.get_by_role('alert')).to_have_text('无法下载或验证更新，请重试。')
+    await expect(update).to_contain_text('当前版本 0.1.0')
+    await update.get_by_role('button', name='下载更新', exact=True).click()
+    await expect(update.get_by_role('alert')).to_have_text('无法下载或验证更新，请检查网络后重试。')
     assert await page.evaluate("""window.readingRefinementsFixture.calls.find(call =>
-        call.command === 'install_app_update').args.version === '0.2.0'""")
+        call.command === 'download_app_update').args.version === '0.2.0'""")
+    assert await count_calls(page, 'install_app_update') == 0
     await update.get_by_role('button', name='稍后', exact=True).click()
 
     await page.evaluate("""window.readingRefinementsFixture.updateResult = {status:'current', currentVersion:'0.1.0'};
         window.readingRefinementsFixture.onMenu({payload:'check-updates'})""")
-    await expect(page.get_by_role('dialog', name='检查更新', exact=True).get_by_role('status')).to_have_text(
-        'LinkRead 0.1.0 已是最新版本。')
+    await expect(page.get_by_role('dialog').get_by_role('status')).to_have_text('LinkRead 0.1.0 是当前的最新版本。')
     assert not errors, errors
-    RESULTS.append({'check': 'The app menu opens settings, update checks prompt restarts only after confirmation, and failed downloads can be dismissed'})
-    await context.close()
+    RESULTS.append({'check': 'The app menu opens settings and checks for updates, background checks stay quiet, and failed downloads can be dismissed without installing'})
+    await close_app(context)
 
 
 async def main():
@@ -548,6 +600,7 @@ async def main():
             await verify_read_during_regeneration(browser)
             await verify_details_and_export(browser)
             await verify_library_panes(browser)
+            await verify_channel_navigation(browser)
             await verify_local_subtitle_source_link(browser)
             await verify_menu_and_updates(browser)
             await verify_dark_narrow(browser)

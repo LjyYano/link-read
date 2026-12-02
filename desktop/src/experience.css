@@ -27,6 +27,14 @@
   overflow: hidden;
   border-radius: var(--radius-md);
 }
+.article-card-media::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--line);
+  pointer-events: none;
+}
 .article-card-media > .shelf-cover { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; border: 0; border-radius: 0; }
 .article-card-media .shelf-cover[data-platform="apple_podcasts"] > img { background: transparent; }
 .article-card-media .shelf-cover > .cover-backdrop { object-fit: cover; filter: blur(18px); transform: scale(1.2); opacity: 0.54; }
@@ -46,9 +54,12 @@
 .article-card-link:hover .article-card-title { color: var(--accent-dark); }
 .article-card .shelf-source { gap: 5px; }
 .article-card-footer { display: flex; gap: 8px; align-items: center; padding: 0 2px; margin-top: auto; }
+.article-card-footer .shelf-article-status { padding-top: 0; }
 .article-card-footer .shelf-overflow { margin-inline-start: auto; }
 .article-card .shelf-overflow-panel { inset-block: auto calc(100% + 5px); z-index: 15; }
-.article-card .shelf-overflow-button { width: 28px; min-height: 28px; }
+.article-card .shelf-overflow-button { width: 28px; min-height: 28px; opacity: 0.45; }
+.article-card:is(:hover, :focus-within) .shelf-overflow-button,
+.article-card .shelf-overflow-button[aria-expanded="true"] { opacity: 1; }
 
 .home-tasks { margin-top: 22px; }
 .task-list { list-style: none; display: grid; gap: 12px; margin: 0; padding: 0; }

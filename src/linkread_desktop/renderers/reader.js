@@ -16,22 +16,29 @@ function revealSelectedTab(){
   if(tab.left<list.left)tabList.scrollLeft+=tab.left-list.left;
   else if(tab.right>list.right)tabList.scrollLeft+=tab.right-list.right;
 }
-function updateTabArrows(){
-  const overflow=tabList.scrollWidth>tabStrip.clientWidth+1;
-  tabsLeft.hidden=tabsRight.hidden=!overflow;
+function updateTabArrowAvailability(){
   tabsLeft.disabled=tabList.scrollLeft<=1;
   tabsRight.disabled=tabList.scrollLeft+tabList.clientWidth>=tabList.scrollWidth-1;
 }
-function fitTabs(){updateTabArrows();revealSelectedTab();updateTabArrows();}
+function fitTabs(){
+  // The strip includes both arrows, so its width is the space the tabs would have without them.
+  const available=tabStrip.clientWidth;
+  tabList.classList.remove('is-compact');
+  if(tabList.scrollWidth>available+1)tabList.classList.add('is-compact');
+  const overflow=tabList.scrollWidth>available+1;
+  tabsLeft.hidden=tabsRight.hidden=!overflow;
+  revealSelectedTab();
+  updateTabArrowAvailability();
+}
 if(tabStrip&&tabList&&tabsLeft&&tabsRight){
-  tabList.addEventListener('scroll',updateTabArrows,{passive:true});
+  tabList.addEventListener('scroll',updateTabArrowAvailability,{passive:true});
   tabsLeft.addEventListener('click',()=>tabList.scrollBy({left:-tabList.clientWidth*.75,behavior:smooth()}));
   tabsRight.addEventListener('click',()=>tabList.scrollBy({left:tabList.clientWidth*.75,behavior:smooth()}));
   window.addEventListener('resize',fitTabs);
   document.fonts?.ready.then(fitTabs);
   fitTabs();
 }
-function showTab(name,changeHash=true,restorePosition=true){navigationVersion++;if(!tabNames.includes(name))name='transcript';readingPosition?.beforeTab();activeTab=name;$$('.tab').forEach(b=>{const v=b.dataset.tab===name;b.classList.toggle('active',v);b.setAttribute('aria-selected',String(v));b.tabIndex=v?0:-1});$$('.panel').forEach(p=>{const v=p.dataset.panel===name;p.classList.toggle('active',v);p.hidden=!v});syncContents();if(tabList)revealSelectedTab();if(changeHash){if(readingPosition)readingPosition.updateHash(name);else history.replaceState(null,'','#'+name)}readingPosition?.afterTab(name,restorePosition);if(name==='keywords')requestAnimationFrame(layoutKeywords);}
+function showTab(name,changeHash=true,restorePosition=true){navigationVersion++;if(!tabNames.includes(name))name='transcript';readingPosition?.beforeTab();activeTab=name;$$('.tab').forEach(b=>{const v=b.dataset.tab===name;b.classList.toggle('active',v);b.setAttribute('aria-selected',String(v));b.tabIndex=v?0:-1});$$('.panel').forEach(p=>{const v=p.dataset.panel===name;p.classList.toggle('active',v);p.hidden=!v});syncContents();fitTabs();if(changeHash){if(readingPosition)readingPosition.updateHash(name);else history.replaceState(null,'','#'+name)}readingPosition?.afterTab(name,restorePosition);if(name==='keywords')requestAnimationFrame(layoutKeywords);}
 function applyHash(initial=false){
   const hash=location.hash.slice(1);
   if(initial&&(!hash||readingPosition?.ownHash(hash)))return false;
@@ -150,7 +157,6 @@ function syncContents(){
   if(!contentsTool)return;
   if(activeTab!=='transcript')closePopover(contentsToggle,contentsPanel);
   contentsTool.hidden=activeTab!=='transcript';
-  fitTabs();
 }
 for(const [triggerId,panelId]of popovers){
   const button=$(triggerId),panel=$(panelId);

@@ -120,6 +120,43 @@ const measure = page => page.evaluate(selector => {
 const scrollTop = page => page.evaluate(selector => document.querySelector(selector).scrollTop, scroller)
 const scrollToEnd = page => page.evaluate(selector => { const el = document.querySelector(selector); el.scrollTop = el.scrollHeight }, scroller)
 
+async function verifyDarkControls() {
+  const app = await openApp({ width: 1710, height: 1074, scheme: 'dark', init: { theme: 'dark' } })
+  const { page } = app
+  const brightness = color => color.match(/\d+/g).slice(0, 3).reduce((sum, channel) => sum + Number(channel), 0)
+  const checkElevation = ({ track, thumb }) =>
+    assert.ok(brightness(thumb) > brightness(track), `the selected pill ${thumb} should sit above the track ${track}`)
+  try {
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
+    checkElevation(await page.locator('.titlebar-segmented').evaluate(el => ({
+      track: getComputedStyle(el).backgroundColor,
+      thumb: getComputedStyle(el.querySelector('.is-active')).backgroundColor,
+    })))
+    await openSettings(page)
+    await page.click('#settings-tab-reading')
+    const tracks = await page.locator('#settings-panel-reading .settings-toggle').evaluateAll(controls => controls.map(control => {
+      const checked = control.checked
+      const onColor = getComputedStyle(control).backgroundColor
+      control.checked = false
+      const offColor = getComputedStyle(control).backgroundColor
+      control.checked = checked
+      return { checked, onColor, offColor }
+    }))
+    assert.equal(tracks.length, 2)
+    for (const { checked, onColor, offColor } of tracks) {
+      assert.equal(checked, true)
+      assert.equal(onColor, 'rgb(10, 132, 255)')
+      assert.notEqual(offColor, onColor)
+    }
+    const segments = await page.locator('#settings-panel-reading .settings-segmented').evaluateAll(controls => controls.map(control => ({
+      track: getComputedStyle(control).backgroundColor,
+      thumb: getComputedStyle(control.querySelector('.is-selected')).backgroundColor,
+    })))
+    assert.ok(segments.length > 0)
+    segments.forEach(checkElevation)
+  } finally { await closeApp(app) }
+}
+
 async function insideScroller(page, selector) {
   // A tall popover may open below the fold; the scroller must be able to reveal all of it,
   // without ever needing to scroll sideways.
@@ -625,6 +662,7 @@ async function screenshots() {
 }
 
 try {
+  await check('Dark switches use accent and selected segments sit above their tracks', verifyDarkControls)
   await layoutChecks('720×580', { width: 720, height: 580, init: { asrEnabled: true } })
   await layoutChecks('1060×640 dark', { width: 1060, height: 640, scheme: 'dark', init: { theme: 'dark', asrEnabled: true } })
   await layoutChecks('1440×900', { width: 1440, height: 900, init: { asrEnabled: true } })

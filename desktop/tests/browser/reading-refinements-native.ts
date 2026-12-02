@@ -73,7 +73,11 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
   fixture.calls.push({ command, args: clone({ ...args, ...(args.progress ? { progress: 'test-channel' } : {}) }) })
   let result: any
   if (command === 'set_ui_language') result = null
+  else if (command === 'get_app_update_info') result = { currentVersion: '0.1.0', configured: true, readyUpdate: null }
+  else if (command === 'load_preferences') result = { version: 1, updates: { autoCheck: true, autoDownload: false } }
+  else if (command === 'sync_menu_context') result = null
   else if (command === 'check_app_update') result = clone(fixture.updateResult)
+  else if (command === 'download_app_update') throw 'update_download_failed'
   else if (command === 'install_app_update') throw 'update_download_failed'
   else if (command === 'load_task_journal') result = clone(fixture.journal)
   else if (command === 'save_task_journal') { fixture.journal = clone(args.journal); result = null }

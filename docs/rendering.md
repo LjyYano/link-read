@@ -38,7 +38,7 @@ count = build_site(source_path, output_dir)
 
 ## 静态站和旧仓库的关系
 
-模板取自 `LjyYano/html-library` 的 `bca81c0`，保留两个页面的原版 CSS。
+模板取自 `LjyYano/html-library` 的 `bca81c0`。静态书架首页保留原版 CSS，阅读页样式随桌面阅读体验更新。
 
 - `home.html` 取自 [`scripts/build.py` 的 `render_home`](https://github.com/LjyYano/html-library/blob/bca81c0d07a2849c154b3f621cfc92e32df5468b/scripts/build.py#L84)。文章地址使用本地 `pages/<slug>/index.html`，搜索元数据存入 `application/json` 数据块。
 - `reader.html`、`reader.js` 和金句卡片样式取自 [《查理·芒格》文章页](https://github.com/LjyYano/html-library/blob/bca81c0d07a2849c154b3f621cfc92e32df5468b/pages/charlie-munger-etf-trap/index.html)。摘要沿用导语、主题行和可选来源说明，桌面与移动端目录和正文标题使用相同序号。

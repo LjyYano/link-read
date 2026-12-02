@@ -1,17 +1,27 @@
 .settings-page {
   --settings-success: var(--success);
   --settings-sidebar-width: 216px;
-  --settings-sidebar-bg: #e9e9eb;
+  --settings-sidebar-bg: var(--surface-subtle);
   --settings-content-max: 800px;
+  --settings-inset: 28px;
   height: 100%;
   min-width: 0;
   display: grid;
   grid-template-columns: var(--settings-sidebar-width) minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
 }
-[data-theme="dark"] .settings-page { --settings-sidebar-bg: #26262a; }
 
-.settings-heading { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 10px; padding: 24px 28px 0; }
+.settings-heading {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: calc(var(--settings-content-max) + 2 * var(--settings-inset));
+  margin-inline: auto;
+  padding: 24px var(--settings-inset) 0;
+}
 .settings-heading h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.025em; }
 .settings-heading .settings-back { width: 32px; min-height: 32px; margin-inline-start: -6px; }
 /* Fixed column: the list of sections never moves with the content. */
@@ -74,12 +84,12 @@
   grid-row: 2;
   display: flex;
   flex-direction: column;
-  align-items: start;
+  align-items: center;
   gap: 16px;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 24px 28px 36px;
+  padding: 24px var(--settings-inset) 36px;
 }
 .settings-form > * { width: 100%; max-width: var(--settings-content-max); }
 .settings-form [role="tabpanel"][hidden] { display: none; }
@@ -111,7 +121,7 @@
   margin: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--surface);
+  background: var(--segment-track);
 }
 .settings-segmented {
   display: grid;
@@ -139,7 +149,7 @@
 .settings-segmented label:hover:not(.is-selected) { color: var(--ink); }
 .settings-segmented label.is-selected {
   color: var(--ink);
-  background: var(--paper);
+  background: var(--segment-thumb);
   font-weight: 600;
   box-shadow: var(--shadow-segment);
 }
@@ -504,22 +514,26 @@
 
 .reading-segmented-wide { max-width: 440px; }
 .reading-preview-card {
+  --preview-surface: #f5f5f7;
+  --preview-line: #e5e5ea;
   padding: 16px 18px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--preview-line);
   border-radius: var(--radius-md);
   background: #ffffff;
   color: #1d1d1f;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 .reading-preview-card[data-preview-theme="sepia"] {
+  --preview-surface: #efe7d7;
+  --preview-line: #e3d9c6;
   background: #f8f3e8;
   color: #2c251d;
-  border-color: #e3d9c6;
 }
 .reading-preview-card[data-preview-theme="dark"] {
+  --preview-surface: #262629;
+  --preview-line: #323236;
   background: #1c1c1e;
   color: #f5f5f7;
-  border-color: #323236;
 }
 .reading-preview-inner {
   margin: 0 auto;
@@ -538,9 +552,9 @@
   width: 56px;
   height: 32px;
   flex: 0 0 56px;
-  border-radius: 6px;
-  background: linear-gradient(135deg, #2d66c8 0%, #6d55b8 100%);
-  opacity: 0.88;
+  border-radius: var(--radius-xs);
+  background: var(--preview-surface);
+  border: 1px solid var(--preview-line);
 }
 .reading-preview-title {
   font-size: 14px;
@@ -731,7 +745,8 @@
 .settings-action-buttons .primary { min-height: 36px; min-width: 100px; padding-inline: 16px; }
 
 @media (max-width: 916px) {
-  .settings-form { padding: 20px 20px 28px; }
+  .settings-page { --settings-inset: 20px; }
+  .settings-form { padding-block: 20px 28px; }
   .settings-card { padding: 18px; }
   .settings-card-header { flex-wrap: wrap; gap: 14px; }
   .ai-split { grid-template-columns: minmax(0, 1fr); gap: 14px; }
@@ -744,7 +759,8 @@
 }
 
 @media (max-width: 776px) {
-  .settings-form { padding: 18px 14px 24px; }
+  .settings-page { --settings-inset: 14px; }
+  .settings-form { padding-block: 18px 24px; }
   .settings-segmented { max-width: none; }
   .settings-card { padding: 16px; }
   .settings-field { grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -761,7 +777,7 @@
   .settings-action-buttons .primary { min-width: 92px; padding-inline: 12px; }
 }
 
-[data-theme="dark"] .settings-toggle { background: rgba(161, 161, 166, 0.34); }
+[data-theme="dark"] .settings-toggle:not(:checked) { background: rgba(161, 161, 166, 0.34); }
 [data-theme="dark"] .settings-error,
 [data-theme="dark"] .settings-load-error { border-color: rgba(255, 105, 97, 0.36); background: rgba(255, 105, 97, 0.08); }
 

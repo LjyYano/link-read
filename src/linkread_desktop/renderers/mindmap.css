@@ -1,22 +1,20 @@
 #panel-mindmap{max-width:880px;padding:20px 28px 40px}
 .mindmap-wrap{
-  background:linear-gradient(135deg,#f6f4ff 0%,#edeaff 100%);
-  border-radius:var(--radius-md,8px);
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:12px;
   padding:58px 8px 32px;
   overflow:hidden;
   height:620px;
   position:relative;
 }
-[data-theme="dark"] .mindmap-wrap{
-  background:linear-gradient(135deg,#16131f 0%,#0f0d18 100%);
-}
-.mindmap-wrap .markmap{width:100%;height:100%}
+.mindmap-wrap .markmap{display:block;width:100%;height:100%;--markmap-text-color:var(--fg)}
 
 /* Keep navigation separate from the map; all controls work offline. */
 .mindmap-controls{position:absolute;top:14px;left:14px;right:14px;z-index:5;display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 #panel-mindmap .mindmap-controls button{position:static;display:inline-flex;align-items:center;gap:6px;background:var(--bg,#fff);color:var(--muted,#787774);border:1px solid var(--line,#e9e9e7);border-radius:6px;padding:6px 10px;font-size:11px;font-weight:550;line-height:1.45;cursor:pointer;box-shadow:none}
 #panel-mindmap .mindmap-controls button:hover{background:var(--surface,#f7f7f5);color:var(--fg)}
-#panel-mindmap .mindmap-controls button[aria-pressed=true]{color:var(--fg);border-color:#b9a5f6;background:var(--surface)}
+#panel-mindmap .mindmap-controls button[aria-pressed=true]{color:var(--fg);border-color:var(--accent);background:var(--tint)}
 #panel-mindmap .mindmap-controls button:focus-visible{outline:2px solid var(--accent,#2383e2);outline-offset:2px}
 #panel-mindmap .mindmap-controls .mindmap-fullscreen-btn{margin-left:auto}
 .yano-fallback-node text{fill:var(--fg);font-family:var(--font);font-size:14px}.yano-fallback-toggle{cursor:pointer}.yano-fallback-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
@@ -34,5 +32,5 @@
 }
 body.mindmap-fullscreen-open{overflow:hidden!important}
 
-[data-theme="dark"] .mindmap-wrap .markmap{--markmap-text-color:#ffffff;--markmap-circle-open-bg:#666;--markmap-code-bg:#2a2a2a;--markmap-code-color:#ddd}
+[data-theme="dark"] .mindmap-wrap .markmap{--markmap-circle-open-bg:var(--muted);--markmap-code-bg:var(--bg);--markmap-code-color:var(--fg)}
 @media(max-width:860px){#panel-mindmap{padding:16px 0 32px}.mindmap-wrap{height:560px}.mindmap-controls{left:8px;right:8px;gap:4px}#panel-mindmap .mindmap-controls button{padding:6px 7px;font-size:10px}}

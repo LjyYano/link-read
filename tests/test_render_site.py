@@ -156,15 +156,10 @@ def test_large_document_not_truncated():
     assert 'id="panel-raw"' not in html
 
 
-def test_stylesheets_match_html_library_source():
-    # html-library bca81c0, pages/charlie-munger-etf-trap/index.html and scripts/build.py.
-    pages = [
-        (render_html(make_doc()), '61dcf57ae9e4f54cf94db1ee6a534c7e1c53734a67edee7915cd1bf82096a5f8'),
-        (render_home([]), '190cf22b13f77cd31d872186e7bedca4f9ed92c587d6faba3def56eba67509ff'),
-    ]
-    for page, expected in pages:
-        css = re.search(r'<style>(.*?)</style>', page, re.S)[1]
-        assert sha256(css.encode('utf-8')).hexdigest() == expected
+def test_static_home_stylesheet_matches_html_library_source():
+    # html-library bca81c0, scripts/build.py.
+    css = re.search(r'<style>(.*?)</style>', render_home([]), re.S)[1]
+    assert sha256(css.encode('utf-8')).hexdigest() == '190cf22b13f77cd31d872186e7bedca4f9ed92c587d6faba3def56eba67509ff'
 
 
 def test_metadata_cannot_inject_a_script_in_article_or_home(tmp_path):

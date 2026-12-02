@@ -65,6 +65,8 @@ def test_quotes_keep_one_timestamp_and_only_real_source_links(platform):
     )])
     markup = render_html(source, extras=ArticleExtras(quotes=cards))
     assert markup.count('00:01–00:02') == 1
+    assert re.search(r'<summary>\s*<div class="anki-card-head">.*?<svg class="anki-disclosure"[^>]*aria-hidden="true"',
+                     markup, re.DOTALL)
     assert '原文上下文</div>' not in markup
     assert 'data-copy-side="back"' in markup and 'data-go-cue="0"' in markup
     assert ('class="small-time quote-source"' in markup) == (platform == 'youtube')

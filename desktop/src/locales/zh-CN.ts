@@ -88,6 +88,7 @@ export const zhCN: Catalog = {
     "Change folder…": "更改文件夹…",
     "Change library location": "更改资料库保存位置",
     "Channel": "渠道",
+    "Channels": "渠道",
     "Check again": "重新检查",
     "Check automatically": "自动检查更新",
     "Check environment": "检查运行环境",
