@@ -93,6 +93,8 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
   }
   else if (command === 'check_source') result = { source: args.source, status: 'blocked', code: 'protected_media',
     message: 'This source is currently unavailable for transcription.', checkedAt: Date.now() }
+  else if (command === 'download_subtitles') result = { previewId: 'a'.repeat(64), source: args.source, sourceKey: args.source,
+    readingKey: 'qa-subtitle-preview', language: 'en', segmentCount: 36, metadata: metadata(args.source) }
   else if (command === 'check_duplicate') {
     result = duplicate(args.source, args.localFile)
     if (fixture.holdDuplicates) return await new Promise<T>((resolve, reject) => fixture.pendingDuplicates.push({ source: args.source, result, resolve, reject }))
@@ -106,6 +108,7 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
     const article = findArticle(args.id)
     result = { revision: 'reading-refinements-' + (revisions.get(args.id) || 0), readingKey: article.readingKey }
   }
+  else if (command === 'prepare_preview') result = { revision: 'reading-refinements-preview', readingKey: 'qa-subtitle-preview' }
   else if (command === 'article_transcript_path') result = '/fixture/' + args.id + '.json'
   else if (command === 'get_article_details') {
     const article = findArticle(args.id), original: any = originals.get(args.id) || article, value = overrides.get(args.id)

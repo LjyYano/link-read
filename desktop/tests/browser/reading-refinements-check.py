@@ -74,8 +74,11 @@ async def routes(route, *, real_reader=False):
         raise AssertionError('Unexpected external request: ' + route.request.url)
     if parsed.path.startswith('/native/'):
         identity = parsed.path.rsplit('/', 1)[1]
-        row = await route.request.frame.page.evaluate(
-            'id=>window.readingRefinementsFixture.library.find(article=>article.id===id)', identity)
+        if parsed.path.startswith('/native/preview/'):
+            row = {**article('qa-preview', 'A new source'), 'readingKey': 'qa-subtitle-preview'}
+        else:
+            row = await route.request.frame.page.evaluate(
+                'id=>window.readingRefinementsFixture.library.find(article=>article.id===id)', identity)
         if real_reader:
             await route.fulfill(content_type='text/html', body=rendered_reader(row))
             return
@@ -213,10 +216,25 @@ async def verify_lookup_races_and_tasks(browser):
     await expect(page.locator('.home-tasks .task-card-active')).to_have_count(0)
     await page.evaluate('source=>window.readingRefinementsFixture.releaseDuplicate(source)', SOURCE_B)
     await expect(page.locator('.desktop-reader-frame')).to_have_attribute('title', finished['title'])
+    await page.get_by_role('button', name='返回首页', exact=True).click()
+    await page.locator('.titlebar-tasks').click()
+    await page.locator('.task-center-completed .task-center-disclosure').click()
+    completed = page.locator(f'.task-center [data-completed-article="{finished["id"]}"]')
+    await completed.click()
+    await expect(page.locator('.library-navigation')).to_be_visible()
+    await expect(page.locator(f'.shelf-row[data-article-id="{finished["id"]}"] .shelf-article-link')).to_have_attribute('aria-current', 'true')
+    await page.get_by_role('button', name='返回任务', exact=True).click()
+    await expect(completed).to_be_focused()
+    await completed.click()
+    await page.locator('.shelf-row[data-article-id="qa-saved"] .shelf-article-link').click()
+    await page.get_by_role('button', name='返回书架', exact=True).click()
+    await expect(page.locator('.bookshelf-page')).to_be_visible()
+    await expect(page.locator('.task-center')).to_have_count(0)
     assert await count_calls(page, 'generate') == 1
     assert not confirmations
     assert not errors, errors
     RESULTS.append({'check': 'Late lookup and submit responses cannot open the old input or block a new input; an existing task is focused without requeueing; completion during lookup rechecks and opens the finished archive'})
+    RESULTS.append({'check': 'Opening a completed task shows the shared Library panes and returns to the completed task, while switching articles from the shelf returns to Library'})
     await close_app(context)
 
 
@@ -510,6 +528,167 @@ async def verify_focus_tooltip(browser):
         assert not errors, errors
         await close_app(context)
     RESULTS.append({'check': 'English and Chinese Focus Mode exit tooltips fit their full text and 9 px side padding inside the viewport'})
+
+
+async def verify_home_reader_workspace(browser):
+    rows = [{**article(f'qa-home-{index}', f'Round Seven article {index:02d}'), 'isStarred': index % 3 == 0}
+            for index in range(32)]
+    context, page, errors, _ = await open_app(browser, width=1440, library_articles=rows, real_reader=True)
+    await page.set_viewport_size({'width': 1440, 'height': 700})
+    nav = page.locator('.library-navigation')
+    shelf = page.locator('.bookshelf-page')
+    list_viewport = shelf.locator('.bookshelf-scroll')
+    search = shelf.get_by_role('searchbox')
+    starred = nav.locator('.library-nav-filters button').last
+    home = page.locator('.home-viewport')
+    frame = page.locator('.desktop-reader-frame')
+    iframe_title = page.frame_locator('.desktop-reader-frame').get_by_role('heading', level=1)
+    focus = page.locator('.titlebar-focus-mode')
+    back = page.get_by_role('button', name='返回首页', exact=True)
+
+    async def selected_in_view(article):
+        row = shelf.locator(f'[data-article-id="{article["id"]}"]')
+        await expect(row.locator('.shelf-article-link')).to_have_attribute('aria-current', 'true')
+        await expect(row).to_be_in_viewport(ratio=0.99)
+        assert await row.evaluate('''row => {
+          const item = row.getBoundingClientRect();
+          const list = row.closest('.bookshelf-scroll').getBoundingClientRect();
+          return item.top >= list.top - 1 && item.bottom <= list.bottom + 1;
+        }'''), article['title']
+
+    async def quick_open(article):
+        await page.keyboard.press('Control+k')
+        query = page.locator('.quick-open').get_by_role('combobox')
+        await query.fill(article['title'])
+        await expect(page.locator('.quick-open [role="option"]')).to_have_count(1)
+        await query.press('Enter')
+        await expect(frame).to_have_attribute('title', article['title'])
+
+    await page.get_by_role('button', name='查看书架', exact=True).click()
+    await starred.click()
+    await expect(starred).to_have_attribute('aria-pressed', 'true')
+    await search.fill('Stale non-matching search')
+    await expect(shelf.locator('.shelf-row')).to_have_count(0)
+    await nav.get_by_role('button', name='首页', exact=True).click()
+    first = rows[5]
+    card = home.locator(f'[data-article-id="{first["id"]}"] .article-card-link')
+    await card.scroll_into_view_if_needed()
+    home_scroll = await home.evaluate('el => el.scrollTop')
+    assert home_scroll > 0
+    await card.click()
+
+    await expect(frame).to_have_attribute('title', first['title'])
+    await expect(nav).to_be_visible()
+    await expect(shelf).to_be_visible()
+    await expect(search).to_have_value('')
+    await expect(starred).to_have_attribute('aria-pressed', 'false')
+    await selected_in_view(first)
+    await expect(back).to_be_visible()
+    await expect(page.locator('.titlebar-personal-trigger')).to_be_hidden()
+    await expect(nav.locator('.personal-footer .personal-trigger')).to_be_visible()
+    focus_bounds = await focus.bounding_box()
+    assert focus_bounds and focus_bounds['width'] == focus_bounds['height'] == 30
+    assert abs(focus_bounds['x'] + 30 - (1440 - 14)) < .5, focus_bounds
+    await expect(iframe_title).to_have_text(first['title'])
+    session = await iframe_title.evaluate('() => performance.timeOrigin')
+
+    await starred.click()
+    await expect(shelf.locator(f'[data-article-id="{first["id"]}"]')).to_have_count(0)
+    await expect(frame).to_have_attribute('title', first['title'])
+    await starred.click()
+    await search.fill('Round Seven')
+    await list_viewport.evaluate('el => { el.scrollTop = 465 }')
+    shelf_scroll = await list_viewport.evaluate('el => el.scrollTop')
+    await focus.click()
+    await expect(focus).to_have_attribute('aria-pressed', 'true')
+    await expect(nav).to_be_hidden()
+    await expect(shelf).to_be_hidden()
+    await expect(back).to_be_visible()
+    assert await focus.bounding_box() == focus_bounds
+    await page.keyboard.press('Control+Shift+f')
+    await expect(focus).to_have_attribute('aria-pressed', 'false')
+    await expect(nav).to_be_visible()
+    await expect(shelf).to_be_visible()
+    await expect(search).to_have_value('Round Seven')
+    assert await list_viewport.evaluate('el => el.scrollTop') == shelf_scroll
+
+    for width in (1179, 959, 1440):
+        await page.set_viewport_size({'width': width, 'height': 700})
+        if width >= 1180:
+            await expect(nav).to_be_visible()
+        else:
+            await expect(nav).to_be_hidden()
+        if width >= 960:
+            await expect(shelf).to_be_visible()
+            await expect(focus).to_be_visible()
+        else:
+            await expect(shelf).to_be_hidden()
+            await expect(focus).to_be_hidden()
+        await expect(back).to_be_visible()
+        assert await iframe_title.evaluate('() => performance.timeOrigin') == session
+
+    await back.focus()
+    await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+    await page.keyboard.press('Control+Shift+f')
+    await expect(focus).to_have_attribute('aria-pressed', 'true')
+    await page.keyboard.press('Escape')
+    await expect(focus).to_have_attribute('aria-pressed', 'false')
+    await expect(nav).to_be_visible()
+    await expect(shelf).to_be_visible()
+    await expect(search).to_have_value('Round Seven')
+    assert await list_viewport.evaluate('el => el.scrollTop') == shelf_scroll
+    assert await iframe_title.evaluate('() => performance.timeOrigin') == session
+    await page.keyboard.press('Escape')
+    await expect(home).to_be_visible()
+    assert await home.evaluate('el => el.scrollTop') == home_scroll
+
+    offscreen = rows[-2]
+    await quick_open(offscreen)
+    await expect(back).to_be_visible()
+    await expect(nav).to_be_visible()
+    await expect(shelf).to_be_visible()
+    await expect(search).to_have_value('')
+    await selected_in_view(offscreen)
+    assert await list_viewport.evaluate('el => el.scrollTop') > 900
+    await back.click()
+    await expect(home).to_be_visible()
+
+    await page.set_viewport_size({'width': 959, 'height': 700})
+    await quick_open(offscreen)
+    await expect(shelf).to_be_hidden()
+    await page.set_viewport_size({'width': 1440, 'height': 700})
+    await selected_in_view(offscreen)
+    await nav.get_by_role('button', name='首页', exact=True).click()
+    await expect(home).to_be_visible()
+
+    await page.keyboard.press('Control+,')
+    await expect(page.locator('.titlebar-settings')).to_be_visible()
+    await quick_open(offscreen)
+    await selected_in_view(offscreen)
+    await page.get_by_role('button', name='返回设置', exact=True).click()
+    await expect(page.locator('.titlebar-settings')).to_be_visible()
+    assert not errors, errors
+    await close_app(context)
+    RESULTS.append({'check': 'Home and Quick Open share the saved Reader workspace, reveal the selected row, preserve iframe and list state in Focus Mode, and return to Home or Settings'})
+
+
+async def verify_unsaved_preview_workspace(browser):
+    context, page, errors, _ = await open_app(browser, width=1440)
+    await page.get_by_role('textbox', name='视频或播客链接', exact=True).fill(SOURCE_B)
+    await page.get_by_role('button', name='下载字幕', exact=True).click()
+    await page.get_by_role('button', name='预览原文', exact=True).click()
+    frame = page.locator('.desktop-reader-frame')
+    await expect(frame).to_have_attribute('title', 'A new source')
+    await expect(page.locator('.library-navigation, .bookshelf-page, .titlebar-focus-mode')).to_have_count(0)
+    assert (await frame.bounding_box())['width'] == 1440
+    await page.keyboard.press('Control+Shift+f')
+    await expect(page.locator('.titlebar-reader')).to_have_attribute('data-focus-mode', 'false')
+    assert await count_calls(page, 'prepare_preview') == 1 and await count_calls(page, 'prepare_article') == 0
+    await page.get_by_role('button', name='返回首页', exact=True).click()
+    await expect(page.locator('.home-viewport')).to_be_visible()
+    assert not errors, errors
+    await close_app(context)
+    RESULTS.append({'check': 'A downloaded, unsaved subtitle preview stays single-column and leaves Focus Mode unavailable'})
 
 
 async def verify_channel_navigation(browser):
@@ -901,6 +1080,8 @@ async def main():
             await verify_details_and_export(browser)
             await verify_library_panes(browser)
             await verify_focus_tooltip(browser)
+            await verify_home_reader_workspace(browser)
+            await verify_unsaved_preview_workspace(browser)
             await verify_channel_navigation(browser)
             await verify_personal_workspace(browser)
             await verify_local_subtitle_source_link(browser)

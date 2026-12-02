@@ -23,7 +23,7 @@ import { Home } from "./Home"
 import type { Job, TaskJob } from "./JobCard"
 import { isInterfaceLanguage, isPageLanguage, languageKey, loadLanguageSettings, resolveLocale, setLocale, tr, type LanguageSettings } from "./language.ts"
 import { defaultLibraryListWidth, LibrarySplitter } from "./LibrarySplitter"
-import { ArticleStateChanges, ArticleStateWrites, defaultShelfFilters, shelfCounts, withArticleState, type ShelfFilters } from "./libraryState"
+import { ArticleStateChanges, ArticleStateWrites, defaultShelfFilters, filterArticles, searchArticles, shelfCounts, withArticleState, type ShelfFilters } from "./libraryState"
 import { MarkdownExportDialog } from "./MarkdownExportDialog"
 import { PersonalMenu, type PersonalMenuProps } from "./PersonalMenu"
 import { progressFromEvent } from "./progress"
@@ -411,7 +411,7 @@ function App() {
   const [readerSession, setReaderSession] = useState(0)
   const readingOrigin = useRef<ReadingOrigin>({ screen: "library", scroll: 0, tasks: false })
   const libraryWorkspace = screen === "library"
-    || (screen === "reader" && Boolean(article) && readingOrigin.current.screen === "library")
+    || (screen === "reader" && Boolean(article && !article.previewId))
   const focusModeAvailable = screen === "reader" && libraryWorkspace && wideReader
   const readerFocusModeActive = focusModeAvailable && readerFocusMode
   const returnScroll = useRef<number | undefined>(undefined)
@@ -440,6 +440,7 @@ function App() {
   const homeViewport = useRef<HTMLDivElement>(null)
   const shelfViewport = useRef<HTMLDivElement>(null)
   const shelfScroll = useRef(0)
+  const shelfRevealArticle = useRef<string | undefined>(undefined)
   const shelfReturnFocus = useRef<string | undefined>(undefined)
   const loadingVersion = useRef(0)
   const articleStateChanges = useRef(new ArticleStateChanges())
@@ -690,6 +691,7 @@ function App() {
   }
 
   function setScreen(next: Screen) {
+    if (next !== "reader") shelfRevealArticle.current = undefined
     if (next === "create" || next === "library") setReaderFocusMode(false)
     setActiveScreen(next)
   }
@@ -890,6 +892,17 @@ function App() {
     if (!readerFocusModeActive && shelfViewport.current)
       shelfViewport.current.scrollTop = shelfScroll.current
   }, [readerFocusModeActive, wideReader])
+
+  useLayoutEffect(() => {
+    const id = shelfRevealArticle.current
+    const list = shelfViewport.current
+    if (screen !== "reader" || !libraryWorkspace || !id || !list?.clientWidth) return
+    const row = list.querySelector(`[data-article-id="${CSS.escape(id)}"]`)
+    if (!row) return
+    row.scrollIntoView({ block: "nearest" })
+    shelfScroll.current = list.scrollTop
+    shelfRevealArticle.current = undefined
+  }, [screen, article?.id, library, libraryWorkspace, readerFocusModeActive, wideReader])
 
   function rememberShelfScroll() {
     const list = shelfViewport.current
@@ -1534,17 +1547,29 @@ function App() {
         const isCurrent = beginNavigation()
         if (screen === "reader" && !positionFlushed) await flushReadingPositions()
         if (!isCurrent()) return
-        rememberReadingOrigin(taskCenterOpen ? selected.id : undefined)
+        const nextArticle = articleStateChanges.current.reconcile([selected], 0)[0]
+        const sameReaderArticle = screen === "reader" && article?.id === nextArticle.id
+        rememberReadingOrigin(taskCenterOpen ? nextArticle.id : undefined)
+        if (fromShelf) {
+          shelfRevealArticle.current = undefined
+        } else if (!sameReaderArticle) {
+          if (screen === "create" || !filterArticles(searchArticles([nextArticle], shelfSearch), shelfFilters).length) {
+            setShelfSearch("")
+            setShelfFilters(defaultShelfFilters)
+            shelfScroll.current = 0
+          }
+          shelfRevealArticle.current = nextArticle.id
+        }
         if (fromShelf && readingOrigin.current.tasks)
           readingOrigin.current = { screen: "library", scroll: 0, tasks: false }
         setTaskCenterOpen(false)
-        setOpenedCompletion(latestCompletion(selected.id)?.id)
-        if (screen === "reader" && article?.id === selected.id) setReaderSession(current => current + 1)
-        if (article?.id !== selected.id) setReaderFocusMode(false)
+        setOpenedCompletion(latestCompletion(nextArticle.id)?.id)
+        if (sameReaderArticle) setReaderSession(current => current + 1)
+        if (article?.id !== nextArticle.id) setReaderFocusMode(false)
         setStandaloneDownload(undefined)
-        setCompletionNotice(current => current.filter(item => item.id !== selected.id))
-        setArticle(articleStateChanges.current.reconcile([selected], 0)[0])
-        setRecentArticles(current => rememberArticle(current, selected.id))
+        setCompletionNotice(current => current.filter(item => item.id !== nextArticle.id))
+        setArticle(nextArticle)
+        setRecentArticles(current => rememberArticle(current, nextArticle.id))
         setDragging(false)
         setScreen("reader")
       })()
