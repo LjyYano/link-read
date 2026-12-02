@@ -355,8 +355,6 @@
 .settings-path-row button { flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px; }
 
 .cli-model-picker {
-  --cli-model-active-bg: var(--hover);
-  --cli-model-active-border: var(--line-strong);
   position: relative;
   min-width: 0;
 }
@@ -408,9 +406,7 @@
   flex-direction: column;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: var(--popover-bg);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  background: var(--paper);
   box-shadow: var(--shadow-popover);
   overflow: hidden;
   animation: popover-in 140ms cubic-bezier(0.2, 0.9, 0.3, 1);
@@ -448,31 +444,31 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 280px;
+  max-height: 262px;
   overflow-y: auto;
   padding: 6px;
+  scroll-padding-block: 6px;
 }
 .cli-model-option {
   width: 100%;
-  min-height: 34px;
+  height: 34px;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 6px 10px;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink);
   font-size: 13px;
   font-weight: 500;
   text-align: start;
-  transition: background-color 90ms ease, border-color 90ms ease;
+  transition: background-color 90ms ease;
 }
-.cli-model-option.is-active {
-  background: var(--cli-model-active-bg);
-  border-color: var(--cli-model-active-border);
-}
+.cli-model-option.is-active { background: var(--hover); }
+.cli-model-option.is-selected { font-weight: 600; }
 .cli-model-option.is-custom .cli-model-option-label { color: var(--accent-dark); }
 .cli-model-option:focus-visible { outline-offset: -2px; }
 .cli-model-option-main { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
@@ -490,7 +486,7 @@
   flex-wrap: wrap;
   padding: 9px 14px;
   border-top: 1px solid var(--line);
-  background: transparent;
+  background: var(--surface-subtle);
 }
 .cli-model-effort-label { color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
 .cli-model-effort-options { display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 3px; }
@@ -791,7 +787,7 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .settings-secret-popover, .settings-help-popover, .cli-model-popover {
+  .settings-secret-popover, .settings-help-popover {
     background: var(--paper);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;

@@ -201,6 +201,46 @@ async function verifyFieldRings() {
   } finally { await closeApp(app) }
 }
 
+async function verifyModelPickerSurface() {
+  for (const theme of ['light', 'dark']) {
+    const app = await openApp({ width: 1440, height: 900, scheme: theme, init: { theme } })
+    const { page } = app
+    try {
+      await openSettings(page)
+      await page.click('#settings-tab-ai')
+      await page.click('#ai-tool-codex')
+      await page.click('.cli-model-trigger')
+      const popover = page.locator('.cli-model-popover')
+      const state = await popover.evaluate(element => {
+        const list = element.querySelector('.cli-model-list')
+        const bounds = list.getBoundingClientRect()
+        const options = [...list.querySelectorAll('.cli-model-option-label')].map(option => option.getBoundingClientRect())
+        return {
+          surface: getComputedStyle(element).backgroundColor,
+          listHeight: bounds.height,
+          wholeLabels: options.filter(label => label.top >= bounds.top && label.bottom <= bounds.bottom).length,
+          clipped: options.some(label => label.top < bounds.bottom && label.bottom > bounds.bottom),
+          count: options.length,
+          activeBorder: getComputedStyle(list.querySelector('.is-active')).borderTopWidth,
+        }
+      })
+      assert.equal(state.surface, theme === 'dark' ? 'rgb(38, 38, 41)' : 'rgb(255, 255, 255)')
+      assert.equal(state.listHeight, 262)
+      assert.ok(state.count > 7)
+      assert.equal(state.wholeLabels, 7)
+      assert.equal(state.clipped, false)
+      assert.equal(state.activeBorder, '0px')
+      const search = popover.locator('input')
+      await search.press('ArrowDown')
+      assert.equal(await popover.locator('.is-active').getAttribute('data-option-index'), '1')
+      await search.press('ArrowUp')
+      assert.equal(await popover.locator('.is-active').getAttribute('data-option-index'), '0')
+      await search.press('Enter')
+      await popover.waitFor({ state: 'hidden' })
+    } finally { await closeApp(app) }
+  }
+}
+
 async function insideScroller(page, selector) {
   // A tall popover may open below the fold; the scroller must be able to reveal all of it,
   // without ever needing to scroll sideways.
@@ -708,6 +748,7 @@ async function screenshots() {
 try {
   await check('Dark switches use accent and selected segments sit above their tracks', verifyDarkControls)
   await check('Settings controls use the accent ring while the model search stays borderless and the slider keeps its outline', verifyFieldRings)
+  await check('The opaque model picker shows seven complete rows and keeps borderless keyboard navigation', verifyModelPickerSurface)
   await layoutChecks('720×580', { width: 720, height: 580, init: { asrEnabled: true } })
   await layoutChecks('1060×640 dark', { width: 1060, height: 640, scheme: 'dark', init: { theme: 'dark', asrEnabled: true } })
   await layoutChecks('1440×900', { width: 1440, height: 900, init: { asrEnabled: true } })

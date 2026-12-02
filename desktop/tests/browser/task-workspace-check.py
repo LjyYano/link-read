@@ -287,6 +287,8 @@ async def verify_tasks(browser):
     await page.keyboard.press('Meta+k')
     quick_open = page.locator('.quick-open[open]')
     await expect(quick_open).to_be_visible()
+    await expect(quick_open).to_have_css('background-color', 'rgb(255, 255, 255)')
+    await expect(quick_open.locator('.quick-open-footer')).to_have_css('background-color', 'rgb(247, 247, 249)')
     await check_compact_cover(quick_open.locator('.shelf-cover').first)
     await page.keyboard.press('Escape')
     await expect(quick_open).to_be_hidden()

@@ -8,6 +8,7 @@ interaction code runs unchanged, with network requests confined to the fixture.
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -136,6 +137,118 @@ async def verify_contents(page):
     CHECKS.append("contents floats on hover only for the transcript and preserves keyboard chapter navigation")
 
 
+async def verify_active_contents(page):
+    trigger = page.locator("#reader-toc-toggle")
+    current = page.locator('#reader-toc [aria-current="location"]')
+    await page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
+    for theme in ("light", "sepia", "dark"):
+        await appearance(page)
+        await page.locator(f'[data-theme-choice="{theme}"]').click()
+        await page.keyboard.press("Escape")
+        await trigger.press("Enter")
+        await expect(current).to_have_attribute("data-go-section", "chapter-0")
+        colors = await current.evaluate("""item => {
+          const panel = getComputedStyle(item.closest('.reader-popover')).backgroundColor;
+          const context = document.createElement('canvas').getContext('2d');
+          const luminance = (...layers) => {
+            context.clearRect(0, 0, 1, 1);
+            for (const color of layers) { context.fillStyle = color; context.fillRect(0, 0, 1, 1); }
+            return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).reduce((sum, value, index) => {
+              const srgb = value / 255;
+              return sum + [0.2126, 0.7152, 0.0722][index] * (srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4);
+            }, 0);
+          };
+          const background = luminance(panel, getComputedStyle(item).backgroundColor);
+          const ink = luminance(getComputedStyle(item).color);
+          const surfaces = ['#reader-appearance', '.quote-copy-menu', '.reading-resume'].map(selector => getComputedStyle(document.querySelector(selector)).backgroundColor);
+          return {contrast: (Math.max(background, ink) + .05) / (Math.min(background, ink) + .05),
+            sameSurface: surfaces.every(color => color === panel),
+            elevated: luminance(panel) > luminance(getComputedStyle(document.body).backgroundColor)};
+        }""")
+        assert colors["contrast"] >= 4.5 and colors["sameSurface"], (theme, colors)
+        if theme == "dark":
+            assert colors["elevated"], colors
+        await page.keyboard.press("Escape")
+    await page.locator("#chapter-12").evaluate("""chapter => window.scrollTo({
+      top: scrollY + chapter.getBoundingClientRect().top - document.querySelector('.tabs').offsetHeight - 8,
+      behavior: 'instant',
+    })""")
+    await trigger.press("Enter")
+    await expect(current).to_have_attribute("data-go-section", "chapter-12")
+    await page.keyboard.press("Escape")
+    CHECKS.append("TOC marks the first and later chapters, and reader popovers share an elevated surface with AA chapter contrast")
+
+
+async def verify_search_clearance(page):
+    search = page.locator("#reader-search")
+    field = page.locator("#text-search")
+    count = page.locator("#match-count")
+    toc = page.locator("#reader-toc")
+    toc_trigger = page.locator("#reader-toc-toggle")
+    await appearance(page)
+    await page.locator('[data-theme-choice="sepia"]').click()
+    await page.keyboard.press("Escape")
+    for width in (1440, 560):
+        await page.set_viewport_size({"width": width, "height": 900})
+        await page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
+        await page.locator("#reader-search-toggle").click()
+        await field.fill("Topic")
+        await expect(count).to_contain_text(re.compile(r"\d+ of \d+"))
+        await expect(count).to_have_css("font-variant-numeric", "tabular-nums")
+        shadow = await field.evaluate("input => getComputedStyle(input.parentElement).boxShadow")
+        assert "rgba(138, 83, 21, 0.18)" in shadow and "0px 0px 0px 3px" in shadow, shadow
+        await page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
+        for name in ("toc", "appearance", "export"):
+            trigger = page.locator(f"#reader-{name}-toggle")
+            await trigger.press("Enter")
+            panel = page.locator(f"#reader-{name}")
+            await expect(panel).to_be_visible()
+            bounds = await panel.bounding_box()
+            bar = await search.bounding_box()
+            assert bounds["y"] >= bar["y"] + bar["height"], (width, name, bounds, bar)
+            assert await search.evaluate("""bar => [...bar.querySelectorAll('#match-count, button')].every(element => {
+              const rect = element.getBoundingClientRect();
+              return element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+            })"""), (width, name)
+            await page.keyboard.press("Escape")
+            await expect(search).to_be_visible()
+            await expect(panel).to_be_hidden()
+        await toc_trigger.hover()
+        await expect(toc).to_be_visible()
+        bar = await search.bounding_box()
+        panel_bounds = await toc.bounding_box()
+        await page.mouse.move(panel_bounds["x"] + panel_bounds["width"] / 2, bar["y"] + bar["height"] / 2)
+        assert await toc.is_visible(), "The TOC closed before the pointer crossed the search row"
+        await toc.get_by_role("button").first.hover()
+        await expect(toc).to_be_visible()
+        await page.locator('[data-tab="summary"]').hover()
+        await expect(toc).to_be_hidden()
+        await page.locator("#reader-appearance-toggle").press("Enter")
+        old_count = await count.inner_text()
+        await page.locator("#search-next").click()
+        await expect(count).not_to_have_text(old_count)
+        await page.locator("#reader-appearance-toggle").press("Enter")
+        await page.locator("#search-close").click()
+        await expect(search).to_be_hidden()
+    await page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
+    await page.locator("#reader-search-toggle").click()
+    bar = await search.bounding_box()
+    await page.set_viewport_size({"width": 560, "height": round(bar["y"] + bar["height"] + 40)})
+    await page.locator("#reader-appearance-toggle").press("Enter")
+    panel = page.locator("#reader-appearance")
+    await expect(panel).to_have_attribute("data-side", "above")
+    assert await panel.evaluate("element => !element.style.top")
+    assert await panel.evaluate("element => element.getBoundingClientRect().bottom <= document.querySelector('#reader-search').getBoundingClientRect().top")
+    await page.set_viewport_size({"width": 1480, "height": 900})
+    await expect(panel).not_to_have_attribute("data-side", "above")
+    await page.keyboard.press("Escape")
+    await page.locator("#search-close").click()
+    await appearance(page)
+    await page.locator('[data-theme-choice="light"]').click()
+    await page.keyboard.press("Escape")
+    CHECKS.append("search controls remain exposed under TOC, Aa and Export at 1440 and 560 px with hover handoff and a Sepia focus ring")
+
+
 async def position(page, tab="transcript"):
     return await page.evaluate("tab=>{linkreadReadingPosition.capture();return linkreadReadingPosition.getState().tabs[tab]}", tab)
 
@@ -202,6 +315,8 @@ async def run():
             await verify_tab_fit(page)
             await verify_appearance_colors(page)
             await verify_contents(page)
+            await verify_active_contents(page)
+            await verify_search_clearance(page)
             await open_article(page)
             await page.evaluate("key=>localStorage.setItem(key,JSON.stringify({version:1,fontSize:18}))", PREFS)
             await page.reload()

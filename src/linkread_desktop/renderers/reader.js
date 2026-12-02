@@ -117,17 +117,29 @@ const inp=$('#text-search'),searchBar=$('#reader-search'),searchToggle=$('#reade
 let hits=[],hit=-1,hitsCapped=false,lastQuery='',searchTimer=0,searchVersion=0,composing=false;
 const MAX_SEARCH_HITS=1500;
 const contentsTool=$('.reader-toc'), contentsToggle=$('#reader-toc-toggle'), contentsPanel=$('#reader-toc');
+const tabs=$('.tabs');
+let contentsLeaveTimer=0;
 const popovers=[['#reader-appearance-toggle','#reader-appearance'],['#reader-export-toggle','#reader-export']];
 if(contentsTool)popovers.push(['#reader-toc-toggle','#reader-toc']);
 const copyMenus=$$('[data-copy-options]').map(button=>[button,document.getElementById(button.getAttribute('aria-controls'))]).filter(([,panel])=>panel);
 function fitPopover(panel){
-  panel.removeAttribute('data-side');panel.style.maxHeight='';
-  const anchor=panel.parentElement.getBoundingClientRect(),below=window.innerHeight-anchor.bottom-20,above=anchor.top-20;
-  const upward=panel.scrollHeight>below&&above>below;
+  panel.removeAttribute('data-side');panel.style.maxHeight='';panel.style.top='';
+  const anchor=panel.parentElement.getBoundingClientRect();
+  const toolbar=panel.matches('.reader-tool > .reader-popover');
+  const searchOffset=toolbar&&!searchBar.hidden?Math.max(0,Math.ceil(tabs.getBoundingClientRect().bottom-anchor.bottom)):0;
+  const gap=panel===contentsPanel?(searchOffset?6:0):toolbar?9:7;
+  const below=window.innerHeight-anchor.bottom-searchOffset-gap-20;
+  const above=anchor.top-(panel===contentsPanel?0:7)-20;
+  const upward=panel.offsetHeight>below&&above>below;
   if(upward)panel.dataset.side='above';
-  panel.style.maxHeight=`${Math.max(80,upward?above:below)}px`;
+  else if(searchOffset)panel.style.top=`calc(100% + ${searchOffset+gap}px)`;
+  panel.style.maxHeight=`${Math.max(0,upward?above:below)}px`;
+}
+function fitToolbarPopovers(){
+  for(const [,selector]of popovers){const panel=$(selector);if(!panel.hidden)fitPopover(panel)}
 }
 function closePopover(button,panel,focus=false){
+  if(panel===contentsPanel)clearTimeout(contentsLeaveTimer);
   if(panel.hidden)return;
   panel.hidden=true;
   button.setAttribute('aria-expanded','false');
@@ -144,13 +156,13 @@ function openPopover(button,panel,focus){
   fitPopover(panel);
   if(panel===contentsPanel){
     const chapters=$$('[data-go-section]',panel);
-    const line=$('.tabs').getBoundingClientRect().bottom+16;
-    const current=chapters.filter(chapter=>document.getElementById(chapter.dataset.goSection)?.getBoundingClientRect().top<=line).pop();
+    const line=tabs.getBoundingClientRect().bottom+16;
+    const current=chapters.filter(chapter=>document.getElementById(chapter.dataset.goSection)?.getBoundingClientRect().top<=line).pop()??chapters[0];
     for(const chapter of chapters){
       if(chapter===current)chapter.setAttribute('aria-current','location');
       else chapter.removeAttribute('aria-current');
     }
-    if(focus)(current??chapters[0])?.focus({preventScroll:true});
+    if(focus)current?.focus({preventScroll:true});
   }else if(focus)panel.querySelector('button:not(:disabled)')?.focus({preventScroll:true});
 }
 function syncContents(){
@@ -166,10 +178,14 @@ for(const [triggerId,panelId]of popovers){
   });
 }
 contentsTool?.addEventListener('pointerenter',event=>{
-  if(event.pointerType==='mouse'&&contentsPanel.hidden)openPopover(contentsToggle,contentsPanel,false);
+  if(event.pointerType!=='mouse')return;
+  clearTimeout(contentsLeaveTimer);
+  if(contentsPanel.hidden)openPopover(contentsToggle,contentsPanel,false);
 });
 contentsTool?.addEventListener('pointerleave',event=>{
-  if(event.pointerType==='mouse'&&!contentsPanel.contains(document.activeElement))closePopover(contentsToggle,contentsPanel);
+  if(event.pointerType!=='mouse'||contentsPanel.contains(document.activeElement))return;
+  if(searchBar.hidden)closePopover(contentsToggle,contentsPanel);
+  else contentsLeaveTimer=setTimeout(()=>closePopover(contentsToggle,contentsPanel),160);
 });
 for(const [button,panel]of copyMenus){
   button.addEventListener('click',()=>{
@@ -179,7 +195,7 @@ for(const [button,panel]of copyMenus){
   button.closest('.anki-card').addEventListener('toggle',event=>{if(!event.target.open){panel.hidden=true;button.setAttribute('aria-expanded','false')}});
 }
 window.addEventListener('resize',()=>{
-  for(const [,selector]of popovers){const panel=$(selector);if(!panel.hidden)fitPopover(panel)}
+  fitToolbarPopovers();
   for(const [,panel]of copyMenus)if(!panel.hidden)fitPopover(panel);
 });
 document.addEventListener('pointerdown',event=>{if(event.target instanceof Element&&!event.target.closest('.reader-tool,.quote-copy-control'))closePopovers()});
@@ -277,7 +293,7 @@ function openSearch(query){
 function closeSearch(){
   clearTimeout(searchTimer);searchVersion++;
   const restore=readingPosition?.preserveLayout();searchBar.hidden=true;searchToggle.setAttribute('aria-expanded','false');
-  clearHighlights();inp.value='';lastQuery='';paintSearch();restore?.();searchToggle.focus({preventScroll:true});
+  clearHighlights();inp.value='';lastQuery='';paintSearch();restore?.();fitToolbarPopovers();searchToggle.focus({preventScroll:true});
 }
 searchToggle.addEventListener('click',()=>searchBar.hidden?openSearch():closeSearch());
 function scheduleSearch(){clearTimeout(searchTimer);if(!composing)searchTimer=setTimeout(()=>search(),220)}

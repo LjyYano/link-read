@@ -425,6 +425,9 @@ async def verify_personal_workspace(browser):
     await expect(personal).to_be_visible()
 
     await page.keyboard.press('Control+k')
+    quick_open = page.locator('.quick-open[open]')
+    await expect(quick_open).to_have_css('background-color', 'rgb(38, 38, 41)')
+    await expect(quick_open.locator('.quick-open-footer')).to_have_css('background-color', 'rgb(34, 34, 37)')
     option = page.locator('.quick-open [role="option"]').filter(has_text=rows[0]['title'])
     await expect(option.locator('.shelf-status-star')).to_have_attribute('fill', 'currentColor')
     await expect(option.locator('.shelf-status-star')).to_have_css('color', 'rgb(255, 179, 64)')
