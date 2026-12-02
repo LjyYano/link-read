@@ -3,7 +3,7 @@
   margin: 0 auto;
   padding: clamp(28px, 4.5vh, 48px) clamp(24px, 4vw, 44px) 48px;
 }
-.home-form { width: 100%; max-width: 840px; margin: 0 auto; }
+.home-form { width: 100%; }
 
 .home-dropzone {
   position: relative;
@@ -258,7 +258,6 @@ button.shelf-article-link:focus-visible { outline-offset: 1px; }
   background: var(--surface);
 }
 
-.shelf-cover > svg { width: 22px; height: 22px; opacity: 0.55; }
 .shelf-cover > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .shelf-cover[data-platform="apple_podcasts"] { aspect-ratio: 1; width: 56px; }
 .shelf-cover[data-platform="apple_podcasts"] > img { object-fit: contain; background: var(--surface); }
@@ -690,7 +689,11 @@ button.shelf-article-link:focus-visible { outline-offset: 1px; }
   text-align: start;
 }
 .continue-reading-cover { width: 64px; flex: 0 0 64px; display: flex; justify-content: center; }
-.continue-reading-cover .shelf-cover { width: 64px; }
+.continue-reading-cover .shelf-cover {
+  --cover-typography-display: none;
+  --cover-glyph-display: block;
+  width: 64px;
+}
 .continue-reading-cover .shelf-cover[data-platform="apple_podcasts"] { width: 46px; }
 .continue-reading-copy { display: grid; gap: 3px; flex: 1; min-width: 0; }
 .continue-reading-copy small { color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1.25; }

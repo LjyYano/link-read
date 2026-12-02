@@ -46,4 +46,8 @@
   .source-preview { padding: 12px; min-height: 88px; gap: 12px; }
   .source-preview-info strong { font-size: 14px; }
   .source-preview .shelf-cover[data-platform="apple_podcasts"], .preview-cover[data-platform="apple_podcasts"] { width: 64px; height: 64px; }
+  .source-preview .shelf-cover[data-platform="apple_podcasts"] {
+    --cover-typography-display: none;
+    --cover-glyph-display: block;
+  }
 }

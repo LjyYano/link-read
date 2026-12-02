@@ -163,6 +163,44 @@ async function verifyDarkControls() {
   } finally { await closeApp(app) }
 }
 
+async function verifyFieldRings() {
+  const app = await openApp({ scheme: 'dark', init: { theme: 'dark' } })
+  const { page } = app
+  const ring = field => field.evaluate(element => {
+    const style = getComputedStyle(element)
+    return [style.borderTopColor, style.boxShadow, style.outlineStyle]
+  })
+  const checkRing = async field => {
+    const [border, shadow, outline] = await ring(field)
+    assert.equal(border, 'rgb(10, 132, 255)')
+    assert.match(shadow, /0px 0px 0px 3px/)
+    assert.equal(outline, 'none')
+  }
+  try {
+    await openSettings(page)
+    const language = page.locator('#settings-panel-general select').first()
+    await language.focus()
+    await checkRing(language)
+    await page.click('#settings-tab-reading')
+    await page.keyboard.press('Tab')
+    const slider = page.locator('.reading-size-slider')
+    await slider.focus()
+    assert.equal((await ring(slider))[2], 'solid')
+    await page.click('#settings-tab-ai')
+    await page.click('#ai-tool-codex')
+    const pathField = page.locator('#codex-path')
+    await pathField.focus()
+    await checkRing(pathField)
+    const trigger = page.locator('.cli-model-trigger')
+    await trigger.click()
+    await checkRing(trigger)
+    const search = page.locator('.cli-model-search input')
+    await search.focus()
+    assert.equal(await search.evaluate(element => getComputedStyle(element).borderTopWidth), '0px')
+    assert.deepEqual((await ring(search)).slice(1), ['none', 'none'])
+  } finally { await closeApp(app) }
+}
+
 async function insideScroller(page, selector) {
   // A tall popover may open below the fold; the scroller must be able to reveal all of it,
   // without ever needing to scroll sideways.
@@ -669,6 +707,7 @@ async function screenshots() {
 
 try {
   await check('Dark switches use accent and selected segments sit above their tracks', verifyDarkControls)
+  await check('Settings controls use the accent ring while the model search stays borderless and the slider keeps its outline', verifyFieldRings)
   await layoutChecks('720×580', { width: 720, height: 580, init: { asrEnabled: true } })
   await layoutChecks('1060×640 dark', { width: 1060, height: 640, scheme: 'dark', init: { theme: 'dark', asrEnabled: true } })
   await layoutChecks('1440×900', { width: 1440, height: 900, init: { asrEnabled: true } })

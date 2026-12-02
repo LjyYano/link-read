@@ -64,7 +64,7 @@
 .home-tasks { margin-top: 22px; }
 .task-list { list-style: none; display: grid; gap: 12px; margin: 0; padding: 0; }
 .task-card {
-  --task-cover-width: 140px;
+  --task-cover-width: 120px;
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
@@ -72,15 +72,16 @@
   background: var(--paper);
   box-shadow: var(--shadow-card);
 }
-.task-card[data-platform="apple_podcasts"] { --task-cover-width: 84px; }
+.task-card[data-platform="apple_podcasts"] { --task-cover-width: 72px; }
 .task-card-active { border-color: var(--tint-strong); }
 .task-card-heading { display: flex; align-items: center; gap: 16px; }
 .task-card-heading .shelf-cover { width: var(--task-cover-width); border-radius: var(--radius-sm); }
 .task-card-info { min-width: 0; flex: 1; }
 .task-card-info h3 { margin: 0 0 8px; font-size: 15px; line-height: 1.45; font-weight: 600; overflow-wrap: anywhere; }
 .task-card-actions { display: flex; flex: 0 0 auto; gap: 4px; align-items: center; }
-.task-card-progress { margin: 14px 0 0 calc(var(--task-cover-width) + 16px); }
-.task-card:not(.task-card-active) .task-card-progress { margin-inline-start: 0; }
+.task-card-heading .task-card-actions { align-self: flex-start; }
+.task-card-progress { margin: 13px 0 0; }
+.home-tasks .task-card-progress { padding-top: 12px; border-top: 1px solid var(--line); }
 .task-card-recovery { margin-top: 10px; flex-wrap: wrap; }
 .task-status-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .task-status { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; color: var(--ink); }
@@ -146,10 +147,8 @@
 @media (max-width: 650px) {
   .recent-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .task-card { --task-cover-width: 94px; padding: 14px; }
-  .task-card[data-platform="apple_podcasts"] { --task-cover-width: 72px; }
   .task-card-heading { gap: 10px; align-items: flex-start; }
   .task-card-info h3 { font-size: 14px; }
-  .task-card-progress { margin-left: 0; }
   .task-status-line { align-items: flex-start; }
   .task-status { line-height: 1.5; }
   .task-card-actions .secondary { min-height: 30px; padding: 0 8px; font-size: 12px; }
@@ -164,11 +163,47 @@
 .shelf-cover[data-cover-tone="sand"] { --cover-bg: #f3ecdf; --cover-ink: #715835; }
 .shelf-cover[data-cover-tone="slate"] { --cover-bg: #e7edf4; --cover-ink: #405b78; }
 .shelf-cover[data-cover-tone="lilac"] { --cover-bg: #eeebf3; --cover-ink: #615377; }
-.cover-typography { width: 100%; height: 100%; display: flex; align-items: center; padding: 4px 8px; }
-.cover-title { font-size: 13px; font-weight: 600; line-height: 1.35; letter-spacing: 0.02em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-.article-card .cover-typography { padding: 16px; }
-.article-card .cover-title { font-size: clamp(20px, 2vw, 26px); font-weight: 600; line-height: 1.3; }
-.shelf-cover[data-cover-loaded="true"] .cover-typography { visibility: hidden; }
+.cover-typography {
+  width: 100%;
+  height: 100%;
+  display: var(--cover-typography-display, flex);
+  align-items: center;
+  padding: 6px 9px;
+}
+.cover-title {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.32;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.cover-glyph {
+  display: var(--cover-glyph-display, none);
+  width: var(--cover-glyph-size, 20px);
+  height: var(--cover-glyph-size, 20px);
+  color: var(--cover-ink);
+  opacity: 0.8;
+}
+.article-card .cover-typography {
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 15px 17px 16px;
+}
+.cover-mark { flex-shrink: 0; color: var(--cover-ink); opacity: 0.55; }
+.article-card .cover-title {
+  font-size: clamp(16px, 1.45vw, 19px);
+  line-height: 1.38;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.shelf-cover[data-cover-loaded="true"] :is(.cover-typography, .cover-glyph) { visibility: hidden; }
 .shelf-local-icon { color: var(--muted); flex-shrink: 0; }
 
 .reader-raw-notice {

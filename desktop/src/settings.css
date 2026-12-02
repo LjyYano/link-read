@@ -181,7 +181,7 @@
 .settings-field { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: 7px 18px; min-width: 0; font-size: 13px; }
 .settings-label { align-self: start; padding-top: 9px; font-weight: 500; line-height: 1.5; color: var(--ink); }
 .settings-field-control { min-width: 0; }
-.settings-field input:not([type="checkbox"]):not([type="radio"]),
+.settings-field input:not(:where([type="checkbox"], [type="radio"], [type="range"], .cli-model-search input)),
 .settings-field select {
   display: block;
   width: 100%;
@@ -197,9 +197,12 @@
   line-height: 1.5;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-.settings-field input:not([type="checkbox"]):not([type="radio"]):focus,
-.settings-field select:focus {
+.settings-field input:not(:where([type="checkbox"], [type="radio"], [type="range"], .cli-model-search input)):is(:focus, :focus-visible),
+.settings-field select:is(:focus, :focus-visible),
+.cli-model-trigger:is(:focus-visible, .is-open) {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--tint-strong);
+  outline: none;
 }
 .settings-field input::placeholder { color: var(--muted); }
 .settings-field input:disabled, .settings-field select:disabled { color: var(--muted); background: var(--surface-subtle); opacity: 0.7; }
@@ -373,10 +376,9 @@
   font-size: 13px;
   font-weight: 500;
   text-align: start;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
 }
-.cli-model-trigger:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface-subtle); }
-.cli-model-trigger.is-open { border-color: var(--accent); }
+.cli-model-trigger:hover:not(:disabled) { background: var(--surface-subtle); }
 .cli-model-trigger:disabled { color: var(--muted); background: var(--surface-subtle); opacity: 0.7; cursor: default; }
 .cli-model-trigger-main { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
 .cli-model-trigger-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -425,8 +427,8 @@
 .cli-model-refresh { display: grid; place-items: center; width: 28px; height: 28px; flex: 0 0 28px;
   padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--muted); }
 .cli-model-refresh:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
-.settings-field .cli-model-search input:not([type="checkbox"]):not([type="radio"]),
-.cli-model-search input {
+.cli-model-search input,
+.cli-model-search input:focus-visible {
   width: 100%;
   min-width: 0;
   height: 100%;
@@ -437,9 +439,9 @@
   color: var(--ink);
   font-size: 13px;
   line-height: 1.4;
+  box-shadow: none;
   outline: none;
 }
-.cli-model-search input:focus-visible { outline: none; }
 .cli-model-search input::placeholder { color: var(--tertiary); }
 
 .cli-model-list {

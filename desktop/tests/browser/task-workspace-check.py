@@ -115,10 +115,25 @@ async def open_app(browser, *, old_count=0, reviewed=True, dark=False, width=128
 
 
 async def check_no_overflow(page):
-    overflowing = await page.evaluate('''() => [...document.querySelectorAll('.home-page,.home-form,.task-center[open],.task-center-body,.source-readiness,.continue-reading')]
+    overflowing = await page.evaluate('''() => [...document.querySelectorAll('.home-viewport,.home-page,.home-form,.recent-grid,.task-center[open],.task-center-body,.source-card,.source-readiness,.continue-reading')]
       .filter(element=>element.getBoundingClientRect().width>0&&element.scrollWidth>element.clientWidth+1)
       .map(element=>({className:element.className,width:element.clientWidth,scroll:element.scrollWidth}))''')
     assert not overflowing, overflowing
+
+
+async def check_home_column(page, selectors):
+    edges = await page.evaluate('''selectors => selectors.map(selector => {
+      const {left, right} = document.querySelector(selector).getBoundingClientRect();
+      return {selector, left, right};
+    })''', selectors)
+    assert max(edge['left'] for edge in edges) - min(edge['left'] for edge in edges) <= 1, edges
+    assert max(edge['right'] for edge in edges) - min(edge['right'] for edge in edges) <= 1, edges
+
+
+async def check_compact_cover(cover):
+    await expect(cover).to_have_attribute('data-cover-loaded', 'false')
+    await expect(cover.locator('.cover-glyph')).to_be_visible()
+    await expect(cover.locator('.cover-title')).to_be_hidden()
 
 
 async def verify_home_composer(browser, *, width, dark):
@@ -254,7 +269,28 @@ async def verify_tasks(browser):
     await expect(page.locator('.home-task-summary')).to_contain_text('2 个任务排队中')
     await expect(page.locator('.home-task-summary')).to_contain_text('20 条已保留记录')
     assert await page.evaluate("window.taskWorkspaceFixture.calls.filter(call=>call.command==='generate').length") == 1
-    await check_no_overflow(page)
+    home_sections = ['.home-form', '.home-dropzone', '.home-tasks', '.home-task-summary', '.continue-reading', '.recent-grid']
+    for width in (600, 800, 959, 1280, 1440, 1710):
+        await page.set_viewport_size({'width': width, 'height': 980})
+        await check_no_overflow(page)
+        await check_home_column(page, home_sections)
+    await page.set_viewport_size({'width': 1280, 'height': 980})
+    await check_compact_cover(page.locator('.continue-reading-cover .shelf-cover'))
+    await expect(page.locator('.article-card .cover-mark').first).to_be_visible()
+    await expect(page.locator('.article-card .cover-title').first).to_be_visible()
+    assert await page.locator('.home-tasks .task-card-active').evaluate('''card => {
+      const rect = selector => card.querySelector(selector).getBoundingClientRect();
+      return Math.abs(rect('.task-status').left - rect('.shelf-cover').left) <= 1
+        && Math.abs(rect('.task-elapsed').right - rect('.task-card-heading').right) <= 1
+        && Math.abs(rect('.task-card-actions').top - rect('.task-card-heading').top) <= 1;
+    }''')
+    await page.keyboard.press('Meta+k')
+    quick_open = page.locator('.quick-open[open]')
+    await expect(quick_open).to_be_visible()
+    await check_compact_cover(quick_open.locator('.shelf-cover').first)
+    await page.keyboard.press('Escape')
+    await expect(quick_open).to_be_hidden()
+    RESULTS.append({'check': 'Home sections align within 1 px from 600 to 1710 px, progress spans the heading width, and compact covers use glyphs while recent cards retain their titles'})
     await page.screenshot(path=str(OUT / f'{ENGINE}-workspace-home.png'))
     await page.locator('.titlebar-tasks').click()
     dialog = page.locator('.task-center[open]')
@@ -262,6 +298,24 @@ async def verify_tasks(browser):
     await expect(dialog.locator('.task-center-queue > li')).to_have_count(2)
     await expect(dialog.locator('.task-center-disclosure')).to_have_attribute('aria-expanded', 'false')
     await expect(dialog.locator('.task-card-active')).to_have_count(1)
+    await check_compact_cover(dialog.locator('.task-card-active .shelf-cover'))
+    assert await dialog.evaluate('''drawer => {
+      const color = element => getComputedStyle(element).backgroundColor;
+      const surface = document.createElement('span');
+      drawer.append(surface);
+      surface.style.backgroundColor = 'var(--surface-subtle)';
+      const sheet = color(surface);
+      surface.style.backgroundColor = 'var(--paper)';
+      const paper = color(surface);
+      surface.remove();
+      const context = document.createElement('canvas').getContext('2d');
+      context.fillStyle = color(drawer);
+      context.fillRect(0, 0, 1, 1);
+      return context.getImageData(0, 0, 1, 1).data[3] === 255
+        && color(drawer) === sheet && sheet !== paper
+        && ['.task-center-header', '.task-center-footer', '.task-card'].every(selector => color(drawer.querySelector(selector)) === paper);
+    }''')
+    RESULTS.append({'check': 'Task Center compact covers render glyphs and its opaque body is distinct from the header, footer and cards'})
     await page.screenshot(path=str(OUT / f'{ENGINE}-workspace-tasks.png'))
     queued_task = dialog.locator('.task-center-queue > li').first
     cancelled_id = await queued_task.get_attribute('data-task-id')
@@ -430,7 +484,13 @@ async def verify_source_checks(browser, *, dark=False, width=1280):
     assert await page.evaluate("window.taskWorkspaceFixture.calls.filter(call=>call.command==='generate').length") == 0
     await panel.get_by_role('button', name='查看来源', exact=True).click()
     assert await page.evaluate("window.taskWorkspaceFixture.calls.filter(call=>call.command==='open_video').at(-1).args.source") == SOURCE_B
-    await check_no_overflow(page)
+    for viewport in (width, 1440, 1710) if not dark else (width,):
+        await page.set_viewport_size({'width': viewport, 'height': 980})
+        await check_no_overflow(page)
+        await check_home_column(page, ['.home-form', '.home-dropzone', '.source-card', '.continue-reading', '.recent-grid'])
+    await page.set_viewport_size({'width': width, 'height': 980})
+    if width <= 790:
+        await check_compact_cover(page.locator('.source-preview .shelf-cover'))
     await page.screenshot(path=str(OUT / f'{ENGINE}-source-blocked{"-dark-narrow" if dark else ""}.png'))
 
     # Rechecking a known blocked source must not briefly re-enable submission

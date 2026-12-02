@@ -34,6 +34,12 @@
   color: var(--ink);
   padding: 8px 11px;
   font-weight: 400;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.article-dialog-field input:is(:focus, :focus-visible) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--tint-strong);
+  outline: none;
 }
 .article-original {
   display: flex;
@@ -97,7 +103,7 @@
 .export-transcript-option input { accent-color: var(--accent); margin: 4px 0 0; flex-shrink: 0; }
 .export-content-options strong { font-weight: 600; }
 .export-content-options small { display: block; font-size: 12px; color: var(--muted); line-height: 1.6; }
-.export-transcript-option { padding-top: 10px; }
+.export-transcript-option { border-top: 1px solid var(--line); padding-top: 12px; }
 
 .cookie-permission-dialog { width: min(500px, calc(100vw - 28px)); }
 .confirm-dialog { width: min(376px, calc(100vw - 28px)); }
@@ -328,6 +334,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .article-dialog[open], .article-dialog::backdrop { animation: none; }
+  .article-dialog-field input { transition: none; }
   .update-dialog-progress-fill, .update-dialog-progress-fill.is-indeterminate {
     transition: none;
     animation: none;

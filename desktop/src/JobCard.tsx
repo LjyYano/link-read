@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import {
-  Captions, Check, CircleAlert, CirclePause, CircleStop,
+  BookOpen, Captions, Check, CircleAlert, CirclePause, CirclePlay, CircleStop,
   LoaderCircle, Podcast, Trash2, X,
 } from "lucide-react"
 import bilibiliIcon from "./assets/bilibili.png"
@@ -35,6 +35,7 @@ export type Job = (
 export type TaskJob = { id: string; job: Job }
 
 const platformLabel = { youtube: "YouTube", bilibili: "Bilibili", apple_podcasts: "Apple Podcasts", local: "Local subtitles" } as const
+const coverGlyphs = { youtube: CirclePlay, bilibili: CirclePlay, apple_podcasts: Podcast, local: Captions }
 const stages = ["Extract subtitles", "Analyze with AI", "Edit and organize", "Generate article"]
 
 export function PlatformIcon({ platform }: { platform?: Article["platform"] }) {
@@ -51,10 +52,14 @@ export function PlatformIcon({ platform }: { platform?: Article["platform"] }) {
   return <Captions size={16} strokeWidth={1.7} className="shelf-local-icon" aria-hidden="true" />
 }
 
-export function Cover({ platform, thumbnailUrl, localCover, title, sourceUrl, withBackdrop }: ArticleIdentity & { withBackdrop?: boolean }) {
+export function Cover({ platform, thumbnailUrl, localCover, title, sourceUrl, withBackdrop, editorial }: ArticleIdentity & {
+  withBackdrop?: boolean
+  editorial?: boolean
+}) {
   const text = coverText(title)
   const coverPlatform = platform === "local" && sourceUrl && previewKey(sourceUrl)?.startsWith("apple_podcasts:")
     ? "apple_podcasts" : platform
+  const Glyph = (coverPlatform && coverGlyphs[coverPlatform]) || BookOpen
   const cover = useRef<HTMLSpanElement>(null)
   const [visible, setVisible] = useState(false)
   const [loaded, setLoaded] = useState<string>()
@@ -95,8 +100,10 @@ export function Cover({ platform, thumbnailUrl, localCover, title, sourceUrl, wi
     <span ref={cover} className="shelf-cover" data-platform={coverPlatform}
       data-cover-tone={text.tone} data-cover-loaded={Boolean(showCover && loaded === resolved)} aria-hidden="true">
       <span className="cover-typography">
+        {editorial && <Glyph className="cover-mark" size={16} strokeWidth={1.65} />}
         <span className="cover-title" data-compact={text.compact}>{text.label}</span>
       </span>
+      {!editorial && <Glyph className="cover-glyph" strokeWidth={1.65} />}
       {withBackdrop && coverPlatform === "apple_podcasts" && showCover && resolved && loaded === resolved &&
         <img className="cover-backdrop" alt="" src={resolved} referrerPolicy="no-referrer" />}
       {showCover && resolved && <img alt="" src={resolved} referrerPolicy="no-referrer"

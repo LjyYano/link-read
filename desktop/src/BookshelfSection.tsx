@@ -316,7 +316,7 @@ export function ArticleCard({ article, onRead, onDelete, onRegenerate, onStateCh
         setContextMenu({ x: event.clientX, y: event.clientY })
       }}>
       <button type="button" className="article-card-link" onClick={() => onRead(article)}>
-        <span className="article-card-media"><Cover {...article} withBackdrop /></span>
+        <span className="article-card-media"><Cover {...article} withBackdrop editorial /></span>
         <span className="article-card-info">
           <span className="article-card-title" title={article.title}>{article.title}</span>
           <SourceDetails {...article} compact />

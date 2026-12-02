@@ -127,6 +127,8 @@
   .library-workspace[data-reading="true"] .shelf-select-trigger,
   .library-workspace[data-reading="true"] .shelf-star-filter { gap: 4px; padding-inline: 5px; }
   .library-workspace[data-reading="true"] .shelf-list { display: grid; gap: 2px; padding: 6px 8px; }
+  .library-workspace[data-reading="true"] .cover-typography { padding: 5px 7px; }
+  .library-workspace[data-reading="true"] .cover-title { font-size: 11px; line-height: 1.28; }
   .library-workspace[data-reading="true"] .shelf-row {
     position: relative;
     grid-template-columns: minmax(0, 1fr);

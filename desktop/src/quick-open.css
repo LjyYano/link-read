@@ -78,6 +78,9 @@
   flex-shrink: 0;
 }
 .quick-open-thumb > .shelf-cover {
+  --cover-typography-display: none;
+  --cover-glyph-display: block;
+  --cover-glyph-size: 16px;
   width: 50px;
   height: 30px;
   aspect-ratio: auto;
@@ -85,8 +88,6 @@
 }
 .quick-open-thumb[data-platform="apple_podcasts"] { width: 50px; }
 .quick-open-thumb[data-platform="apple_podcasts"] > .shelf-cover { width: 32px; height: 32px; aspect-ratio: 1; }
-.quick-open-thumb .cover-typography { padding: 3px 5px; gap: 0; }
-.quick-open-thumb .cover-title { font-size: 9px; line-height: 1.2; -webkit-line-clamp: 2; }
 .quick-open-text { display: grid; gap: 3px; min-width: 0; flex: 1; }
 .quick-open-text strong {
   overflow: hidden;
