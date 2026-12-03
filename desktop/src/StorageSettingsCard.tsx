@@ -9,6 +9,7 @@ import {
   type LibrarySwitchResult, type LibraryTargetInspection, type StorageLocationStatus, type StorageMode,
 } from "./api"
 import { tr } from "./language.ts"
+import { isMacPlatform } from "./readerProtocol"
 import { SettingsHelp } from "./SettingsHelp"
 import {
   defaultMigrateChoice, displayLibraryPath, shouldOfferMigration, storageModeLabel,
@@ -173,7 +174,9 @@ function StorageSwitchDialog({
                 <strong>{tr("Switch only, without migrating")}</strong>
                 <small>
                   {inspection.targetArticleCount > 0
-                    ? tr("Opens the {0} articles already in the target folder—ideal for connecting to an existing iCloud library from another Mac.", inspection.targetArticleCount)
+                    ? (isMacPlatform()
+                      ? tr("Opens the {0} articles already in the target folder—ideal for connecting to an existing iCloud library from another Mac.", inspection.targetArticleCount)
+                      : tr("Opens the {0} articles already in the target folder.", inspection.targetArticleCount))
                     : tr("Switches directly to the target folder while leaving files in the previous folder untouched.")}
                 </small>
               </span>
@@ -223,6 +226,7 @@ export function StorageSettingsCard({
   onStorageChanged: (result: LibrarySwitchResult) => void
   onSyncRefresh?: () => Promise<void> | void
 }) {
+  const isMac = isMacPlatform()
   const [status, setStatus] = useState<StorageLocationStatus>()
   const [loading, setLoading] = useState(isTauri())
   const [inspecting, setInspecting] = useState(false)
@@ -354,7 +358,7 @@ export function StorageSettingsCard({
           <h2 id="settings-storage-heading">{tr("Storage & Sync")}</h2>
           <SettingsHelp label={tr("About storage and sync")}>
             <p>{tr("Article archives (transcripts, AI notes, covers, read/starred flags, custom details) and reading positions are stored at this location.")}</p>
-            <p>{tr("Choosing iCloud Drive stores the library in iCloud Drive/LinkRead and syncs automatically across Macs signed into the same Apple Account.")}</p>
+            {isMac && <p>{tr("Choosing iCloud Drive stores the library in iCloud Drive/LinkRead and syncs automatically across Macs signed into the same Apple Account.")}</p>}
             <p>{tr("API keys, YouTube cookies, task queue, speech cache, and rendered reader HTML always remain strictly local in the private app data folder.")}</p>
           </SettingsHelp>
         </div>
@@ -379,7 +383,7 @@ export function StorageSettingsCard({
               aria-labelledby="settings-storage-mode-label"
               id="settings-storage-mode"
             >
-              {options.map(option => {
+              {options.filter(option => isMac || option.id !== "icloud").map(option => {
                 const Icon = option.icon
                 const selected = status?.mode === option.id
                 const optionDisabled = controlsDisabled || Boolean(option.unavailable)
@@ -406,7 +410,7 @@ export function StorageSettingsCard({
                 )
               })}
             </div>
-            {status && !status.icloudAvailable && (
+            {isMac && status && !status.icloudAvailable && (
               <small className="settings-field-hint">
                 {tr("iCloud Drive is not enabled on this Mac. Turn it on in System Settings → Apple Account → iCloud.")}
               </small>
@@ -446,7 +450,7 @@ export function StorageSettingsCard({
                     onClick={() => void handleOpenFolder()}
                   >
                     <FolderOpen size={14} aria-hidden="true" />
-                    {tr("Open in Finder")}
+                    {isMac ? tr("Open in Finder") : tr("Open folder")}
                   </button>
                   {status.mode === "custom" && !status.envOverride && (
                     <button
@@ -459,7 +463,7 @@ export function StorageSettingsCard({
                       {tr("Change folder…")}
                     </button>
                   )}
-                  {status.isInIcloudDrive && (
+                  {isMac && status.isInIcloudDrive && (
                     <button
                       type="button"
                       className="secondary"

@@ -265,7 +265,7 @@ class BailianAsr:
     def transcribe(
         self, audio: Path, state_file: Path, *, progress=None, allow_empty=False, cancel: Event | None = None,
     ) -> list[TranscriptSegment]:
-        state = json.loads(state_file.read_text()) if state_file.is_file() else {}
+        state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.is_file() else {}
         task = state.get("task_id")
         if task:
             report(progress, "asr_resume", "Continuing to poll the submitted speech job without uploading again")

@@ -18,6 +18,7 @@
         "height": 640,
         "minWidth": 720,
         "minHeight": 580,
+        "decorations": true,
         "backgroundThrottling": "disabled",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
@@ -25,14 +26,14 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: linkread-reader: https://i.ytimg.com https://*.hdslb.com https://*.mzstatic.com; style-src 'self'; connect-src ipc: http://ipc.localhost; frame-src linkread-reader:; object-src 'none'",
+      "csp": "default-src 'self'; img-src 'self' data: linkread-reader: http://linkread-reader.localhost https://i.ytimg.com https://*.hdslb.com https://*.mzstatic.com; style-src 'self'; connect-src ipc: http://ipc.localhost; frame-src linkread-reader: http://linkread-reader.localhost; object-src 'none'",
       "capabilities": ["main"]
     }
   },
   "bundle": {
     "active": false,
     "targets": ["app"],
-    "icon": ["icons/icon.png", "icons/icon.icns"],
+    "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
     "macOS": { "minimumSystemVersion": "12.0" }
   }
 }

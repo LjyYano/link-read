@@ -3,6 +3,7 @@ import { ExternalLink, FileText, KeyRound, LoaderCircle, RotateCw, ShieldAlert, 
 import { openPrivacySettings } from "./api"
 import { useArticleDialog } from "./articleDialog"
 import { tr } from "./language"
+import { isMacPlatform } from "./readerProtocol"
 import type { YoutubeCookiePermissionKind } from "./youtubeGuidance"
 import "./article-dialog.css"
 
@@ -34,8 +35,9 @@ export function YoutubeCookiePermissionDialog({
     setOpenError("")
   }, [kind, browserLabel])
 
-  const isKeychain = kind === "keychain"
-  const isSafari = kind === "safari_full_disk_access"
+  const isMac = isMacPlatform()
+  const isKeychain = isMac && kind === "keychain"
+  const isSafari = isMac && kind === "safari_full_disk_access"
 
   const title = isKeychain
     ? tr("macOS Keychain access required")
@@ -43,7 +45,9 @@ export function YoutubeCookiePermissionDialog({
     ? tr("Permission required to read Safari cookies")
     : tr("Permission required to read {0} cookies", browserLabel)
 
-  const summary = isKeychain
+  const summary = !isMac
+    ? tr("Make sure you are signed in to YouTube in this browser, or import a cookies.txt file.")
+    : isKeychain
     ? tr("macOS Keychain denied access while decrypting {0}'s cookies. Retesting will trigger the macOS Keychain password prompt again.", browserLabel)
     : isSafari
     ? tr("macOS blocks other apps from reading Safari's container by default. Grant Full Disk Access in System Settings, or switch to another browser or cookies.txt.")
@@ -121,7 +125,7 @@ export function YoutubeCookiePermissionDialog({
           <X size={18} aria-hidden="true" />
         </button>
       </header>
-      <div className="article-dialog-body">
+      {isMac && <div className="article-dialog-body">
         <ol className="permission-steps">
           {steps.map((step, index) => (
             <li key={index}>
@@ -137,14 +141,14 @@ export function YoutubeCookiePermissionDialog({
           </p>
         )}
         {openError && <p className="error-line" role="alert">{openError}</p>}
-      </div>
+      </div>}
       <footer className="cookie-permission-footer">
         <button type="button" className="text-button cookie-permission-alt" disabled={testing} onClick={onUseCookiesFile}>
           <FileText size={14} aria-hidden="true" />
           {tr("Use cookies.txt")}
         </button>
         <div className="cookie-permission-actions">
-          {isKeychain ? (
+          {!isMac || isKeychain ? (
             <>
               <button type="button" className="secondary" disabled={testing} onClick={onClose}>
                 {tr("Close")}

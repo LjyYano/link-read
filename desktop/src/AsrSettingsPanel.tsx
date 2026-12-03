@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ChevronDown, CircleAlert, ExternalLink, FolderOpen, LoaderCircle, RefreshCw } from "lucide-react"
 import { checkFfmpeg, locateFfmpeg, openExternal, testAsrConnection, type FfmpegStatus } from "./api"
 import { ConnectionRevision } from "./connectionState"
+import { isMacPlatform, isWindowsPlatform } from "./readerProtocol"
 import { SettingsHelp } from "./SettingsHelp"
 import { SettingsSecretField } from "./SettingsSecretField"
 import { SettingsValidationError, validateAsrConfiguration } from "./settingsState"
@@ -16,6 +17,11 @@ export function AsrSettingsPanel({ value, onChange, token, onToken, apiToken, sa
   disabled: boolean; onTestingChange?: (busy: boolean) => void; onClearToken?: () => void
   footer?: ReactNode
 }) {
+  const ffmpegDownloadGuide = isMacPlatform()
+    ? tr("Download a macOS executable from the official FFmpeg site, extract it to a permanent folder, and select the program. Select the FFmpeg binary.")
+    : isWindowsPlatform()
+      ? tr("Download a Windows executable (ffmpeg.exe) from the official FFmpeg site. Extract it to a permanent folder, then select ffmpeg.exe.")
+      : tr("Download an executable for this computer from the official FFmpeg site. Extract it to a permanent folder, then select the FFmpeg binary.")
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<ConnectionResult>()
   const revision = useRef(new ConnectionRevision())
@@ -239,7 +245,7 @@ export function AsrSettingsPanel({ value, onChange, token, onToken, apiToken, sa
           </div>
           <details className="environment-guide">
             <summary>{tr("Need FFmpeg?")}</summary>
-            <p>{tr("Download a macOS executable from the official FFmpeg site, extract it to a permanent folder, and select the program. Select the FFmpeg binary.")}</p>
+            <p>{ffmpegDownloadGuide}</p>
             <button type="button" className="text-button" disabled={disabled}
               onClick={() => void openExternal("https://ffmpeg.org/download.html").catch(error => {
                 if (mounted.current) setDependencyError({ configuredPath: currentValue.current.ffmpegPath, message: String(error) })

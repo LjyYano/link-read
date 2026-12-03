@@ -362,6 +362,7 @@ pub enum PrivacySettingsPane {
     Privacy,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl PrivacySettingsPane {
     pub fn macos_url(self) -> &'static str {
         match self {
@@ -496,7 +497,7 @@ pub fn youtube_cookie_args(
                 || path.len() > 4096
                 || path.chars().any(char::is_control)
                 || !target.is_absolute()
-                || target.is_symlink()
+                || crate::platform::is_symlink_or_reparse(target)
                 || !target.is_file()
             {
                 return Err("The cookies.txt file is missing or unreadable. Select it again in Settings".into());
@@ -592,16 +593,16 @@ pub fn video_url(source: &str) -> AppResult<Url> {
     video_links::canonical(source)
 }
 
+pub fn supported_subtitle_extension(extension: &str) -> bool {
+    let extension = extension.to_ascii_lowercase();
+    matches!(extension.as_str(), "srt" | "vtt" | "json") || (cfg!(windows) && extension == "ass")
+}
+
 pub fn subtitle_file(source: &Path) -> AppResult<()> {
     let supported = source
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "srt" | "vtt" | "json"
-            )
-        });
+        .is_some_and(supported_subtitle_extension);
     if !source.is_absolute() || !source.is_file() || !supported {
         return Err("Choose a readable SRT, VTT, or LinkRead JSON subtitle file.".into());
     }
@@ -636,7 +637,10 @@ pub fn external_url(value: &str) -> AppResult<Url> {
 pub fn export_file_stem(title: &str) -> String {
     let mut result = String::new();
     for ch in title.trim().chars() {
-        let ch = if ch.is_control() || matches!(ch, '/' | '\\' | ':') {
+        let ch = if ch.is_control()
+            || matches!(ch, '/' | '\\' | ':')
+            || (cfg!(windows) && matches!(ch, '<' | '>' | '"' | '|' | '?' | '*'))
+        {
             '_'
         } else {
             ch

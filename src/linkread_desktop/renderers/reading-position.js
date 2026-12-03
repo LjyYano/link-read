@@ -82,9 +82,10 @@
     const nonce = new Uint32Array(4);
     try { root.crypto.getRandomValues(nonce); } catch { nonce.forEach((_, index) => { nonce[index] = Math.random() * 4294967296; }); }
     const session = Array.from(nonce, number => number.toString(16).padStart(8, '0')).join('');
-    const embedded = root.parent !== root && (root.__linkreadDesktop === true || root.location?.protocol === 'linkread-reader:');
+    const embedded = root.parent !== root && (root.__linkreadDesktop === true
+      || root.location?.protocol === 'linkread-reader:' || root.location?.origin === 'http://linkread-reader.localhost');
     const allowedHostOrigin = origin =>
-      origin === 'null' || origin === 'tauri://localhost' || origin === 'https://tauri.localhost'
+      origin === 'null' || origin === 'tauri://localhost' || origin === 'http://tauri.localhost' || origin === 'https://tauri.localhost'
       || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin);
     try { root.history.scrollRestoration = 'manual'; } catch {}
     const initialTab = options.getActiveTab() || 'transcript';

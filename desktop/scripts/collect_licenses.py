@@ -27,7 +27,8 @@ DESKTOP = Path(__file__).resolve().parents[1]
 ROOT = DESKTOP.parent
 NOTICE_NAME = re.compile(r"^(?:unlicen[cs]e|licen[cs]e|copying|copyright|notice|authors|third[-_]?party)(?:$|[._-])", re.I)
 LICENSE_TEXT_NAME = re.compile(r"(?:^|[./_-])(?:unlicen[cs]e|licen[cs]e|copying)(?:$|[./_-])", re.I)
-CODE_SUFFIXES = {".py", ".pyc", ".rs", ".js", ".ts", ".json", ".so", ".dll", ".dylib", ".exe"}
+NATIVE_LIBRARY_SUFFIXES = {".dylib", ".so", ".dll", ".pyd"}
+CODE_SUFFIXES = {".py", ".pyc", ".rs", ".js", ".ts", ".json", ".exe"} | NATIVE_LIBRARY_SUFFIXES
 
 
 def notice_files(directory: Path) -> list[Path]:
@@ -65,7 +66,7 @@ def bundled_native_libraries(sidecar_dir: Path) -> list[str]:
     return sorted(
         path.relative_to(sidecar_dir).as_posix()
         for path in sidecar_dir.rglob("*")
-        if path.is_file() and path.suffix.lower() in {".dylib", ".so"}
+        if path.is_file() and path.suffix.lower() in NATIVE_LIBRARY_SUFFIXES
     )
 
 
@@ -132,7 +133,7 @@ class Collector:
                                 "license": license_id, "sources": sources, "files": copied})
 
     def project(self) -> dict:
-        project = tomllib.loads((self.root / "pyproject.toml").read_text())["project"]
+        project = tomllib.loads((self.root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
         required = [
             "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "LICENSES/Apache-2.0.txt", "desktop/LICENSE",
             "desktop/licenses/octicons.LICENSE.txt",
@@ -145,7 +146,7 @@ class Collector:
         self.add("project", project["name"], project["version"], project["license"],
                  ["https://github.com/LjyYano/link-read-desktop"], [(self.root / name, name) for name in required])
         vendor = self.root / "src/linkread_desktop/renderers/vendor"
-        inventory = json.loads((self.desktop / "scripts/vendor_licenses.json").read_text())
+        inventory = json.loads((self.desktop / "scripts/vendor_licenses.json").read_text(encoding="utf-8"))
         covered = set()
         for entry in inventory:
             for asset, expected in entry["assets"].items():
@@ -210,14 +211,17 @@ class Collector:
             sources = info.get_all("Project-URL", []) + ([info["Home-page"]] if info.get("Home-page") else [])
             self.add("python", name, distribution.version, info.get("License-Expression") or info.get("License"),
                      sources, files, info.get_all("License-File", []))
-        python_license = Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"
-        if not python_license.is_file():
-            python_license = Path(sys.base_prefix) / "LICENSE.txt"
+        base = Path(sys.base_prefix)
+        candidates = [Path(sysconfig.get_path("stdlib")) / "LICENSE.txt", base / "LICENSE.txt"]
+        if sys.platform == "win32":
+            candidates.reverse()
+        candidates.append(base / "LICENSE")
+        python_license = next((path for path in candidates if path.is_file()), None)
         self.add("runtime", "CPython", sys.version.split()[0], "PSF-2.0 and included notices",
-                 ["https://www.python.org/"], [(python_license, "LICENSE.txt")] if python_license.is_file() else [])
+                 ["https://www.python.org/"], [(python_license, python_license.name)] if python_license else [])
 
     def npm(self) -> None:
-        lock = json.loads((self.desktop / "package-lock.json").read_text())
+        lock = json.loads((self.desktop / "package-lock.json").read_text(encoding="utf-8"))
         for relative, entry in sorted(lock["packages"].items()):
             if not relative or entry.get("dev"):
                 continue
@@ -227,7 +231,7 @@ class Collector:
             manifest = directory / "package.json"
             if not manifest.is_file():
                 raise RuntimeError(f"Missing npm dependency {relative}@{entry.get('version')}; run npm ci")
-            package = json.loads(manifest.read_text())
+            package = json.loads(manifest.read_text(encoding="utf-8"))
             if package["version"] != entry["version"]:
                 raise RuntimeError(f"npm lock mismatch: {package['name']} is {package['version']}, expected {entry['version']}; run npm ci")
             repository = package.get("repository", {})
@@ -242,7 +246,7 @@ class Collector:
         if not shutil.which("cargo"):
             raise RuntimeError("cargo is required to collect the exact native dependency notices; install the target Rust toolchain before App packaging")
         result = subprocess.run(["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target],
-                                cwd=self.desktop / "src-tauri", text=True, capture_output=True, check=True, timeout=300)
+                                cwd=self.desktop / "src-tauri", encoding="utf-8", capture_output=True, check=True, timeout=300)
         graph = json.loads(result.stdout)
         selected = {node["id"] for node in graph["resolve"]["nodes"]} - set(graph["workspace_members"])
         for package in sorted(graph["packages"], key=lambda value: (value["name"], value["version"])):
@@ -266,7 +270,7 @@ class Collector:
         data = {
             "schema_version": 1, "generator": "linkread-desktop/collect_licenses.py",
             "target": target, "python": sys.version.split()[0],
-            "app_version": json.loads((self.desktop / "package.json").read_text())["version"],
+            "app_version": json.loads((self.desktop / "package.json").read_text(encoding="utf-8"))["version"],
             "scope": "Project notices, vendored reader assets, Python runtime/package and packager dependency notices, installed npm production dependencies, and target-resolved Rust dependency notices. Build dependencies may be included as a conservative superset. This inventory does not replace review of native libraries, source-delivery duties, or distribution terms.",
             "inputs": {name: hashlib.sha256((self.root / name).read_bytes()).hexdigest() for name in inputs},
             "components": self.components,
@@ -289,7 +293,7 @@ def main() -> int:
         raise RuntimeError(f"Missing --sidecar-dir directory: {args.sidecar_dir}")
     if output.exists() and any(output.iterdir()):
         manifest = output / "manifest.json"
-        if not manifest.is_file() or json.loads(manifest.read_text()).get("generator") != "linkread-desktop/collect_licenses.py":
+        if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")).get("generator") != "linkread-desktop/collect_licenses.py":
             raise RuntimeError(f"Refusing to replace a non-generated, non-empty directory: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
     extra_python = bundled_python_distributions(args.sidecar_dir) if args.sidecar_dir is not None else None
@@ -304,6 +308,7 @@ def main() -> int:
         collector.rust(args.target)
         (staging / "manifest.json").write_text(
             json.dumps(collector.manifest(args.target, native_libraries=native_libraries), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
         )
         if output.exists():
             shutil.rmtree(output)

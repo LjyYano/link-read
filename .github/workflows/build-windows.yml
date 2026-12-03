@@ -1,0 +1,94 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Installer architecture
+        type: choice
+        default: x64
+        options:
+          - x64
+          - arm64
+      run_tests:
+        description: Run the Python, Rust and frontend tests before packaging
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    # PyInstaller freezes the running Python interpreter's architecture.
+    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: ${{ inputs.arch }}
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -m pip install -e '.[youtube,test]' pyinstaller
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix desktop
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+          key: ${{ inputs.arch }}
+      - name: Test Python backend
+        if: inputs.run_tests
+        run: .\.venv\Scripts\python.exe -m pytest -q
+      - name: Test Rust desktop shell
+        if: inputs.run_tests
+        working-directory: desktop/src-tauri
+        run: cargo test --quiet
+      - name: Build and test frontend
+        if: inputs.run_tests
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test tests/*.test.mjs
+      - name: Build and verify NSIS installer
+        shell: pwsh
+        env:
+          LINKREAD_ARCH: ${{ inputs.arch }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $releaseArgs = @('--arch', $env:LINKREAD_ARCH)
+          $publicKeyFile = $null
+          try {
+            if ($env:TAURI_UPDATER_PUBLIC_KEY -and $env:TAURI_SIGNING_PRIVATE_KEY) {
+              $publicKeyFile = Join-Path $env:RUNNER_TEMP 'linkread-updater.pub'
+              [IO.File]::WriteAllText($publicKeyFile, $env:TAURI_UPDATER_PUBLIC_KEY)
+              $releaseArgs += @('--sign-updater', '--public-key', $publicKeyFile)
+            }
+            .\.venv\Scripts\python.exe desktop\scripts\release_win.py @releaseArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($publicKeyFile) { Remove-Item -LiteralPath $publicKeyFile -ErrorAction SilentlyContinue }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LinkRead-windows-${{ inputs.arch }}
+          if-no-files-found: error
+          path: |
+            desktop/build/release/windows/${{ inputs.arch }}/*/LinkRead-windows-*-setup.exe
+            desktop/build/release/windows/${{ inputs.arch }}/*/LinkRead-windows-*-setup.exe.sig
+            desktop/build/release/windows/${{ inputs.arch }}/*/latest.json
+            desktop/build/licenses/manifest.json

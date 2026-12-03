@@ -2,14 +2,12 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     env,
     ffi::OsString,
-    fs,
     future::{poll_fn, Future},
     io,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     pin::pin,
     process::{ExitStatus, Stdio},
-    sync::{Mutex, MutexGuard, RwLock},
+    sync::{Arc, Mutex, MutexGuard, RwLock},
     task::Poll,
     time::{Duration, Instant},
 };
@@ -23,8 +21,8 @@ use tokio::{
 };
 
 use crate::{
-    cli_models::home_dir,
     credentials,
+    platform::{self, home_dir, ProcessGroupHandle},
     tools::{ToolKind, ToolSpec},
     types::{
         details, preview_id, subtitle_file, validated_api_base_url, video_url,
@@ -32,6 +30,8 @@ use crate::{
         GenerationResult, Progress, Provider, SidecarEvent, YoutubeCookieOptions,
     },
 };
+
+pub use crate::platform::{command_paths, is_executable_file as executable_file};
 
 pub const GENERATION_CANCEL_GRACE: Duration = Duration::from_secs(5);
 pub const MAX_SIDECAR_STDOUT: u64 = 64 * 1024 * 1024;
@@ -102,38 +102,29 @@ impl Locations {
 }
 
 #[derive(Default)]
-pub struct ActiveQueries(Mutex<HashSet<i32>>);
+pub struct ActiveQueries(Mutex<HashMap<u32, Arc<ProcessGroupHandle>>>);
 
 impl ActiveQueries {
-    fn register(&self, pgid: i32) {
-        if pgid > 0 {
-            lock_unpoisoned(&self.0).insert(pgid);
-        }
-    }
-
-    fn unregister(&self, pgid: i32) {
-        if pgid > 0 {
-            lock_unpoisoned(&self.0).remove(&pgid);
-        }
-    }
-
     pub fn cancel_all_on_exit(&self, grace: Duration) {
-        let pgids: Vec<i32> = lock_unpoisoned(&self.0).drain().collect();
-        if pgids.is_empty() {
+        let groups: Vec<_> = lock_unpoisoned(&self.0)
+            .drain()
+            .map(|(_, group)| group)
+            .collect();
+        if groups.is_empty() {
             return;
         }
-        for &pgid in &pgids {
-            let _ = signal_process_group(pgid, libc::SIGTERM);
+        for group in &groups {
+            let _ = group.terminate();
         }
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
-            if pgids.iter().all(|&pgid| !is_process_group_alive(pgid)) {
+            if groups.iter().all(|group| !group.is_alive()) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        for &pgid in &pgids {
-            let _ = signal_process_group(pgid, libc::SIGKILL);
+        for group in &groups {
+            let _ = group.kill();
         }
     }
 }
@@ -161,7 +152,7 @@ impl ArticleChatProcessState {
 
 struct ActiveChatProcess {
     article_id: String,
-    pid: Option<i32>,
+    group: Option<ProcessGroupHandle>,
     cancel_deadline: Option<Instant>,
     cancel_notice: Option<oneshot::Sender<Instant>>,
 }
@@ -260,7 +251,7 @@ impl ArticleChatProcesses {
             request_id.to_owned(),
             ActiveChatProcess {
                 article_id: article_id.to_owned(),
-                pid: None,
+                group: None,
                 cancel_deadline: None,
                 cancel_notice: None,
             },
@@ -342,10 +333,12 @@ impl ArticleChatProcesses {
             }
         }
         while Instant::now() < deadline {
-            let alive = lock_unpoisoned(&self.0)
-                .active
-                .values()
-                .any(|process| process.pid.is_some_and(is_process_group_alive));
+            let alive = lock_unpoisoned(&self.0).active.values().any(|process| {
+                process
+                    .group
+                    .as_ref()
+                    .is_some_and(ProcessGroupHandle::is_alive)
+            });
             if !alive {
                 return;
             }
@@ -360,8 +353,9 @@ impl ArticleChatProcesses {
 impl ActiveChatProcess {
     fn cancel(&mut self, grace: Duration) -> AppResult<()> {
         if self.cancel_deadline.is_none() {
-            if let Some(pid) = self.pid {
-                signal_process_group(pid, libc::SIGTERM)
+            if let Some(group) = &self.group {
+                group
+                    .terminate()
                     .map_err(|error| details("Could not stop the article question", error))?;
             }
             let deadline = Instant::now() + grace;
@@ -374,8 +368,8 @@ impl ActiveChatProcess {
     }
 
     fn kill_group(&mut self) {
-        if let Some(pid) = self.pid.take() {
-            let _ = signal_process_group(pid, libc::SIGKILL);
+        if let Some(group) = self.group.take() {
+            let _ = group.kill();
         }
     }
 }
@@ -409,23 +403,20 @@ impl ArticleChatRequest<'_> {
         if active.cancel_deadline.is_some() {
             return Err(chat_cancelled());
         }
-        command.as_std_mut().process_group(0);
-        let mut child = command
+        command
             .env("LINKREAD_WATCH_PARENT", "1")
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| {
-                GenerationFailure::context(
-                    details("Could not start the LinkRead core", error),
-                    "core_setup",
-                    "setup",
-                )
-            })?;
+            .stdout(Stdio::piped());
+        let (mut child, group) = platform::spawn_grouped(command).map_err(|error| {
+            GenerationFailure::context(
+                details("Could not start the LinkRead core", error),
+                "core_setup",
+                "setup",
+            )
+        })?;
         let stdin = child.stdin.take();
         let (notice, cancelled) = oneshot::channel();
-        active.pid = child.id().map(|pid| pid as i32);
+        active.group = Some(group);
         active.cancel_notice = Some(notice);
         Ok((
             ArticleChatChild {
@@ -446,10 +437,15 @@ impl ArticleChatRequest<'_> {
         let Some(status) = child.try_wait()? else {
             return Ok(None);
         };
-        if active.cancel_deadline.is_some() && active.pid.is_some_and(is_process_group_alive) {
+        if active.cancel_deadline.is_some()
+            && active
+                .group
+                .as_ref()
+                .is_some_and(ProcessGroupHandle::is_alive)
+        {
             return Ok(None);
         }
-        active.pid = None;
+        active.group = None;
         Ok(Some(status))
     }
 }
@@ -470,7 +466,7 @@ pub struct GenerationState {
 pub struct ActiveProcess {
     pub request_id: String,
     pub source_key: Option<String>,
-    pub pid: Option<i32>,
+    pub group: Option<ProcessGroupHandle>,
     pub leader_status: Option<ExitStatus>,
     pub cancel_deadline: Option<Instant>,
     pub cancel_notice: Option<oneshot::Sender<Instant>>,
@@ -582,7 +578,7 @@ impl Generation {
         state.active = Some(ActiveProcess {
             request_id: request_id.to_owned(),
             source_key,
-            pid: None,
+            group: None,
             leader_status: None,
             cancel_deadline: None,
             cancel_notice: None,
@@ -604,14 +600,11 @@ impl Generation {
         if active.cancel_deadline.is_some() {
             return Err("Generation cancelled".into());
         }
-        command.as_std_mut().process_group(0);
-        let mut child = command
-            .kill_on_drop(true)
-            .spawn()
+        let (mut child, group) = platform::spawn_grouped(command)
             .map_err(|error| details("Could not start the LinkRead core", error))?;
         let stdin = child.stdin.take();
         let (notice, cancelled) = oneshot::channel();
-        active.pid = child.id().map(|pid| pid as i32);
+        active.group = Some(group);
         active.cancel_notice = Some(notice);
         Ok((
             GenerationChild {
@@ -642,18 +635,19 @@ impl Generation {
                 return Ok(None);
             };
             if active
-                .pid
-                .is_some_and(is_process_group_alive)
+                .group
+                .as_ref()
+                .is_some_and(ProcessGroupHandle::is_alive)
             {
                 active.leader_status = Some(status);
                 return Ok(None);
             }
-            active.pid = None;
+            active.group = None;
             return Ok(Some(status));
         }
         let status = child.try_wait();
         if !matches!(status, Ok(None)) {
-            active.pid = None;
+            active.group = None;
         }
         status
     }
@@ -709,8 +703,8 @@ impl Generation {
         if let Some(active) = state.active.as_mut().filter(|active| {
             active.request_id == request_id && (!cancelled_only || active.cancel_deadline.is_some())
         }) {
-            if let Some(pid) = active.pid.take() {
-                let _ = signal_process_group(pid, libc::SIGKILL);
+            if let Some(group) = active.group.take() {
+                let _ = group.kill();
             }
         }
     }
@@ -724,20 +718,20 @@ impl Generation {
                     mark_cancelled(active, grace);
                 }
                 active
-                    .pid
-                    .zip(active.cancel_deadline)
-                    .map(|(pid, deadline)| (active.request_id.clone(), pid, deadline))
+                    .cancel_deadline
+                    .map(|deadline| (active.request_id.clone(), deadline))
             })
         };
-        if let Some((request_id, pid, deadline)) = pending {
+        if let Some((request_id, deadline)) = pending {
             while Instant::now() < deadline {
                 let done = {
                     let state = lock_unpoisoned(&self.0);
-                    let still_pinned = state
+                    !state
                         .active
                         .as_ref()
-                        .is_some_and(|active| active.request_id == request_id && active.pid.is_some());
-                    !still_pinned || !is_process_group_alive(pid)
+                        .filter(|active| active.request_id == request_id)
+                        .and_then(|active| active.group.as_ref())
+                        .is_some_and(ProcessGroupHandle::is_alive)
                 };
                 if done {
                     return;
@@ -765,27 +759,6 @@ fn remember_request(requests: &mut VecDeque<String>, request_id: &str) {
     }
 }
 
-fn is_process_group_alive(pid: i32) -> bool {
-    if pid <= 0 {
-        return false;
-    }
-    if unsafe { libc::kill(-pid, 0) } == 0 {
-        return true;
-    }
-    io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-}
-
-fn signal_process_group(pid: i32, signal: i32) -> io::Result<()> {
-    // The sidecar and the CLI processes it starts share this process group.
-    if unsafe { libc::kill(-pid, signal) } != 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            return Err(error);
-        }
-    }
-    Ok(())
-}
-
 fn mark_cancelled(active: &mut ActiveProcess, grace: Duration) {
     let deadline = Instant::now() + grace;
     active.cancel_deadline = Some(deadline);
@@ -796,50 +769,14 @@ fn mark_cancelled(active: &mut ActiveProcess, grace: Duration) {
 
 fn stop_process(active: &mut ActiveProcess, grace: Duration) -> AppResult<()> {
     if active.cancel_deadline.is_none() {
-        if let Some(pid) = active.pid {
-            signal_process_group(pid, libc::SIGTERM)
+        if let Some(group) = &active.group {
+            group
+                .terminate()
                 .map_err(|error| details("Could not cancel generation. Try again.", error))?;
         }
         mark_cancelled(active, grace);
     }
     Ok(())
-}
-
-pub fn command_paths() -> Vec<PathBuf> {
-    let mut paths = env::var_os("PATH").map_or_else(Vec::new, |path| {
-        env::split_paths(&path)
-            .filter(|path| path.is_absolute())
-            .collect()
-    });
-    paths.extend(
-        [
-            "/opt/homebrew/bin",
-            "/opt/homebrew/sbin",
-            "/usr/local/bin",
-            "/usr/bin",
-            "/bin",
-        ]
-        .map(PathBuf::from),
-    );
-    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
-        paths.extend(
-            [
-                ".local/bin",
-                ".npm-global/bin",
-                ".volta/bin",
-                ".bun/bin",
-                ".deno/bin",
-            ]
-            .map(|directory| home.join(directory)),
-        );
-    }
-    paths
-}
-
-pub fn executable_file(path: &Path) -> bool {
-    path.is_absolute()
-        && fs::metadata(path)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 pub fn tool_path(provider: &Provider, custom: &str) -> Option<PathBuf> {
@@ -865,8 +802,7 @@ pub(crate) fn tool_path_in(
     }
     for name in &spec.executables {
         for directory in &directories {
-            let path = directory.join(name);
-            if executable_file(&path) {
+            if let Some(path) = platform::find_executable(directory, name) {
                 return Some(path);
             }
         }
@@ -874,37 +810,60 @@ pub(crate) fn tool_path_in(
     None
 }
 
+#[cfg(windows)]
+const SIDECAR_NAME: &str = "linkread-sidecar.exe";
+#[cfg(not(windows))]
+const SIDECAR_NAME: &str = "linkread-sidecar";
+
 fn release_sidecar_path(exe: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
     let onedir = exe
         .parent()
-        .and_then(|parent| parent.parent())
-        .map(|contents| contents.join("Resources/sidecar/linkread-sidecar"));
+        .map(|parent| parent.join("resources/sidecar").join(SIDECAR_NAME));
+    #[cfg(not(windows))]
+    let onedir = exe
+        .parent()
+        .and_then(Path::parent)
+        .map(|contents| contents.join("Resources/sidecar").join(SIDECAR_NAME));
     if let Some(candidate) = onedir.filter(|path| executable_file(path)) {
         return Some(candidate);
     }
-    let flat = exe.with_file_name("linkread-sidecar");
+    let flat = exe.with_file_name(SIDECAR_NAME);
     executable_file(&flat).then_some(flat)
 }
 
 pub fn sidecar(locations: &Locations) -> AppResult<Command> {
     let mut command = if cfg!(debug_assertions) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let python = env::var_os("LINKREAD_PYTHON")
-            .map_or_else(|| root.join(".venv/bin/python"), PathBuf::from);
-        if !executable_file(&python) {
-            return Err(
-                "The LinkRead Python environment was not found. Create the repository's .venv or configure LINKREAD_PYTHON".into(),
-            );
+        let venv_python = if cfg!(windows) {
+            ".venv/Scripts/python.exe"
+        } else {
+            ".venv/bin/python"
+        };
+        let python =
+            env::var_os("LINKREAD_PYTHON").map_or_else(|| root.join(venv_python), PathBuf::from);
+        if executable_file(&python) {
+            let mut command = std::process::Command::new(python);
+            command
+                .args(["-m", "linkread_desktop.desktop"])
+                .env("PYTHONPATH", root.join("src"));
+            command
+        } else {
+            let path = root
+                .join("desktop/src-tauri/resources/sidecar")
+                .join(SIDECAR_NAME);
+            if !cfg!(windows) || !executable_file(&path) {
+                return Err("The LinkRead Python environment was not found. Create the repository's .venv or configure LINKREAD_PYTHON".into());
+            }
+            std::process::Command::new(path)
         }
-        let mut command = std::process::Command::new(python);
-        command
-            .args(["-m", "linkread_desktop.desktop"])
-            .env("PYTHONPATH", root.join("src"));
-        command
     } else {
         let exe = env::current_exe().map_err(|error| details("Could not find the LinkRead app path", error))?;
         let Some(path) = release_sidecar_path(&exe) else {
-            return Err("The app is missing its bundled LinkRead core. Use the full LinkRead.app".into());
+            return Err(
+                "The app is missing its bundled LinkRead core. Use the full LinkRead installation"
+                    .into(),
+            );
         };
         let mut command = std::process::Command::new(path);
         command.env_remove("PYTHONPATH").env_remove("PYTHONHOME");
@@ -929,46 +888,53 @@ pub fn sidecar(locations: &Locations) -> AppResult<Command> {
         .env("LINKREAD_WATCH_PARENT", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stderr(Stdio::null());
+    platform::configure_std_command(&mut command);
     Ok(Command::from(command))
 }
 
-/// A packaged sidecar can spawn child workers. Dropping only the direct Child
-/// can leave descendants running after a timeout or future cancellation.
-pub struct QueryProcessGroup(pub(crate) Option<i32>);
+/// A packaged sidecar may start workers which outlive the direct child.
+pub struct QueryProcessGroup(Option<Arc<ProcessGroupHandle>>);
 
 impl QueryProcessGroup {
+    pub fn new(group: ProcessGroupHandle) -> Self {
+        Self(Some(Arc::new(group)))
+    }
+
     pub fn disarm(&mut self) {
-        self.0 = None;
+        self.0.take();
     }
 }
 
 impl Drop for QueryProcessGroup {
     fn drop(&mut self) {
-        if let Some(pgid) = self.0.filter(|pid| *pid > 0) {
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
+        if let Some(group) = &self.0 {
+            let _ = group.kill();
         }
     }
 }
 
 pub struct TrackedQueryGroup<'a> {
     group: QueryProcessGroup,
-    pgid: Option<i32>,
+    pid: Option<u32>,
     registry: Option<&'a ActiveQueries>,
     stdin: Option<ChildStdin>,
 }
 
 impl<'a> TrackedQueryGroup<'a> {
-    fn new(pgid: Option<i32>, registry: Option<&'a ActiveQueries>, stdin: Option<ChildStdin>) -> Self {
-        if let (Some(pid), Some(active)) = (pgid, registry) {
-            active.register(pid);
+    fn new(
+        group: ProcessGroupHandle,
+        pid: Option<u32>,
+        registry: Option<&'a ActiveQueries>,
+        stdin: Option<ChildStdin>,
+    ) -> Self {
+        let group = QueryProcessGroup::new(group);
+        if let (Some(pid), Some(active), Some(handle)) = (pid, registry, &group.0) {
+            lock_unpoisoned(&active.0).insert(pid, Arc::clone(handle));
         }
         Self {
-            group: QueryProcessGroup(pgid),
-            pgid,
+            group,
+            pid,
             registry,
             stdin,
         }
@@ -983,8 +949,8 @@ impl<'a> TrackedQueryGroup<'a> {
 impl Drop for TrackedQueryGroup<'_> {
     fn drop(&mut self) {
         self.stdin.take();
-        if let (Some(pid), Some(active)) = (self.pgid, self.registry) {
-            active.unregister(pid);
+        if let (Some(pid), Some(active)) = (self.pid, self.registry) {
+            lock_unpoisoned(&active.0).remove(&pid);
         }
     }
 }
@@ -1000,18 +966,14 @@ pub async fn run_command_output<'a>(
     deadline: Duration,
     registry: Option<&'a ActiveQueries>,
 ) -> Result<(ExitStatus, Vec<u8>, TrackedQueryGroup<'a>), QueryOutputError> {
-    command.as_std_mut().process_group(0);
-    let mut child = command
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(QueryOutputError::Start)?;
+    let (mut child, group) =
+        platform::spawn_grouped(&mut command).map_err(QueryOutputError::Start)?;
     let stdin = child.stdin.take();
     let stdout = child
         .stdout
         .take()
         .ok_or_else(|| QueryOutputError::Start(io::Error::other("missing stdout pipe")))?;
-    let pgid = child.id().map(|pid| pid as i32);
-    let mut guard = TrackedQueryGroup::new(pgid, registry, stdin);
+    let mut guard = TrackedQueryGroup::new(group, child.id(), registry, stdin);
     let result = tokio::time::timeout(deadline, async {
         let mut bytes = Vec::new();
         stdout
@@ -1077,7 +1039,7 @@ pub async fn query_tracked<T: DeserializeOwned>(
     query_command_tracked(command, deadline, timeout_message, registry).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub async fn query_command<T: DeserializeOwned>(
     command: Command,
     deadline: Duration,
@@ -1662,7 +1624,9 @@ async fn generation_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::Path};
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn article_chat_reserves_requests_by_article_and_enforces_global_cap() {
@@ -1719,6 +1683,7 @@ mod tests {
         assert_eq!(state.cancelled_requests.len(), 64);
     }
 
+    #[cfg(unix)]
     #[test]
     fn article_chat_stop_escalates_when_process_group_ignores_sigterm() {
         tauri::async_runtime::block_on(async {
@@ -1745,19 +1710,24 @@ mod tests {
             })
             .await
             .unwrap();
-            let pid = lock_unpoisoned(&chats.0).active["request"].pid.unwrap();
+            let pgid = lock_unpoisoned(&chats.0).active["request"]
+                .group
+                .as_ref()
+                .unwrap()
+                .pgid_for_test();
             chats
                 .cancel_with_grace("request", Duration::from_millis(50))
                 .unwrap();
             assert!(
                 matches!(answer.await, Err(error) if error.code == "cancelled" && error.action == "cancelled")
             );
-            assert!(!is_process_group_alive(pid));
+            assert!(!ProcessGroupHandle::from_pgid(pgid).is_alive());
             drop(request);
             assert!(!chats.has_active_for_article("article"));
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn article_chat_exit_kills_all_process_groups_and_prevents_new_requests() {
         tauri::async_runtime::block_on(async {
@@ -1778,8 +1748,8 @@ mod tests {
             })
             .await
             .unwrap();
-            assert!(!is_process_group_alive(one_pid));
-            assert!(!is_process_group_alive(two_pid));
+            assert!(!ProcessGroupHandle::from_pgid(one_pid).is_alive());
+            assert!(!ProcessGroupHandle::from_pgid(two_pid).is_alive());
             drop((one, two));
             drop((first, second));
             assert!(!chats.has_active_for_article("a") && !chats.has_active_for_article("b"));
@@ -1847,9 +1817,8 @@ mod tests {
 
     fn executable_at(path: &Path) {
         fs::write(path, "#!/bin/sh\n").unwrap();
-        let mut permissions = fs::metadata(path).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
@@ -1857,9 +1826,13 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join(".toolx/bin");
         fs::create_dir_all(&bin).unwrap();
-        executable_at(&bin.join("toolx"));
-        executable_at(&bin.join("cursor-agent"));
-        executable_at(&bin.join("agent"));
+        executable_at(&bin.join(if cfg!(windows) { "toolx.exe" } else { "toolx" }));
+        executable_at(&bin.join(if cfg!(windows) {
+            "cursor-agent.exe"
+        } else {
+            "cursor-agent"
+        }));
+        executable_at(&bin.join(if cfg!(windows) { "agent.exe" } else { "agent" }));
         let registry = crate::tools::Registry::parse(
             r#"{"version":1,"tools":[
                 {"id":"codex","kind":"cli","name":"Codex","executables":["codex"]},
@@ -1871,17 +1844,35 @@ mod tests {
         .unwrap();
         let none = Vec::new();
         assert_eq!(
-            tool_path_in(registry.get("tool-x").unwrap(), "", none.clone(), Some(home.path().to_path_buf())),
-            Some(bin.join("toolx"))
+            tool_path_in(
+                registry.get("tool-x").unwrap(),
+                "",
+                none.clone(),
+                Some(home.path().to_path_buf())
+            ),
+            Some(bin.join(if cfg!(windows) { "toolx.exe" } else { "toolx" }))
         );
         assert_eq!(
-            tool_path_in(registry.get("cursor").unwrap(), "", none.clone(), Some(home.path().to_path_buf())),
-            Some(bin.join("cursor-agent"))
+            tool_path_in(
+                registry.get("cursor").unwrap(),
+                "",
+                none.clone(),
+                Some(home.path().to_path_buf())
+            ),
+            Some(bin.join(if cfg!(windows) {
+                "cursor-agent.exe"
+            } else {
+                "cursor-agent"
+            }))
         );
         assert_eq!(tool_path_in(registry.get("api").unwrap(), "", none.clone(), None), None);
         assert_eq!(tool_path_in(registry.get("tool-x").unwrap(), "", none, None), None);
 
-        let custom = home.path().join("chosen");
+        let custom = home.path().join(if cfg!(windows) {
+            "chosen.exe"
+        } else {
+            "chosen"
+        });
         executable_at(&custom);
         assert_eq!(
             tool_path_in(registry.get("tool-x").unwrap(), custom.to_str().unwrap(), Vec::new(), None),

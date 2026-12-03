@@ -12,6 +12,7 @@ import {
   type PlatformFilter, type ReadFilter, type ShelfFilters,
 } from "./libraryState"
 import { menuNavigation } from "./menu"
+import { shortcutLabel } from "./readerProtocol"
 import type { ChangeArticleState } from "./ReadingActions"
 import { ShelfSelect, type ShelfSelectOption } from "./ShelfSelect"
 
@@ -381,7 +382,7 @@ export function LibraryNavigation({ library, search, filters, home, onHome, onCr
         <button className="library-nav-create" type="button" onClick={onCreate}>
           <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
           <span>{tr("New article")}</span>
-          <kbd>{navigator.platform.startsWith("Mac") ? "⌘N" : "Ctrl+N"}</kbd>
+          <kbd>{shortcutLabel("⌘N", "Ctrl+N")}</kbd>
         </button>
         <button className="library-nav-item" type="button" aria-current={home ? "page" : undefined} onClick={onHome}>
           <House size={16} aria-hidden="true" /><span>{tr("Home")}</span>

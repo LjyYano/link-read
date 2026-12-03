@@ -3,8 +3,9 @@
 const $=(q,r=document)=>r.querySelector(q), $$=(q,r=document)=>Array.from(r.querySelectorAll(q));
 const labels=JSON.parse($('#linkread-reader-labels')?.textContent||'{}');
 const t=(label,values={})=>(Object.prototype.hasOwnProperty.call(labels,label)?labels[label]:label).replace(/\{(\w+)\}/g,(_,key)=>values[key]??`{${key}}`);
-const isAllowedHostOrigin=origin=>origin==='null'||origin==='tauri://localhost'||origin==='https://tauri.localhost'||/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin);
-const isDesktopEmbedded=()=>window.parent!==window&&(window.__linkreadDesktop===true||location.protocol==='linkread-reader:');
+const isAllowedHostOrigin=origin=>origin==='null'||origin==='tauri://localhost'||origin==='http://tauri.localhost'||origin==='https://tauri.localhost'||/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin);
+const isReaderProtocol=()=>location.protocol==='linkread-reader:'||location.origin==='http://linkread-reader.localhost';
+const isDesktopEmbedded=()=>window.parent!==window&&(window.__linkreadDesktop===true||isReaderProtocol());
 const tabNames=$$('.tab').map(b=>b.dataset.tab);
 const tabList=$('.tabs-scroll'),tabStrip=$('.reader-tab-strip');
 const tabsLeft=$('#reader-tabs-left'),tabsRight=$('#reader-tabs-right');
@@ -339,7 +340,7 @@ $('.concept-index')?.addEventListener('click',event=>{
 let selectionEnabled=false;
 function enableSelectionPill(){
   if(selectionEnabled||!isDesktopEmbedded()||
-    (location.protocol==='linkread-reader:'&&location.pathname.startsWith('/preview/')))return;
+    (isReaderProtocol()&&location.pathname.startsWith('/preview/')))return;
   selectionEnabled=true;
   const pill=document.createElement('div');
   pill.className='reader-selection-pill';

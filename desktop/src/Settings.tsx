@@ -19,6 +19,7 @@ import { LanguageSettingsCard } from "./LanguageSettingsCard"
 import { refreshLiveCliCatalog, useLiveCliCatalog } from "./liveCliModels"
 import { ReadingSettingsCard } from "./ReadingSettingsCard"
 import type { ReadingPreferences } from "./readingPreferences"
+import { isMacPlatform } from "./readerProtocol"
 import { SettingsHelp } from "./SettingsHelp"
 import { SettingsSecretField } from "./SettingsSecretField"
 import { StorageSettingsCard } from "./StorageSettingsCard"
@@ -93,6 +94,7 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
   onStorageChanged?: (result: LibrarySwitchResult) => void
   onSyncRefresh?: () => Promise<void> | void
 }) {
+  const isMac = isMacPlatform()
   const [draft, setDraft] = useState<SettingsDraft>(() => ({ preferences, apiToken: "", asrToken: "" }))
   const [baseline, setBaseline] = useState(draft)
   const [activeTab, setActiveTab] = useState<SettingsTarget>(() => target ?? (settingsRecovery ? "ai" : "general"))
@@ -739,7 +741,9 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
           <div className="settings-card-title">
             <h2 id="settings-ai-heading">{tr("AI generation")}</h2>
             <SettingsHelp label={tr("About AI providers")}>
-              {tr("Local tools (Codex, Claude Code and others) use programs installed and signed in on this Mac; leave the path empty to search automatically. Custom API uses an OpenAI-compatible endpoint: enter the API root URL and the model ID from your provider; local localhost/127.0.0.1 services need no key. A green dot only means the program was found or the configuration is complete, not that you are signed in. Keys are stored in a private file on this Mac.")}
+              {isMac
+                ? tr("Local tools (Codex, Claude Code and others) use programs installed and signed in on this Mac; leave the path empty to search automatically. Custom API uses an OpenAI-compatible endpoint: enter the API root URL and the model ID from your provider; local localhost/127.0.0.1 services need no key. A green dot only means the program was found or the configuration is complete, not that you are signed in. Keys are stored in a private file on this Mac.")
+                : tr("Local tools (Codex, Claude Code and others) use programs installed and signed in on this computer. Leave the path empty to search automatically. For a custom API, enter the provider’s OpenAI-compatible API root URL and model ID. Local services on localhost or 127.0.0.1 can omit the key. A green dot indicates that LinkRead found the program or has the required API settings. The provider verifies your sign-in when you run a task. Keys are stored in a private file on this computer.")}
             </SettingsHelp>
           </div>
         </header>
@@ -872,7 +876,8 @@ export function Settings({ preferences, onSave, onBack, onTokenChanged, settings
                 <p id="claude-auth-status" tabIndex={-1}>{tr("Configure ANTHROPIC_API_KEY for Claude Code.")}</p>}
               {viewingProvider !== "codex" && viewingProvider !== "claude" &&
                 <p id={`${viewingProvider}-note`} className="settings-tool-note">
-                  {tr("Uses the {0} sign-in on this Mac.", providerNames[viewingProvider])}
+                  {isMac ? tr("Uses the {0} sign-in on this Mac.", providerNames[viewingProvider])
+                    : tr("Uses the {0} sign-in on this computer.", providerNames[viewingProvider])}
                   {toolNote && <><br />{tr(toolNote)}</>}
                 </p>}
             </div>

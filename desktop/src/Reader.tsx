@@ -9,15 +9,12 @@ import { ConfirmDialog } from "./ConfirmDialog"
 import { LibrarySplitter } from "./LibrarySplitter"
 import { menuNavigation } from "./menu"
 import { ReadingActions, type ChangeArticleState } from "./ReadingActions"
+import { isAllowedReaderOrigin, readerArticleUrl, shortcutLabel } from "./readerProtocol"
 import type { ReadingPreferences } from "./readingPreferences"
 import { ReadingPositionBridge } from "./readingPositionBridge"
 import { ReaderEscapeBridge, readerShortcutsBlocked } from "./readerEscape"
 import type { YoutubeCookieOptions } from "./youtubeCookies"
 import "./reader.css"
-
-function isAllowedReaderOrigin(origin: string): boolean {
-  return origin === "linkread-reader://localhost" || origin === "null"
-}
 
 type Menu = "export" | "more"
 type PreparedReader = { status: "loading" } | { status: "ready"; revision: string; readingKey: string; shownotes: boolean }
@@ -98,7 +95,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   const lastShowCover = useRef(reading?.showCover)
   const focusModeActive = Boolean(onExitFocusMode)
   const dockedChatWidth = chat && clampChatPanelWidth(chat.width, chatMaximum)
-  const chatShortcut = navigator.platform.startsWith("Mac") ? "⌘J" : "Ctrl+J"
+  const chatShortcut = shortcutLabel("⌘J", "Ctrl+J")
 
   useLayoutEffect(() => () => escapeBridge.current.cancel(),
     [article.id, article.previewId, prepared.status === "ready" ? prepared.revision : null, menu, focusModeActive, chatOpen])
@@ -394,7 +391,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         if (prepared.status === "ready" && !readerShortcutsBlocked()) {
           frame.current?.contentWindow?.postMessage({ linkReadCommand: "print" }, "*")
         }
-      } else if (key === "Escape" || key === "o" || key === "," || key === "k" || key === "t") {
+      } else if (key === "Escape" || key === "o" || key === "," || key === "k" || key === "n" || key === "t") {
         const fromMac = event.data?.metaKey !== false
         document.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: key !== "Escape" && fromMac,
           ctrlKey: key !== "Escape" && !fromMac, shiftKey: key === "t", bubbles: true, cancelable: true }))
@@ -488,7 +485,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       {!isPreview && <>
       {chat && <button className="desktop-reader-action desktop-reader-ask" type="button" ref={chatButton}
         aria-label={tr("Ask AI")} aria-pressed={chatOpen} aria-controls={chatOpen ? "article-chat-panel" : undefined}
-        aria-keyshortcuts="Meta+J Control+J" data-tooltip={tr("Ask AI ({0})", chatShortcut)} onClick={toggleChat}>
+        aria-keyshortcuts={shortcutLabel("Meta+J", "Control+J")} data-tooltip={tr("Ask AI ({0})", chatShortcut)} onClick={toggleChat}>
         <MessageSquareText size={16} aria-hidden="true" />
       </button>}
       <button className="desktop-reader-action" type="button" aria-label={tr("Open in Browser")}
@@ -630,7 +627,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
             if (reading) frame.current?.contentWindow?.postMessage({ linkReadCommand: "set-reading", reading, effectiveTheme }, "*")
             else if (effectiveTheme) frame.current?.contentWindow?.postMessage({ linkReadCommand: "set-theme", theme: effectiveTheme }, "*")
           }}
-          src={`linkread-reader://localhost/${article.previewId ? `preview/${encodeURIComponent(article.previewId)}` : encodeURIComponent(article.id)}?v=${encodeURIComponent(prepared.revision)}&platform=${article.platform}${prepared.shownotes ? "#shownotes" : ""}`} />
+          src={readerArticleUrl(`${article.previewId ? `preview/${encodeURIComponent(article.previewId)}` : encodeURIComponent(article.id)}?v=${encodeURIComponent(prepared.revision)}&platform=${article.platform}${prepared.shownotes ? "#shownotes" : ""}`)} />
           : <div className="desktop-reader-loading" role={prepared.status === "error" ? "alert" : "status"}>
             {prepared.status === "loading" ? <><LoaderCircle size={20} className="spin" aria-hidden="true" /><span>{tr("Preparing your article…")}</span></>
               : <><CircleAlert size={20} aria-hidden="true" /><span>{prepared.message}</span>

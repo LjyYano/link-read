@@ -15,7 +15,7 @@ from .storage import write_text
 
 DEFAULT_LIBRARY = Path("library")
 _UNSAFE_CHARS = re.compile(r'[<>:"/\\|?*]')
-_WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", re.I)
+_WINDOWS_DEVICE = re.compile(r"CON(?:IN\$|OUT\$)?|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]", re.I)
 
 
 def _source_key(document: TranscriptDocument) -> str:
@@ -36,7 +36,8 @@ def _folder_title(title: str) -> str:
     title = "".join(" " if unicodedata.category(char).startswith("C") else char for char in title)
     title = " ".join(title.split()).strip(" .")
     title = title.encode("utf-8")[:120].decode("utf-8", errors="ignore").rstrip(" .") or "未命名"
-    return f"_{title}" if _WINDOWS_DEVICE.match(title) else title
+    stem = title.split(".", 1)[0].rstrip(" ")
+    return f"_{title}" if _WINDOWS_DEVICE.fullmatch(stem) else title
 
 
 def find_workspace(root: Path, key: str) -> Path | None:

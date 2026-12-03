@@ -21,6 +21,7 @@ from xml.etree import ElementTree
 import requests
 
 from ..errors import ExtractionError, SubtitleUnavailableError
+from ..fs_safe import set_private_mode
 from ..models import SourceInfo, TranscriptDocument, TranscriptSegment
 from ..parsers import parse_srt_vtt
 from ..progress import report
@@ -539,7 +540,7 @@ def download_episode_audio(url, folder: Path, config, *, progress=None, session=
             total = 0
             last = 0.0
             with temporary.open("wb") as output:
-                os.chmod(temporary, 0o600)
+                set_private_mode(temporary)
                 for chunk in chain(prefix, stream):
                     output.write(chunk)
                     total += len(chunk)

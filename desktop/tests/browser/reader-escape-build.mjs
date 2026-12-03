@@ -48,10 +48,11 @@ createRoot(document.getElementById('root')).render(<>
   plugins: [{ name: 'native-transport-only', setup(build) {
     build.onResolve({ filter: /^@tauri-apps\/api\/core$/ }, () => ({ path: 'native', namespace: 'escape-qa' }))
     build.onLoad({ filter: /.*/, namespace: 'escape-qa' }, () => ({ contents: native, loader: 'js' }))
-    build.onLoad({ filter: /desktop\/src\/Reader\.tsx$/ }, async args => ({
+    build.onLoad({ filter: /desktop\/src\/readerProtocol\.ts$/ }, async args => ({
       contents: (await fs.readFile(args.path, 'utf8'))
-        .replace('linkread-reader://localhost/', 'http://escape.linkread.test/native/')
-        .replace('origin === "linkread-reader://localhost"', 'origin === "http://escape.linkread.test"'), loader: 'tsx',
+        .replace(/linkread-reader:\/\/localhost|http:\/\/linkread-reader\.localhost/g, 'http://escape.linkread.test')
+        .replace('${readerProtocolOrigin(platform)}/${pathAndQuery', '${readerProtocolOrigin(platform)}/native/${pathAndQuery'),
+      loader: 'ts',
     }))
   }}],
 })

@@ -6,12 +6,12 @@ from importlib.resources import files
 import json
 import os
 from pathlib import Path
-import stat
 import sys
 
 from . import __version__
 from .covers import COVER_FILENAMES
 from .errors import LinkReadError
+from .fs_safe import is_regular_file, open_regular_fd, read_regular_file
 from .storage import write_text
 
 
@@ -30,6 +30,7 @@ _RENDER_RELEVANT_MODULES = frozenset({
     "article_state.py",
     "covers.py",
     "errors.py",
+    "fs_safe.py",
     "links.py",
     "models.py",
     "quotes.py",
@@ -69,12 +70,12 @@ def materialize_dataless_archive(folder: Path) -> bool:
                     info = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if not stat.S_ISREG(info.st_mode):
+                if not is_regular_file(info):
                     continue
                 if not (getattr(info, "st_flags", 0) & _MACOS_SF_DATALESS):
                     continue
                 try:
-                    fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW)
+                    fd = open_regular_fd(Path(entry.path))
                     try:
                         os.read(fd, 1)
                         materialized = True
@@ -102,8 +103,9 @@ def archive_signature(folder: Path) -> str:
         for entry in entries:
             if not _is_archive_input_name(entry.name):
                 continue
-            info = entry.stat(follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode):
+            # On Windows, DirEntry.stat does not fill in the volume or file ID.
+            info = os.lstat(entry.path) if os.name == "nt" else entry.stat(follow_symlinks=False)
+            if not is_regular_file(info):
                 raise LinkReadError("The article data file is unavailable")
             rows.append([entry.name, info.st_dev, info.st_ino, info.st_size,
                          info.st_mtime_ns, info.st_ctime_ns, info.st_mode])
@@ -138,12 +140,8 @@ def implementation_signature() -> str:
 
 def read_cache(path: Path, *, limit: int) -> dict | None:
     """Bad or interrupted caches are ignored, never treated as missing articles."""
-    if path.is_symlink():
-        return None
     try:
-        if not path.is_file() or path.stat().st_size > limit:
-            return None
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(read_regular_file(path, limit).decode("utf-8"))
         return value if isinstance(value, dict) else None
     except (OSError, ValueError, RecursionError):
         return None
@@ -187,10 +185,7 @@ def cached_reader(article: Path, signature: str, *, reading_signature: str = "",
     try:
         # Validate the materialized file too: a truncated/edited cache is rebuilt.
         digest = sha256()
-        descriptor = os.open(cached, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                return None
+        with os.fdopen(open_regular_fd(cached), "rb") as stream:
             while chunk := stream.read(1024 * 1024):
                 digest.update(chunk)
         if digest.hexdigest() != manifest.get("sha256"):

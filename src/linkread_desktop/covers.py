@@ -1,16 +1,15 @@
 """Offline local cover image cache inside each article archive folder."""
 
 import base64
-import os
 from pathlib import Path
 import re
-import stat
 from threading import Event
 import time
 from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 import requests
 
+from .fs_safe import is_regular_file, read_regular_file
 from .metadata import thumbnail_url
 from .models import SourceInfo
 from .renderers.formatting import source_info_link
@@ -62,7 +61,7 @@ def find_local_cover(folder: Path) -> Path | None:
             info = candidate.lstat()
         except OSError:
             continue
-        if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_COVER_BYTES:
+        if is_regular_file(info) and 0 < info.st_size <= MAX_COVER_BYTES:
             return candidate
     return None
 
@@ -76,7 +75,7 @@ def local_cover_url(folder: Path) -> str | None:
         info = cover.lstat()
     except OSError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
+    if not is_regular_file(info) or info.st_size <= 0:
         return None
     version = f"{info.st_mtime_ns}-{info.st_size}"
     return f"linkread-reader://localhost/cover/{quote(folder.name, safe='')}?v={version}"
@@ -89,7 +88,7 @@ def remove_local_cover(folder: Path) -> None:
     for ext in COVER_EXTENSIONS:
         candidate = folder / f"cover{ext}"
         try:
-            if stat.S_ISREG(candidate.lstat().st_mode):
+            if is_regular_file(candidate.lstat()):
                 candidate.unlink(missing_ok=True)
         except OSError:
             continue
@@ -115,7 +114,7 @@ def save_cover_bytes(folder: Path, ext: str, data: bytes, *, create_dir: bool = 
             continue
         stale = folder / f"cover{other_ext}"
         try:
-            if stat.S_ISREG(stale.lstat().st_mode):
+            if is_regular_file(stale.lstat()):
                 stale.unlink(missing_ok=True)
         except OSError:
             continue
@@ -140,14 +139,10 @@ def copy_local_cover(source_folder: Path, target_folder: Path) -> Path | None:
 def _read_cover_bytes(cover: Path) -> bytes | None:
     """Read a regular file without following symlinks, bounded by the inline limit."""
     try:
-        descriptor = os.open(cover, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                return None
-            data = stream.read(MAX_EMBEDDED_COVER_BYTES + 1)
-    except OSError:
+        data = read_regular_file(cover, MAX_EMBEDDED_COVER_BYTES)
+    except (OSError, ValueError):
         return None
-    return data if 0 < len(data) <= MAX_EMBEDDED_COVER_BYTES else None
+    return data or None
 
 
 def embedded_cover(folder: Path) -> str | None:

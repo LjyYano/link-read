@@ -6,7 +6,7 @@
   color: var(--ink);
   background: var(--canvas);
 
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Helvetica Neue", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", "Helvetica Neue", sans-serif;
   --font-serif: ui-serif, "New York", Georgia, "Iowan Old Style", "Songti SC", "STSong", "Noto Serif CJK SC", "Times New Roman", serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -168,6 +168,7 @@ svg { flex-shrink: 0; }
 }
 
 .titlebar {
+  --titlebar-leading-inset: 12px;
   position: relative;
   z-index: 20;
   display: grid;
@@ -175,7 +176,7 @@ svg { flex-shrink: 0; }
   align-items: center;
   gap: 10px;
   height: var(--titlebar-height);
-  padding: 0 14px 0 84px;
+  padding: 0 14px 0 var(--titlebar-leading-inset);
   border-bottom: 1px solid var(--line);
   background: var(--titlebar-bg);
   backdrop-filter: blur(20px) saturate(180%);
@@ -184,6 +185,8 @@ svg { flex-shrink: 0; }
   overflow: visible;
 }
 
+[data-platform="macos"] .titlebar { --titlebar-leading-inset: 84px; }
+
 .titlebar.titlebar-reader {
   grid-template-columns: auto minmax(0, 1fr) auto;
   background: var(--titlebar-reader-bg);
@@ -191,7 +194,7 @@ svg { flex-shrink: 0; }
 
 .titlebar-drag {
   position: absolute;
-  inset: 0 0 0 84px;
+  inset: 0 0 0 var(--titlebar-leading-inset);
   z-index: 0;
 }
 

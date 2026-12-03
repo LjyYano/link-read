@@ -64,6 +64,7 @@ export async function invoke<T>(command: string, args: any = {}): Promise<T> {
   s.calls.push({ command, args })
   let result: any
   switch (command) {
+    case "runtime_platform": result = null; break;
     case "load_task_journal": result = s.journal ?? null; break;
     case "list_cli_models":
       result = null

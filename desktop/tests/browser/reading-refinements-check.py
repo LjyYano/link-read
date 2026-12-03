@@ -554,7 +554,8 @@ async def verify_library_panes(browser):
     assert position['anchor']['kind'] == 'cue' and .3 < position['ratio'] < .4, position
     await focus_mode.click()
     await expect(focus_mode).to_have_attribute('aria-pressed', 'true')
-    await expect(focus_mode).to_have_attribute('data-tooltip', '退出纯净模式 (Esc / ⇧⌘F / Ctrl+Shift+F)')
+    shortcut = await page.evaluate('document.documentElement.dataset.platform === "macos" ? "⇧⌘F" : "Ctrl+Shift+F"')
+    await expect(focus_mode).to_have_attribute('data-tooltip', f'退出纯净模式 (Esc / {shortcut})')
     await expect(focus_mode.locator('svg.lucide-minimize')).to_have_count(1)
     await expect(titlebar).to_have_attribute('data-focus-mode', 'true')
     await expect(nav).not_to_be_visible()
@@ -670,7 +671,8 @@ async def verify_focus_tooltip(browser):
         await page.locator('.shelf-article-link').first.click()
         focus_mode = page.locator('.titlebar-focus-mode')
         await focus_mode.click()
-        await expect(focus_mode).to_have_attribute('data-tooltip', label + ' (Esc / ⇧⌘F / Ctrl+Shift+F)')
+        shortcut = await page.evaluate('document.documentElement.dataset.platform === "macos" ? "⇧⌘F" : "Ctrl+Shift+F"')
+        await expect(focus_mode).to_have_attribute('data-tooltip', f'{label} (Esc / {shortcut})')
         await focus_mode.hover()
         await page.wait_for_function('''() => getComputedStyle(document.querySelector('.titlebar-focus-mode'), '::after').visibility === 'visible' ''')
         fit = await focus_mode.evaluate('''button => {

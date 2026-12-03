@@ -1,7 +1,6 @@
 use std::{
     fs,
     io::{self, Read},
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::Path,
 };
 
@@ -9,6 +8,7 @@ use tauri::State;
 
 use crate::{
     durable_state,
+    platform::{self, is_reparse_metadata, is_symlink_or_reparse, open_regular_read},
     protocol::article_file,
     sidecar::{lock_unpoisoned, ArticleChatProcesses, Generation, Locations},
     types::{details, preview_id, AppResult},
@@ -16,47 +16,13 @@ use crate::{
 };
 
 pub fn lock_archive(dir: &Path) -> AppResult<fs::File> {
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join(".article-state.lock"))
-        .map_err(|error| details("Could not lock the library", error))?;
-    loop {
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(lock);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(details("Could not lock the library", error));
-        }
-    }
+    platform::lock_file(&dir.join(".article-state.lock"))
+        .map_err(|error| details("Could not lock the library", error))
 }
 
 pub fn try_lock_file(path: &Path) -> AppResult<Option<fs::File>> {
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|error| details("Could not lock staging directory", error))?;
-    loop {
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(Some(lock));
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        if error.kind() == io::ErrorKind::WouldBlock {
-            return Ok(None);
-        }
-        return Err(details("Could not lock staging directory", error));
-    }
+    platform::try_lock_file(path)
+        .map_err(|error| details("Could not lock staging directory", error))
 }
 
 pub fn valid_source_key(key: &str) -> bool {
@@ -74,11 +40,7 @@ pub fn folder_source_key(name: &str) -> Option<String> {
 }
 
 fn read_bounded_json(path: &Path, limit: u64) -> Option<serde_json::Value> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .ok()?;
+    let file = open_regular_read(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > limit {
         return None;
@@ -116,8 +78,9 @@ fn cached_reading_key(folder: &Path, cache_dir: Option<&Path>, id: &str) -> Opti
 
 fn remove_dir_if_real(path: &Path) -> AppResult<bool> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_dir() => {
-            fs::remove_dir_all(path).map_err(|error| details("Could not delete the local file", error))?;
+        Ok(meta) if meta.is_dir() && !is_reparse_metadata(&meta) => {
+            fs::remove_dir_all(path)
+                .map_err(|error| details("Could not delete the local file", error))?;
             Ok(true)
         }
         Ok(_) => Err("The local folder path is unavailable".into()),
@@ -137,7 +100,7 @@ fn cleanup_source_caches_locked(
     let previews = library.join(".transcript-previews");
     if resolved_key.is_none() {
         if let Some(pid) = preview_id_value {
-            if preview_id(pid).is_ok() && !previews.is_symlink() {
+            if preview_id(pid).is_ok() && !is_symlink_or_reparse(previews.as_ref()) {
                 if let Some(manifest) =
                     read_bounded_json(&previews.join(pid).join("request.json"), 1024 * 1024)
                 {
@@ -155,7 +118,9 @@ fn cleanup_source_caches_locked(
 
     if let Some(key) = resolved_key.as_deref() {
         let stages = library.join(".generation-staging");
-        if fs::symlink_metadata(&stages).is_ok_and(|meta| meta.file_type().is_dir()) {
+        if fs::symlink_metadata(&stages)
+            .is_ok_and(|meta| meta.is_dir() && !is_reparse_metadata(&meta))
+        {
             // Never acquire a blocking staging lock while holding library/.article-state.lock:
             // Python holds per-stage locks while calling archive_mutation(library).
             let legacy_lock_path = stages.join(".article-state.lock");
@@ -175,7 +140,9 @@ fn cleanup_source_caches_locked(
                         continue;
                     }
                     let path = entry.path();
-                    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_dir()) {
+                    if fs::symlink_metadata(&path)
+                        .is_ok_and(|meta| meta.is_dir() && !is_reparse_metadata(&meta))
+                    {
                         let matched = read_bounded_json(&path.join("identity.json"), 64 * 1024)
                             .and_then(|v| {
                                 v.get("sourceKey")
@@ -209,7 +176,9 @@ fn cleanup_source_caches_locked(
         }
     }
 
-    if fs::symlink_metadata(&previews).is_ok_and(|meta| meta.file_type().is_dir()) {
+    if fs::symlink_metadata(&previews)
+        .is_ok_and(|meta| meta.is_dir() && !is_reparse_metadata(&meta))
+    {
         if let Some(pid) = preview_id_value {
             preview_id(pid)?;
             remove_dir_if_real(&previews.join(pid))?;
@@ -218,7 +187,9 @@ fn cleanup_source_caches_locked(
             if let Ok(entries) = fs::read_dir(&previews) {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_dir()) {
+                    if fs::symlink_metadata(&path)
+                        .is_ok_and(|meta| meta.is_dir() && !is_reparse_metadata(&meta))
+                    {
                         let matched = read_bounded_json(&path.join("request.json"), 1024 * 1024)
                             .and_then(|v| {
                                 v.get("sourceKey")
@@ -238,11 +209,15 @@ fn cleanup_source_caches_locked(
 
     if let Some(key) = resolved_key.as_deref() {
         let asr_root = library.join(".asr");
-        if fs::symlink_metadata(&asr_root).is_ok_and(|meta| meta.file_type().is_dir()) {
+        if fs::symlink_metadata(&asr_root)
+            .is_ok_and(|meta| meta.is_dir() && !is_reparse_metadata(&meta))
+        {
             if let Ok(entries) = fs::read_dir(&asr_root) {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_dir()) {
+                    if fs::symlink_metadata(&path)
+                        .is_ok_and(|meta| meta.is_dir() && !is_reparse_metadata(&meta))
+                    {
                         let matched = transcript_source_key(&path.join("transcript.json"))
                             .or_else(|| transcript_source_key(&path.join("audio.json")))
                             .is_some_and(|found| found == key);
@@ -315,7 +290,7 @@ pub fn remove_article_files_with_cache(
 ) -> AppResult<()> {
     let lock_root = match cache_dir {
         Some(dir) => {
-            if dir.is_symlink() {
+            if is_symlink_or_reparse(dir.as_ref()) {
                 return Err("The local cache folder is unavailable".into());
             }
             fs::create_dir_all(dir).map_err(|error| details("Could not create the local cache folder", error))?;
@@ -330,7 +305,8 @@ pub fn remove_article_files_with_cache(
         folder_source_key(id).or_else(|| transcript_source_key(&folder.join("transcript.json")));
     fs::remove_dir_all(folder).map_err(|error| details("Could not delete the article", error))?;
     let backups = library.join(".linkread-backups");
-    if fs::symlink_metadata(&backups).is_ok_and(|meta| meta.file_type().is_dir()) {
+    if fs::symlink_metadata(&backups).is_ok_and(|meta| meta.is_dir() && !is_reparse_metadata(&meta))
+    {
         let _ = remove_dir_if_real(&backups.join(id));
     }
     if let Some(cache) = cache_dir {

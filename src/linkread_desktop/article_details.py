@@ -1,12 +1,11 @@
 """Small, atomic display overrides independent of archived source documents."""
 
 import json
-import os
 from pathlib import Path
-import stat
 from urllib.parse import urlsplit
 
 from .errors import LinkReadError
+from .fs_safe import read_regular_file
 from .links import SHORT_HOSTS, canonical_link
 from .storage import write_text
 
@@ -50,17 +49,8 @@ def linked_source_value(value: object) -> dict[str, str]:
 def read_article_details(folder: Path) -> dict | None:
     """A corrupt or unsafe overlay is an error, never permission to replace it."""
     path = folder / DETAILS_FILENAME
-    if not path.exists() and not path.is_symlink():
-        return None
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_DETAILS_BYTES:
-                raise ValueError("invalid metadata file")
-            contents = stream.read(MAX_DETAILS_BYTES + 1)
-        if len(contents) > MAX_DETAILS_BYTES:
-            raise ValueError("metadata is too large")
+        contents = read_regular_file(path, MAX_DETAILS_BYTES)
         value = json.loads(contents.decode("utf-8-sig"))
         if (not isinstance(value, dict) or type(value.get("version")) is not int
                 or value["version"] != 1 or not {"title", "category"} <= value.keys()):
@@ -70,6 +60,8 @@ def read_article_details(folder: Path) -> dict | None:
         if "linkedSource" in value:
             value["linkedSource"] = linked_source_value(value["linkedSource"])
         return value
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError, RecursionError, LinkReadError) as exc:
         raise LinkReadError("Could not read the saved article details. Check .article-details.json in the library") from exc
 

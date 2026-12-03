@@ -1,10 +1,8 @@
 //! CLI model discovery from local caches or the CLI's model listing interface.
 use std::{
     collections::HashSet,
-    env,
-    fs,
+    env, fs,
     io::Read,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -147,12 +145,10 @@ fn codex_home_dir() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex"))
+    home_dir().map(|home| home.join(".codex"))
 }
 
-pub(crate) fn home_dir() -> Option<PathBuf> {
-    env::var_os("HOME").map(PathBuf::from)
-}
+use crate::platform::home_dir;
 
 fn claude_config_dir() -> Option<PathBuf> {
     if let Some(custom) = env::var_os("CLAUDE_CONFIG_DIR") {
@@ -643,6 +639,25 @@ async fn query_live_models(provider: &Provider, executable: &Path) -> Option<Vec
             command.env(key, value);
         }
     }
+    #[cfg(windows)]
+    for key in [
+        "SystemRoot",
+        "WINDIR",
+        "ComSpec",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "PATHEXT",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            command.env(key, value);
+        }
+    }
     command.env("PATH", env::join_paths(crate::command_paths()).ok()?);
     if is_copilot {
         command.args(["--headless", "--stdio", "--no-auto-update"])
@@ -659,9 +674,8 @@ async fn query_live_models(provider: &Provider, executable: &Path) -> Option<Vec
     } else {
         command.arg("models").stdin(Stdio::null());
     }
-    command.as_std_mut().process_group(0);
-    let mut child = command.spawn().ok()?;
-    let mut group = crate::QueryProcessGroup(child.id().map(|id| id as i32));
+    let (mut child, handle) = crate::platform::spawn_grouped(&mut command).ok()?;
+    let mut group = crate::QueryProcessGroup::new(handle);
     let stdout = child.stdout.take()?;
     if is_copilot {
         let mut stdin = child.stdin.take()?;
@@ -728,8 +742,10 @@ pub fn list_local_models(provider: &Provider) -> CliModelCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(unix)]
     fn fixture_cli(dir: &Path, script: &str) -> PathBuf {
         let path = dir.join("fixture-cli");
         fs::write(&path, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
@@ -737,6 +753,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     #[test]
     fn antigravity_live_catalog_uses_the_selected_executable() {
         let dir = tempfile::tempdir().unwrap();
@@ -754,6 +771,7 @@ mod tests {
         assert_eq!(catalog.models[0].label, "Gemini Example");
     }
 
+    #[cfg(unix)]
     #[test]
     fn copilot_live_catalog_sends_only_the_models_rpc() {
         let dir = tempfile::tempdir().unwrap();

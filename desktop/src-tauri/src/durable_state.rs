@@ -1,15 +1,15 @@
 //! Private, bounded state. No credentials, arbitrary paths or remote content.
+use crate::platform::{
+    create_private_dir, directory_sync_unsupported, is_reparse_metadata, is_symlink_or_reparse,
+    lock_file, open_regular_read, replace_file, set_private_file_permissions, sync_directory,
+};
 use crate::tools::{Registry, ToolKind};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    fs::{self, DirBuilder},
+    fs,
     io::{self, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    },
     path::Path,
 };
 
@@ -541,19 +541,15 @@ pub(crate) fn validate_preferences_in(registry: &Registry, value: &Value) -> Res
 }
 
 fn ensure_folder(folder: &Path) -> Result<()> {
-    if folder.is_symlink() {
+    if is_symlink_or_reparse(folder.as_ref()) {
         return Err("The state folder cannot be a symbolic link".into());
     }
     match fs::symlink_metadata(folder) {
         Ok(meta) if meta.file_type().is_dir() => Ok(()),
         Ok(_) => Err("The state folder path is invalid".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(folder)
+            create_private_dir(folder)
                 .map_err(|_| "Could not create the local state folder".to_owned())?;
-            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
             Ok(())
         }
         Err(_) => Err("Could not access the local state folder".into()),
@@ -561,32 +557,11 @@ fn ensure_folder(folder: &Path) -> Result<()> {
 }
 
 fn lock(folder: &Path) -> Result<fs::File> {
-    ensure_folder(folder)?;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(folder.join(".state.lock"))
-        .map_err(|_| "Could not lock the local state".to_owned())?;
-    loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(file);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err("Could not lock the local state".into());
-        }
-    }
+    lock_named(folder, ".state.lock")
 }
 
 fn read_inner(path: &Path, limit: usize) -> std::result::Result<Option<Value>, ReadError> {
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-    {
+    let file = match open_regular_read(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(ReadError::Other("Could not read the local state. The original file was kept".into())),
@@ -618,14 +593,13 @@ fn write(path: &Path, value: &Value) -> Result<()> {
 }
 
 fn write_with_options(path: &Path, value: &Value, allow_external_fs: bool) -> Result<()> {
-    if path.is_symlink() {
+    if is_symlink_or_reparse(path.as_ref()) {
         return Err("The state file cannot be a symbolic link".into());
     }
     let folder = path.parent().ok_or("The state folder is invalid")?;
-    let mut file = tempfile::NamedTempFile::new_in(folder).map_err(|_| "Could not save the local state".to_owned())?;
-    let perm_result = file
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600));
+    let mut file = tempfile::NamedTempFile::new_in(folder)
+        .map_err(|_| "Could not save the local state".to_owned())?;
+    let perm_result = set_private_file_permissions(file.as_file());
     if let Err(err) = perm_result {
         if !(allow_external_fs && matches!(err.kind(), io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied)) {
             return Err("Could not protect the state file".into());
@@ -635,13 +609,12 @@ fn write_with_options(path: &Path, value: &Value, allow_external_fs: bool) -> Re
     file.flush()
         .and_then(|_| file.as_file().sync_all())
         .map_err(|_| "Could not flush the state file".to_owned())?;
-    file.persist(path).map_err(|_| "Could not atomically save the local state".to_owned())?;
-    let dir_sync = fs::File::open(folder).and_then(|file| file.sync_all());
+    let temporary = file.into_temp_path();
+    replace_file(&temporary, path)
+        .map_err(|_| "Could not atomically save the local state".to_owned())?;
+    let dir_sync = sync_directory(folder);
     if let Err(err) = dir_sync {
-        if !(allow_external_fs
-            && (err.kind() == io::ErrorKind::Unsupported
-                || err.raw_os_error() == Some(libc::EINVAL)))
-        {
+        if !(allow_external_fs && directory_sync_unsupported(&err)) {
             return Err("Could not flush the state folder".into());
         }
     }
@@ -778,14 +751,15 @@ pub fn save_position(data: &Path, key: &str, position: &Value) -> Result<()> {
 pub fn delete_position(data: &Path, key: &str) -> Result<()> {
     let id = reading_key(key)?;
     let folder = data.join("reading-positions");
-    if folder.is_symlink() || !folder.exists() {
+    if is_symlink_or_reparse(folder.as_ref()) || !folder.exists() {
         return Ok(());
     }
     let _lock = lock(&folder)?;
     let path = folder.join(format!("{id}.json"));
     match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_file() => {
-            fs::remove_file(&path).map_err(|_| "Could not delete the reading position record".to_owned())?;
+        Ok(meta) if meta.is_file() && !is_reparse_metadata(&meta) => {
+            fs::remove_file(&path)
+                .map_err(|_| "Could not delete the reading position record".to_owned())?;
         }
         Ok(_) => return Err("The reading position file type is invalid".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -796,31 +770,15 @@ pub fn delete_position(data: &Path, key: &str) -> Result<()> {
 
 fn lock_named(folder: &Path, filename: &str) -> Result<fs::File> {
     ensure_folder(folder)?;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(folder.join(filename))
-        .map_err(|_| "Could not lock the local state".to_owned())?;
-    loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(file);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err("Could not lock the local state".into());
-        }
-    }
+    lock_file(&folder.join(filename)).map_err(|_| "Could not lock the local state".to_owned())
 }
 
 fn ensure_synced_positions_dir(library: &Path) -> Result<std::path::PathBuf> {
-    if library.is_symlink() {
+    if is_symlink_or_reparse(library.as_ref()) {
         return Err("The library path cannot be a symbolic link".into());
     }
     let folder = library.join(".reading-positions");
-    if folder.is_symlink() {
+    if is_symlink_or_reparse(folder.as_ref()) {
         return Err("The reading position folder cannot be a symbolic link".into());
     }
     match fs::symlink_metadata(&folder) {
@@ -862,7 +820,7 @@ pub fn load_synced_position(
     let id = reading_key(key)?;
     let _lock = lock_named(cache_dir, ".reading-positions.lock")?;
     let synced_dir = library.join(".reading-positions");
-    let synced = if synced_dir.is_symlink() {
+    let synced = if is_symlink_or_reparse(synced_dir.as_ref()) {
         return Err("The reading position folder cannot be a symbolic link".into());
     } else if synced_dir.is_dir() {
         read_validated_position_record(&synced_dir.join(format!("{id}.json")), Some(key))
@@ -873,7 +831,7 @@ pub fn load_synced_position(
     };
     let legacy = if is_default {
         let legacy_dir = data.join("reading-positions");
-        if legacy_dir.is_dir() && !legacy_dir.is_symlink() {
+        if legacy_dir.is_dir() && !is_symlink_or_reparse(legacy_dir.as_ref()) {
             read_validated_position_record(&legacy_dir.join(format!("{id}.json")), Some(key))
                 .ok()
                 .flatten()
@@ -937,11 +895,12 @@ pub fn delete_synced_position(
     let id = reading_key(key)?;
     let _lock = lock_named(cache_dir, ".reading-positions.lock")?;
     let synced_dir = library.join(".reading-positions");
-    if synced_dir.is_dir() && !synced_dir.is_symlink() {
+    if synced_dir.is_dir() && !is_symlink_or_reparse(synced_dir.as_ref()) {
         let path = synced_dir.join(format!("{id}.json"));
         match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_file() => {
-                fs::remove_file(&path).map_err(|_| "Could not delete the reading position record".to_owned())?;
+            Ok(meta) if meta.is_file() && !is_reparse_metadata(&meta) => {
+                fs::remove_file(&path)
+                    .map_err(|_| "Could not delete the reading position record".to_owned())?;
             }
             Ok(_) => return Err("The reading position file type is invalid".into()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -955,7 +914,7 @@ pub fn delete_synced_position(
 }
 
 fn collect_positions_from_dir(dir: &Path, out: &mut std::collections::HashMap<String, Value>) {
-    if dir.is_symlink() || !dir.is_dir() {
+    if is_symlink_or_reparse(dir.as_ref()) || !dir.is_dir() {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -1091,7 +1050,11 @@ mod tests {
         let mut value: Value =
             serde_json::from_str(include_str!("../../tests/fixtures/task-journal.json")).unwrap();
         assert!(validate_journal(&value).is_ok());
-        value["tasks"][0]["settings"]["asr"]["ffmpegPath"] = json!("/Users/yano/Audio Tools/ffmpeg");
+        value["tasks"][0]["settings"]["asr"]["ffmpegPath"] = json!(if cfg!(windows) {
+            r"C:\Audio Tools\ffmpeg.exe"
+        } else {
+            "/Users/yano/Audio Tools/ffmpeg"
+        });
         let dir = tempfile::tempdir().unwrap();
         save_journal(dir.path(), &value).unwrap();
         assert_eq!(load_journal(dir.path()).unwrap(), value);
@@ -1114,13 +1077,26 @@ mod tests {
         older["updatedAt"] = json!(9);
         older["activeTab"] = json!("summary");
         save_position(dir.path(), key, &older).unwrap();
-        assert_eq!(load_position(dir.path(), key).unwrap()["activeTab"], "transcript");
-        assert_eq!(load_position(dir.path(), "different-source").unwrap(), Value::Null);
-        let path = dir
-            .path()
-            .join("reading-positions")
-            .join(format!("{}.json", reading_key(key).unwrap()));
-        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            load_position(dir.path(), key).unwrap()["activeTab"],
+            "transcript"
+        );
+        assert_eq!(
+            load_position(dir.path(), "different-source").unwrap(),
+            Value::Null
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir
+                .path()
+                .join("reading-positions")
+                .join(format!("{}.json", reading_key(key).unwrap()));
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
     #[test]
     fn malformed_positions_and_symlinks_never_replace_valid_data_and_corrupt_heals() {
@@ -1130,15 +1106,18 @@ mod tests {
         bad["tabs"]["transcript"]["anchor"]["cue"] = json!(-1);
         assert!(save_position(dir.path(), "a", &bad).is_err());
         assert_eq!(load_position(dir.path(), "a").unwrap(), position());
-        let target = dir.path().join("target");
-        fs::write(&target, "unchanged").unwrap();
-        let path = dir
-            .path()
-            .join("reading-positions")
-            .join(format!("{}.json", reading_key("b").unwrap()));
-        std::os::unix::fs::symlink(&target, &path).unwrap();
-        assert!(save_position(dir.path(), "b", &position()).is_err());
-        assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target");
+            fs::write(&target, "unchanged").unwrap();
+            let path = dir
+                .path()
+                .join("reading-positions")
+                .join(format!("{}.json", reading_key("b").unwrap()));
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            assert!(save_position(dir.path(), "b", &position()).is_err());
+            assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
+        }
 
         // A corrupt non-symlink file self-heals on a valid save.
         let path_a = dir
@@ -1320,7 +1299,11 @@ mod tests {
         let registry = crate::tools::Registry::parse(EXTRA_TOOLS).unwrap();
         let mut value = preferences("tool-x");
         assert!(validate_preferences_in(&registry, &value).is_ok());
-        value["preferences"]["paths"]["tool-x"] = json!("/usr/local/bin/toolx");
+        value["preferences"]["paths"]["tool-x"] = json!(if cfg!(windows) {
+            r"C:\Tools\toolx.exe"
+        } else {
+            "/usr/local/bin/toolx"
+        });
         value["preferences"]["cli"] = json!({
             "codex": {"model": "", "reasoningEffort": ""}, "claude": {"model": "", "reasoningEffort": ""},
             "tool-x": {"model": "", "reasoningEffort": "high"}});

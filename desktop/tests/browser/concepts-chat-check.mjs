@@ -27,21 +27,25 @@ const engine = process.env.LINKREAD_ENGINE || 'chrome'
 assert.ok(['chrome', 'chromium', 'webkit'].includes(engine), `Unknown LINKREAD_ENGINE: ${engine}`)
 const browser = engine === 'chrome'
   ? await playwright.chromium.launch({ channel: 'chrome' }) : await playwright[engine].launch()
+const windowsAppOrigin = 'http://tauri.localhost'
+const windowsReaderOrigin = 'http://linkread-reader.localhost'
 let failed = 0
 
-async function run(name, check, { width = 1440, height = 900, theme = 'light' } = {}) {
+async function run(name, check, { width = 1440, height = 900, theme = 'light', platform } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, locale: 'en-US',
     colorScheme: theme === 'dark' ? 'dark' : 'light', reducedMotion: 'reduce', serviceWorkers: 'block' })
   context.setDefaultTimeout(6000)
   const errors = [], external = []
-  await context.addInitScript(({ archives, theme }) => {
-    if (window === window.top) window.__conceptsChatConfig = { archives, theme }
-  }, { archives, theme })
+  await context.addInitScript(({ archives, theme, platform }) => {
+    if (window === window.top) window.__conceptsChatConfig = { archives, theme, platform }
+  }, { archives, theme, platform })
   await context.route('**/*', async route => {
     const { origin, pathname } = new URL(route.request().url())
-    const file = origin === appOrigin && pathname === '/' ? 'index.html'
-      : origin === appOrigin && /^\/assets\/[\w.-]+$/.test(pathname) ? pathname.slice(1)
-      : origin === readerOrigin && /^\/(legacy|rich|raw)$/.test(pathname) ? `embedded${pathname}.html`
+    const isAppOrigin = origin === appOrigin || origin === windowsAppOrigin
+    const isReaderOrigin = origin === readerOrigin || origin === windowsReaderOrigin
+    const file = isAppOrigin && pathname === '/' ? 'index.html'
+      : isAppOrigin && /^\/assets\/[\w.-]+$/.test(pathname) ? pathname.slice(1)
+      : isReaderOrigin && /^\/(legacy|rich|raw)$/.test(pathname) ? `embedded${pathname}.html`
       : origin === readerOrigin && /^\/standalone\/(legacy|rich|raw)\.html$/.test(pathname) ? pathname.slice(1)
       : null
     if (!file) {
@@ -78,6 +82,44 @@ const concept = (reader, term) => reader.locator(`[data-concept-term="${term}"]`
 const keywordRow = (reader, term) => reader.locator(`.concept-item:has([data-concept-term="${term}"])`)
 const callLog = (page, command) => page.evaluate(command => window.conceptsChatFixture.calls
   .filter(call => call.command === command).map(call => call.args), command)
+
+async function checkWindowsReader(page) {
+  await page.goto(windowsAppOrigin)
+  await page.waitForFunction(() => document.documentElement.dataset.platform === 'windows')
+  const titlebar = page.locator('.titlebar')
+  assert.equal(await titlebar.evaluate(el => getComputedStyle(el).paddingLeft), '12px')
+  assert.equal(await page.locator('.titlebar-quick-open').getAttribute('data-tooltip'), 'Quick open (Ctrl+K)')
+
+  const reader = await openArticle(page, 'rich')
+  assert.equal(new URL(await page.locator(readerFrame).getAttribute('src')).origin, windowsReaderOrigin)
+  assert.equal(await askButton(page).getAttribute('data-tooltip'), 'Ask AI (Ctrl+J)')
+  await askButton(page).focus()
+  await page.keyboard.press('Control+f')
+  await reader.locator('#reader-search').waitFor()
+  await page.keyboard.press('Escape')
+  await reader.locator('#reader-search').waitFor({ state: 'hidden' })
+
+  await tab(reader, 'transcript').focus()
+  await page.keyboard.press('Control+j')
+  await chat(page).waitFor()
+  await page.keyboard.press('Escape')
+  await chat(page).waitFor({ state: 'hidden' })
+  await tab(reader, 'transcript').focus()
+  await page.keyboard.press('Control+Shift+f')
+  await page.locator('.titlebar-focus-mode[aria-pressed="true"]').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.titlebar-focus-mode[aria-pressed="false"]').waitFor()
+
+  await tab(reader, 'transcript').focus()
+  await page.keyboard.press('Control+k')
+  const quickOpen = page.getByRole('dialog', { name: 'Quick open' })
+  await quickOpen.waitFor()
+  await page.keyboard.press('Escape')
+  await quickOpen.waitFor({ state: 'hidden' })
+  await tab(reader, 'transcript').focus()
+  await page.keyboard.press('Control+n')
+  await page.locator('.titlebar-create').waitFor()
+}
 
 async function openArticle(page, id) {
   if (page.url() === 'about:blank') await page.goto(appOrigin)
@@ -618,6 +660,7 @@ try {
   await run('Article scope, opt-in CLI tools, persistence and safe external links', checkModesAndLinks)
   await run('Pending requests and persisted history stay with their article', checkIsolation)
   await run('⌘J, layered Escape and preserved reading position', checkEscape)
+  await run('Windows reader origins, title bar and Ctrl shortcuts', checkWindowsReader, { platform: 'windows' })
   for (const theme of ['light', 'dark', 'sepia']) {
     for (const [width, height] of [[1440, 900], [1060, 740], [820, 740]]) {
       await run(`${theme} · ${width}×${height}`, page => checkMatrix(page, theme, width, height), { width, height, theme })

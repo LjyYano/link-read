@@ -199,6 +199,7 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
     let update_enabled = state.update.phase != "installing";
 
     let about_label = tr_args(language, "About {0}", &[&app_name]);
+    #[cfg(target_os = "macos")]
     let hide_label = tr_args(language, "Hide {0}", &[&app_name]);
     let quit_label = tr_args(language, "Quit {0}", &[&app_name]);
 
@@ -214,7 +215,7 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
         SETTINGS,
         localized_label(SETTINGS, language).unwrap(),
         nav_enabled,
-        Some("Cmd+,"),
+        Some("CmdOrCtrl+,"),
     )?;
     let app_submenu = Submenu::with_items(
         app,
@@ -225,18 +226,18 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
             &updates,
             &PredefinedMenuItem::separator(app)?,
             &settings,
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::separator(app)?,
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::services(app, Some(tr(language, "Services")))?,
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::separator(app)?,
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::hide(app, Some(&hide_label))?,
-            &PredefinedMenuItem::hide_others(
-                app,
-                Some(tr(language, "Hide Others")),
-            )?,
-            &PredefinedMenuItem::show_all(
-                app,
-                Some(tr(language, "Show All")),
-            )?,
+            #[cfg(target_os = "macos")]
+            &PredefinedMenuItem::hide_others(app, Some(tr(language, "Hide Others")))?,
+            #[cfg(target_os = "macos")]
+            &PredefinedMenuItem::show_all(app, Some(tr(language, "Show All")))?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::quit(app, Some(&quit_label))?,
         ],
@@ -247,21 +248,21 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
         NEW_ARTICLE,
         localized_label(NEW_ARTICLE, language).unwrap(),
         nav_enabled,
-        Some("Cmd+N"),
+        Some("CmdOrCtrl+N"),
     )?;
     let import_subtitle = MenuItem::with_id(
         app,
         IMPORT_SUBTITLE,
         localized_label(IMPORT_SUBTITLE, language).unwrap(),
         nav_enabled,
-        Some("Cmd+O"),
+        Some("CmdOrCtrl+O"),
     )?;
     let print_article = MenuItem::with_id(
         app,
         PRINT_ARTICLE,
         localized_label(PRINT_ARTICLE, language).unwrap(),
         reader_enabled,
-        Some("Cmd+P"),
+        Some("CmdOrCtrl+P"),
     )?;
     let file_submenu = Submenu::with_items(
         app,
@@ -284,8 +285,11 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
         tr(language, "Edit"),
         true,
         &[
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::undo(app, Some(tr(language, "Undo")))?,
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::redo(app, Some(tr(language, "Redo")))?,
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::cut(app, Some(tr(language, "Cut")))?,
             &PredefinedMenuItem::copy(app, Some(tr(language, "Copy")))?,
@@ -302,35 +306,35 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
         NAV_HOME,
         localized_label(NAV_HOME, language).unwrap(),
         nav_enabled,
-        Some("Cmd+1"),
+        Some("CmdOrCtrl+1"),
     )?;
     let nav_library = MenuItem::with_id(
         app,
         NAV_LIBRARY,
         localized_label(NAV_LIBRARY, language).unwrap(),
         nav_enabled,
-        Some("Cmd+2"),
+        Some("CmdOrCtrl+2"),
     )?;
     let quick_open = MenuItem::with_id(
         app,
         QUICK_OPEN,
         localized_label(QUICK_OPEN, language).unwrap(),
         true,
-        Some("Cmd+K"),
+        Some("CmdOrCtrl+K"),
     )?;
     let toggle_tasks = MenuItem::with_id(
         app,
         TOGGLE_TASKS,
         localized_label(TOGGLE_TASKS, language).unwrap(),
         true,
-        Some("Cmd+Shift+T"),
+        Some("CmdOrCtrl+Shift+T"),
     )?;
     let toggle_sidebar = MenuItem::with_id(
         app,
         TOGGLE_SIDEBAR,
         localized_label(TOGGLE_SIDEBAR, language).unwrap(),
         reader_enabled,
-        Some("Cmd+Backslash"),
+        Some("CmdOrCtrl+Backslash"),
     )?;
     let view_submenu = Submenu::with_items(
         app,
@@ -343,11 +347,10 @@ fn build_app_menu(app: &AppHandle, state: &MenuState) -> tauri::Result<Menu<taur
             &quick_open,
             &toggle_tasks,
             &toggle_sidebar,
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::fullscreen(
-                app,
-                Some(tr(language, "Enter Full Screen")),
-            )?,
+            #[cfg(target_os = "macos")]
+            &PredefinedMenuItem::fullscreen(app, Some(tr(language, "Enter Full Screen")))?,
         ],
     )?;
 
@@ -484,7 +487,7 @@ pub fn setup(app: &AppHandle, language: String) -> tauri::Result<()> {
     let icon = tray_icon_image(false);
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
-        .icon_as_template(true)
+        .icon_as_template(cfg!(target_os = "macos"))
         .tooltip(tray_tooltip(&state))
         .menu(&tray_menu)
         .show_menu_on_left_click(true)
@@ -529,7 +532,10 @@ fn apply_tray_state(app: &AppHandle, state: &MenuState, badge_changed: bool) -> 
         tray.set_tooltip(Some(tray_tooltip(state)))?;
         if badge_changed {
             let has_badge = state.update.phase == "ready";
-            tray.set_icon_with_as_template(Some(tray_icon_image(has_badge)), true)?;
+            tray.set_icon_with_as_template(
+                Some(tray_icon_image(has_badge)),
+                cfg!(target_os = "macos"),
+            )?;
         }
     }
     Ok(())
@@ -593,6 +599,7 @@ pub fn sync_update_status(app: &AppHandle, update: MenuUpdateStatus) {
 }
 
 pub fn reveal_main_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
     let _ = app.show();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -751,7 +758,26 @@ pub fn tray_icon_rgba(has_update_badge: bool) -> Vec<u8> {
 }
 
 fn tray_icon_image(has_update_badge: bool) -> Image<'static> {
-    Image::new_owned(tray_icon_rgba(has_update_badge), 44, 44)
+    let rgba = tray_icon_rgba(has_update_badge);
+    #[cfg(windows)]
+    let rgba = {
+        let mut rgba = rgba;
+        for (index, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+            let x = index % 44;
+            let y = index / 44;
+            if (x as i32 - 22).pow(2) + (y as i32 - 22).pow(2) <= 22 * 22 {
+                let alpha = u16::from(pixel[3]);
+                for (channel, background) in pixel[..3].iter_mut().zip([35u16, 82, 150]) {
+                    *channel = ((alpha * 255 + (255 - alpha) * background) / 255) as u8;
+                }
+                pixel[3] = 255;
+            } else if pixel[3] != 0 {
+                pixel[..3].copy_from_slice(&[35, 82, 150]);
+            }
+        }
+        rgba
+    };
+    Image::new_owned(rgba, 44, 44)
 }
 
 #[cfg(test)]

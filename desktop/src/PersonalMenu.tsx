@@ -3,6 +3,7 @@ import { createPortal } from "react-dom"
 import { ArrowUpCircle, BookOpenText, ChevronsUpDown, FolderOpen, Monitor, Moon, Settings, Sparkles, Sun, User } from "lucide-react"
 import { tr } from "./language.ts"
 import { menuNavigation } from "./menu"
+import { shortcutLabel } from "./readerProtocol"
 import type { SettingsTarget } from "./Settings"
 import type { ThemeMode } from "./themeState"
 
@@ -132,7 +133,7 @@ export function PersonalMenu({
         <div className="menu-separator" role="separator" />
         <button className="personal-action" type="button" role="menuitem" onClick={() => settings("general")}>
           <Settings size={15} aria-hidden="true" />{tr("Settings…")}
-          <kbd>{navigator.platform.startsWith("Mac") ? "⌘," : "Ctrl+,"}</kbd>
+          <kbd>{shortcutLabel("⌘,", "Ctrl+,")}</kbd>
         </button>
         <button className="personal-action" type="button" role="menuitem" onClick={() => settings("reading")}>
           <BookOpenText size={15} aria-hidden="true" />{tr("Reading & typography")}

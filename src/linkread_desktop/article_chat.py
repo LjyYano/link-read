@@ -4,10 +4,8 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import time
 from typing import Literal
 import unicodedata
@@ -20,6 +18,7 @@ from .ai.models import NoteDocument
 from .ai.provider import ChatCapability, ProviderError, StructuredProvider
 from .article_state import archive_mutation
 from .errors import LinkReadError
+from .fs_safe import is_regular_file, read_regular_file
 from .models import TranscriptDocument
 from .quotes import cue_text
 from .renderers.extras import ArticleExtras
@@ -124,22 +123,9 @@ class ChatPayload(BaseModel):
     use_cli_tools: bool = False
 
 
-def _read_private_file(path: Path, limit: int) -> bytes:
-    # Verify the opened file to avoid following swapped symlinks or blocking on a FIFO.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-            raise ValueError("Invalid file type or size")
-        data = stream.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError("File exceeds its size limit")
-        return data
-
-
 def read_chat_payload(path: Path) -> ChatPayload:
     try:
-        return ChatPayload.model_validate_json(_read_private_file(path, MAX_PAYLOAD_BYTES))
+        return ChatPayload.model_validate_json(read_regular_file(path, MAX_PAYLOAD_BYTES))
     except (OSError, ValueError) as exc:
         raise LinkReadError("The article question or attached context is invalid",
                             code="article_chat_payload_invalid", action="retry") from exc
@@ -154,7 +140,7 @@ def _history_path(folder: Path) -> Path:
 def load_article_chat(folder: Path) -> ArticleChatHistory:
     path = _history_path(folder)
     try:
-        return _parse_history(_read_private_file(path, MAX_CHAT_BYTES))
+        return _parse_history(read_regular_file(path, MAX_CHAT_BYTES))
     except FileNotFoundError:
         return ArticleChatHistory()
     except (OSError, ValueError) as exc:
@@ -171,7 +157,7 @@ def _parse_history(raw: bytes) -> ArticleChatHistory:
 
 def _check_history_target(path: Path) -> None:
     try:
-        if not stat.S_ISREG(path.lstat().st_mode):
+        if not is_regular_file(path.lstat()):
             raise LinkReadError("The article conversation file is unavailable")
     except FileNotFoundError:
         pass
@@ -211,7 +197,7 @@ def clear_article_chat(folder: Path, *, lock_dir: Path | None = None) -> None:
 def preserve_article_chat(folder: Path, destination: Path) -> None:
     """Carry the exact saved history into a replacement under the caller's archive lock."""
     try:
-        raw = _read_private_file(_history_path(folder), MAX_CHAT_BYTES)
+        raw = read_regular_file(_history_path(folder), MAX_CHAT_BYTES)
     except FileNotFoundError:
         return
     except (OSError, ValueError) as exc:

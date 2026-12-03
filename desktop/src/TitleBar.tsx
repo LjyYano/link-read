@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window"
 import { ArrowUpCircle, ChevronLeft, ListTodo, LoaderCircle, Maximize, Minimize, Search } from "lucide-react"
 import type { AppUpdateStatus } from "./appUpdateState"
 import { tr } from "./language.ts"
+import { shortcutLabel } from "./readerProtocol"
 import { titlebarMouseDown } from "./titlebarActions"
 
 export type TitleBarScreen = "create" | "library" | "settings" | "reader"
@@ -45,6 +46,7 @@ export function TitleBar({
 }) {
   const tasksTooltip = tr("Task center{0}", unreadTasks ? tr(" · {0} to review", unreadTasks) : "")
   const FocusModeIcon = focusMode?.enabled ? Minimize : Maximize
+  const focusShortcut = shortcutLabel("⇧⌘F", "Ctrl+Shift+F")
 
   return (
     <header className={`titlebar titlebar-${screen}`} data-sidebar-available={sidebarAvailable} data-focus-mode={Boolean(focusMode?.enabled)}>
@@ -165,7 +167,7 @@ export function TitleBar({
           className="icon-button titlebar-quick-open"
           type="button"
           aria-label={tr("Quick open")}
-          data-tooltip={tr("Quick open (⌘K / Ctrl+K)")}
+          data-tooltip={tr("Quick open ({0})", shortcutLabel("⌘K", "Ctrl+K"))}
           onClick={onQuickOpen}
         >
           <Search size={16} aria-hidden="true" />
@@ -175,7 +177,7 @@ export function TitleBar({
             <span className="titlebar-divider titlebar-focus-divider" aria-hidden="true" />
             <button className="icon-button titlebar-focus-mode" type="button" ref={focusMode.buttonRef}
               aria-label={tr("Focus mode")} aria-pressed={focusMode.enabled}
-              data-tooltip={focusMode.enabled ? tr("Exit focus mode (Esc / ⇧⌘F / Ctrl+Shift+F)") : tr("Focus mode (⇧⌘F / Ctrl+Shift+F)")}
+              data-tooltip={focusMode.enabled ? tr("Exit focus mode (Esc / {0})", focusShortcut) : tr("Focus mode ({0})", focusShortcut)}
               onClick={event => {
                 if (event.detail > 0) event.currentTarget.blur()
                 focusMode.toggle()

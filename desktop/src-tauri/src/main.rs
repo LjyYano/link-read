@@ -5,12 +5,13 @@ mod archive;
 mod cli_models;
 mod tools;
 mod credentials;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod desktop_menu;
 mod durable_state;
 mod environment;
 mod i18n;
 mod keychain;
+mod platform;
 mod protocol;
 mod reader;
 mod sidecar;
@@ -21,18 +22,19 @@ mod types;
 mod video_links;
 
 use std::{
-    env,
-    fs::{self, DirBuilder},
+    env, fs,
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
 
+use platform::{is_symlink_or_reparse, replace_file};
 use serde::Deserialize;
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
-use tokio::{process::Command, sync::oneshot};
+#[cfg(target_os = "macos")]
+use tokio::process::Command;
+use tokio::sync::oneshot;
 
 pub(crate) use archive::*;
 pub(crate) use protocol::*;
@@ -45,19 +47,26 @@ fn set_ui_language(app: AppHandle, locations: State<'_, Locations>, language: St
         return Err("Unsupported interface language".into());
     }
     locations.set_language(language.clone());
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     desktop_menu::localize(&app, language)
         .map_err(|error| details("Could not update the menu language", error))?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = app;
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[tauri::command]
+fn runtime_platform() -> &'static str {
+    std::env::consts::OS
+}
+
+#[cfg(any(target_os = "macos", windows))]
 #[tauri::command]
 fn sync_menu_context(app: AppHandle, patch: desktop_menu::MenuContextPatch) -> AppResult<()> {
     desktop_menu::sync_context(&app, patch).map_err(|error| details("Could not update the menu state", error))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 #[tauri::command]
 fn sync_menu_context(_patch: serde_json::Value) -> AppResult<()> {
     Ok(())
@@ -292,7 +301,7 @@ async fn pick_cookies_file(
     let path = file
         .into_path()
         .map_err(|error| details("Could not access the selected cookies file", error))?;
-    if !path.is_absolute() || path.is_symlink() || !path.is_file() {
+    if !path.is_absolute() || is_symlink_or_reparse(path.as_ref()) || !path.is_file() {
         return Err("Select a valid local cookies.txt file".into());
     }
     Ok(Some(path))
@@ -312,10 +321,15 @@ async fn test_youtube_cookies(
     let mut command = sidecar(&locations)?;
     command.arg("test-youtube-cookies");
     command.args(&cookies);
+    let timeout_message = if cfg!(target_os = "macos") {
+        "Reading YouTube cookies timed out. If macOS showed a Keychain prompt, allow access and try again."
+    } else {
+        "Reading YouTube cookies timed out. Try again or import a cookies.txt file."
+    };
     run_youtube_cookie_test(
         command,
         Duration::from_secs(45),
-        "Reading YouTube cookies timed out. If macOS showed a Keychain prompt, allow access and try again.",
+        timeout_message,
         Some(&queries),
     )
     .await
@@ -536,7 +550,8 @@ async fn save_pasted_subtitle(
     )
     .await?;
     tokio::task::spawn_blocking(move || {
-        temporary.persist(&destination).map(|_| destination)
+        let temporary = temporary.into_temp_path();
+        replace_file(&temporary, &destination).map(|()| destination)
     })
     .await
     .map_err(|_| {
@@ -745,7 +760,7 @@ async fn ask_article_chat(
         }
     }
     let cache = locations.cache_dir();
-    if cache.is_symlink() {
+    if is_symlink_or_reparse(cache.as_ref()) {
         return Err(GenerationFailure::core(
             "The local cache folder is unavailable".into(),
         ));
@@ -1158,7 +1173,7 @@ async fn open_library_folder(locations: State<'_, Locations>) -> AppResult<()> {
     tokio::task::spawn_blocking({
         let library = library.clone();
         move || {
-            if library.is_symlink() {
+            if is_symlink_or_reparse(library.as_ref()) {
                 return Err("The library path is unavailable".to_owned());
             }
             if !library.exists() {
@@ -1170,15 +1185,9 @@ async fn open_library_folder(locations: State<'_, Locations>) -> AppResult<()> {
     })
     .await
     .map_err(|error| details("Could not open the library folder", error))??;
-    let status = Command::new("/usr/bin/open")
-        .arg(&library)
-        .status()
+    tokio::task::spawn_blocking(move || platform::open_file(&library))
         .await
-        .map_err(|error| details("Could not open the library folder in Finder", error))?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "Could not open the library folder in Finder".to_owned())
+        .map_err(|error| details("Could not open the library folder", error))?
 }
 
 #[tauri::command]
@@ -1195,10 +1204,16 @@ async fn sync_icloud_library(
             pending_placeholders: 0,
         });
     }
+    #[cfg(not(target_os = "macos"))]
+    let triggered = false;
+    #[cfg(target_os = "macos")]
     let mut triggered = false;
     #[cfg(target_os = "macos")]
     {
-        if library.is_dir() && !library.is_symlink() && Path::new("/usr/bin/brctl").is_file() {
+        if library.is_dir()
+            && !is_symlink_or_reparse(library.as_ref())
+            && Path::new("/usr/bin/brctl").is_file()
+        {
             if let Ok(Ok(status)) = tokio::time::timeout(
                 Duration::from_secs(15),
                 Command::new("/usr/bin/brctl")
@@ -1276,9 +1291,10 @@ fn persist_exported_file(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     temp.flush()?;
-    temp.as_file().set_permissions(fs::Permissions::from_mode(0o644))?;
+    platform::set_file_mode(temp.as_file(), 0o644)?;
     temp.as_file().sync_all()?;
-    temp.persist(target)?;
+    let temporary = temp.into_temp_path();
+    replace_file(&temporary, &target)?;
     Ok(())
 }
 
@@ -1469,29 +1485,17 @@ async fn export_subtitles(
 #[tauri::command]
 async fn open_video(source: String) -> AppResult<()> {
     let url = video_url(&source)?;
-    let status = Command::new("/usr/bin/open")
-        .arg(url.as_str())
-        .status()
+    tokio::task::spawn_blocking(move || platform::open_url(url.as_str()))
         .await
-        .map_err(|error| details("Could not open the browser", error))?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "Could not open the browser".to_owned())
+        .map_err(|error| details("Could not open the browser", error))?
 }
 
 #[tauri::command]
 async fn open_external(url: String) -> AppResult<()> {
     let url = external_url(&url)?;
-    let status = Command::new("/usr/bin/open")
-        .arg(url.as_str())
-        .status()
+    tokio::task::spawn_blocking(move || platform::open_url(url.as_str()))
         .await
-        .map_err(|error| details("Could not open the link", error))?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "Could not open the link".to_owned())
+        .map_err(|error| details("Could not open the link", error))?
 }
 
 #[tauri::command]
@@ -1517,15 +1521,9 @@ async fn open_article(
     )
     .await?;
     let path = rendered_article_file_with_cache(&library, Some(&cache_dir), &id)?;
-    let status = Command::new("/usr/bin/open")
-        .arg(path)
-        .status()
+    tokio::task::spawn_blocking(move || platform::open_file(&path))
         .await
-        .map_err(|error| details("Could not open the article", error))?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "Could not open the article".to_owned())
+        .map_err(|error| details("Could not open the article", error))?
 }
 
 #[tauri::command]
@@ -1539,41 +1537,27 @@ async fn article_transcript_path(locations: State<'_, Locations>, id: String) ->
 #[tauri::command]
 async fn reveal_article(locations: State<'_, Locations>, id: String) -> AppResult<()> {
     let path = article_file(&locations.library(), &id)?;
-    let status = Command::new("/usr/bin/open")
-        .arg("-R")
-        .arg(path)
-        .status()
+    tokio::task::spawn_blocking(move || platform::reveal_in_file_manager(&path))
         .await
-        .map_err(|error| details("Could not reveal the article in Finder", error))?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "Could not reveal the article in Finder".to_owned())
-}
-
-fn ensure_private_data_dir(data: &Path) -> io::Result<()> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(data)?;
-    Ok(())
+        .map_err(|error| details("Could not reveal the article in the file manager", error))?
 }
 
 fn main() {
     let builder = tauri::Builder::default();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let builder = builder
         .manage(desktop_menu::DesktopMenuState::default())
         .menu(desktop_menu::build)
-        .on_menu_event(desktop_menu::dispatch)
-        .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
-                // Keep the WebView and its task queue available to the status bar.
-                api.prevent_close();
-                let _ = window.hide();
-            }
-            _ => {}
-        });
+        .on_menu_event(desktop_menu::dispatch);
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_window_event(|window, event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+            // Keep the WebView and its task queue available to the status bar.
+            api.prevent_close();
+            let _ = window.hide();
+        }
+        _ => {}
+    });
     builder
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("linkread-reader", |context, request, responder| {
@@ -1594,8 +1578,11 @@ fn main() {
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
             }
+            #[cfg(windows)]
+            let data = app.path().app_local_data_dir()?;
+            #[cfg(not(windows))]
             let data = app.path().app_data_dir()?;
-            ensure_private_data_dir(&data)?;
+            platform::create_private_dir(&data)?;
             let default_library = data.join("library");
             let env_override = env::var_os("LINKREAD_DESKTOP_LIBRARY")
                 .map(PathBuf::from)
@@ -1606,18 +1593,19 @@ fn main() {
                 env_override.as_deref(),
                 icloud_root.as_deref(),
             );
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             let initial_language = desktop_menu::initial_language(&data);
             let locations = Locations::new(data, library, default_library, env_override);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             locations.set_language(initial_language.clone());
             app.manage(locations);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             desktop_menu::setup(app.handle(), initial_language)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             set_ui_language,
+            runtime_platform,
             sync_menu_context,
             app_updates::get_app_update_info,
             app_updates::check_app_update,
@@ -1713,17 +1701,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::saved_transcript_file;
     use super::{
         article_file, configure_generation, fs, persist_exported_file, preview_document,
-        remove_article_files, saved_transcript_file, validated_api_base_url, Generation, Locations,
-        Provider, SidecarEvent,
+        remove_article_files, validated_api_base_url, Generation, Locations, Provider,
+        SidecarEvent,
     };
-    use std::{
-        os::unix::fs::PermissionsExt,
-        path::Path,
-        process::Stdio,
-        time::{Duration, Instant},
-    };
+    use std::time::Duration;
+    #[cfg(unix)]
+    use std::{path::Path, process::Stdio, time::Instant};
     use tokio::process::Command;
 
     #[test]
@@ -1866,7 +1853,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("notes.md");
         persist_exported_file(target.clone(), Some("# Notes\n".into()), None).unwrap();
-        assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "# Notes\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+        }
     }
 
     #[test]
@@ -1887,6 +1882,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn query_test_command(script: &str, pid_file: &Path) -> Command {
         let mut command = Command::new("/bin/sh");
         command
@@ -1898,11 +1894,13 @@ mod tests {
         command
     }
 
+    #[cfg(unix)]
     const QUERY_PROCESS_TREE: &str = r#"
         /bin/sh -c 'sleep 60 & printf "%s %s %s\n" "$2" "$$" "$!" > "$1"; wait' query-child "$1" "$$" &
         wait
     "#;
 
+    #[cfg(unix)]
     async fn query_process_ids(pid_file: &Path, expected: usize) -> Vec<i32> {
         let started = Instant::now();
         loop {
@@ -1928,6 +1926,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn query_process_is_running(pid: i32) -> bool {
         let output = std::process::Command::new("/bin/ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -1938,6 +1937,7 @@ mod tests {
         !state.trim().is_empty() && !state.trim().starts_with('Z')
     }
 
+    #[cfg(unix)]
     async fn assert_query_processes_stopped(pids: &[i32]) {
         let started = Instant::now();
         loop {
@@ -1957,6 +1957,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn query_timeout_stops_the_entire_sidecar_process_group() {
         let directory = tempfile::tempdir().unwrap();
@@ -1973,13 +1974,16 @@ mod tests {
                 )
                 .await;
                 let pids = query_process_ids(&pid_file, 3).await;
-                let mut cleanup = super::QueryProcessGroup(Some(pids[0]));
+                let mut cleanup = super::QueryProcessGroup::new(
+                    crate::platform::ProcessGroupHandle::from_pgid(pids[0]),
+                );
                 assert_eq!(result.unwrap_err(), "preview timeout");
                 assert_query_processes_stopped(&pids).await;
                 cleanup.disarm();
             });
     }
 
+    #[cfg(unix)]
     #[test]
     fn cancelling_query_future_stops_the_entire_sidecar_process_group() {
         let directory = tempfile::tempdir().unwrap();
@@ -1995,7 +1999,9 @@ mod tests {
                     "preview timeout",
                 ));
                 let pids = query_process_ids(&pid_file, 3).await;
-                let mut cleanup = super::QueryProcessGroup(Some(pids[0]));
+                let mut cleanup = super::QueryProcessGroup::new(
+                    crate::platform::ProcessGroupHandle::from_pgid(pids[0]),
+                );
                 task.abort();
                 assert!(task.await.unwrap_err().is_cancelled());
                 assert_query_processes_stopped(&pids).await;
@@ -2003,6 +2009,7 @@ mod tests {
             });
     }
 
+    #[cfg(unix)]
     #[test]
     fn invalid_query_response_cleans_up_remaining_children() {
         let directory = tempfile::tempdir().unwrap();
@@ -2024,13 +2031,18 @@ mod tests {
                 )
                 .await;
                 let pids = query_process_ids(&pid_file, 2).await;
-                let mut cleanup = super::QueryProcessGroup(Some(pids[0]));
-                assert!(result.unwrap_err().starts_with("Could not read the library"));
+                let mut cleanup = super::QueryProcessGroup::new(
+                    crate::platform::ProcessGroupHandle::from_pgid(pids[0]),
+                );
+                assert!(result
+                    .unwrap_err()
+                    .starts_with("Could not read the library"));
                 assert_query_processes_stopped(&pids).await;
                 cleanup.disarm();
             });
     }
 
+    #[cfg(unix)]
     #[test]
     fn successful_query_preserves_its_json_response() {
         tokio::runtime::Builder::new_current_thread()
@@ -2049,6 +2061,7 @@ mod tests {
             });
     }
 
+    #[cfg(unix)]
     #[test]
     fn archived_regeneration_rejects_symlinks_and_outside_paths() {
         let root = tempfile::tempdir().unwrap();
@@ -2149,10 +2162,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let locations = Locations::for_test(root.path().to_path_buf(), root.path().join("library"));
         super::credentials::store(&locations.data, "private-test-token").unwrap();
+        let ffmpeg = root.path().join("Audio Tools").join(if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        });
+        let ffmpeg = ffmpeg.to_str().unwrap();
         let options: super::AsrOptions = serde_json::from_value(serde_json::json!({
             "enabled":true,"reuseToken":false,"baseUrl":"https://dashscope.aliyuncs.com/api/v1",
             "model":"paraformer-v2","maxMinutes":120,"chunkMinutes":5,
-            "ffmpegPath":"/Users/yano/Audio Tools/ffmpeg"
+            "ffmpegPath":ffmpeg
         }))
         .unwrap();
         let command = configure_generation(
@@ -2173,9 +2192,7 @@ mod tests {
             .get_args()
             .map(|v| v.to_string_lossy().into_owned())
             .collect();
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["--ffmpeg-path", "/Users/yano/Audio Tools/ffmpeg"]));
+        assert!(args.windows(2).any(|w| w == ["--ffmpeg-path", ffmpeg]));
         assert!(!args.join(" ").contains("private-test-token"));
         let old: super::AsrOptions = serde_json::from_value(serde_json::json!({
             "enabled":false,"reuseToken":false,"baseUrl":"https://dashscope.aliyuncs.com/api/v1",
@@ -2199,9 +2216,12 @@ mod tests {
         let outside = directory.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("article.html"), "unrelated article").unwrap();
-        std::os::unix::fs::symlink(&outside, library.join("Shortcut")).unwrap();
         assert!(article_file(&library, "../outside").is_err());
-        assert!(article_file(&library, "Shortcut").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, library.join("Shortcut")).unwrap();
+            assert!(article_file(&library, "Shortcut").is_err());
+        }
     }
 
     #[test]
@@ -2228,6 +2248,7 @@ mod tests {
         assert!(!generation.finish("retry"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn generation_cancellation_returns_immediately_when_process_exits_cleanly() {
         let directory = tempfile::tempdir().unwrap();
@@ -2235,7 +2256,7 @@ mod tests {
         let script = r#"
             trap 'exit 0' TERM
             printf "%s\n" "$$" > "$1"
-            while :; do sleep 1; done
+            while :; do :; done
         "#;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2269,6 +2290,7 @@ mod tests {
             });
     }
 
+    #[cfg(unix)]
     #[test]
     fn generation_cancellation_kills_a_term_resistant_descendant_after_the_leader_exits() {
         let directory = tempfile::tempdir().unwrap();
@@ -2312,6 +2334,7 @@ mod tests {
             });
     }
 
+    #[cfg(unix)]
     #[test]
     fn app_exit_kills_a_term_resistant_sidecar_without_the_async_supervisor() {
         use std::os::unix::process::ExitStatusExt;
@@ -2502,9 +2525,12 @@ mod tests {
             super::rendered_article_file(directory.path(), "article").unwrap(),
             cached
         );
-        fs::remove_file(&cached).unwrap();
-        std::os::unix::fs::symlink(&original, &cached).unwrap();
-        assert!(super::rendered_article_file(directory.path(), "article").is_err());
+        #[cfg(unix)]
+        {
+            fs::remove_file(&cached).unwrap();
+            std::os::unix::fs::symlink(&original, &cached).unwrap();
+            assert!(super::rendered_article_file(directory.path(), "article").is_err());
+        }
         assert!(super::rendered_article_file(directory.path(), "../article").is_err());
     }
 
@@ -2537,19 +2563,12 @@ mod tests {
 
     #[test]
     fn archive_deletion_waits_for_sidecar_mutations() {
-        use std::os::fd::AsRawFd;
         let directory = tempfile::tempdir().unwrap();
         let library = directory.path().to_owned();
         let folder = library.join("article");
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("article.html"), "keep until unlocked").unwrap();
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .open(library.join(".article-state.lock"))
-            .unwrap();
-        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let lock = crate::platform::lock_file(&library.join(".article-state.lock")).unwrap();
         let (started, waiting) = std::sync::mpsc::channel();
         let (finished, result) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
@@ -2600,17 +2619,21 @@ mod tests {
             ],
         );
 
-        let symlink = dir.path().join("link.txt");
-        std::os::unix::fs::symlink(&cookies_txt, &symlink).unwrap();
-        let bad_link = super::YoutubeCookieOptions {
-            mode: "file".into(),
-            browser: String::new(),
-            file_path: symlink.to_string_lossy().into_owned(),
-        };
-        assert!(
-            super::youtube_cookie_args("https://www.youtube.com/watch?v=1-Fo8McCD9w", Some(&bad_link))
-                .is_err()
-        );
+        #[cfg(unix)]
+        {
+            let symlink = dir.path().join("link.txt");
+            std::os::unix::fs::symlink(&cookies_txt, &symlink).unwrap();
+            let bad_link = super::YoutubeCookieOptions {
+                mode: "file".into(),
+                browser: String::new(),
+                file_path: symlink.to_string_lossy().into_owned(),
+            };
+            assert!(super::youtube_cookie_args(
+                "https://www.youtube.com/watch?v=1-Fo8McCD9w",
+                Some(&bad_link)
+            )
+            .is_err());
+        }
 
         let bad_browser = super::YoutubeCookieOptions {
             mode: "browser".into(),
@@ -2677,13 +2700,16 @@ mod tests {
         );
 
         fs::remove_file(article_dir.join("cover.png")).unwrap();
-        let external = dir.path().join("secret.jpg");
-        fs::write(&external, b"\xff\xd8\xff\xe0secret").unwrap();
-        std::os::unix::fs::symlink(&external, article_dir.join("cover.jpg")).unwrap();
-        assert_eq!(
-            super::preview_response(&locations, &uri).status(),
-            tauri::http::StatusCode::NOT_FOUND
-        );
+        #[cfg(unix)]
+        {
+            let external = dir.path().join("secret.jpg");
+            fs::write(&external, b"\xff\xd8\xff\xe0secret").unwrap();
+            std::os::unix::fs::symlink(&external, article_dir.join("cover.jpg")).unwrap();
+            assert_eq!(
+                super::preview_response(&locations, &uri).status(),
+                tauri::http::StatusCode::NOT_FOUND
+            );
+        }
     }
 
     #[test]
@@ -2960,6 +2986,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn youtube_cookie_test_preserves_structured_error_code_and_success() {
         tauri::async_runtime::block_on(async {

@@ -20,11 +20,11 @@ type Pending = {
 }
 
 const host = window as Window & {
-  __conceptsChatConfig?: { archives: Record<string, ArchivedFixture>; theme: 'light' | 'dark' | 'sepia' }
+  __conceptsChatConfig?: { archives: Record<string, ArchivedFixture>; theme: 'light' | 'dark' | 'sepia'; platform?: 'windows' }
   conceptsChatFixture?: typeof fixture
 }
 if (!host.__conceptsChatConfig) throw new Error('Missing offline article fixtures')
-const { archives, theme } = host.__conceptsChatConfig
+const { archives, theme, platform } = host.__conceptsChatConfig
 const pending = new Map<string, Pending>()
 const nextMode = new Map<string, Mode>()
 type SavedPosition = { activeTab: string; updatedAt: number }
@@ -89,6 +89,7 @@ export const getCurrentWindow = () => ({ onCloseRequested: async () => () => {} 
 export async function invoke(command: string, args = {} as NativeArguments) {
   calls.push({ command, args })
   switch (command) {
+    case 'runtime_platform': return platform
     case 'load_preferences': return {
       version: 1, language: { interfaceLanguage: 'en', pageLanguage: 'original' },
       preferences: { provider: sessionStorage.getItem('concepts-chat-provider') ?? 'codex', paths: { codex: '/offline/codex' },

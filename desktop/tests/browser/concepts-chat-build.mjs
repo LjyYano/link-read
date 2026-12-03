@@ -27,12 +27,12 @@ async function buildFixtures() {
         if (/^@tauri-apps\/api\/(core|webview|window)$/.test(id)) return path.join(scripts, 'concepts-chat-native.ts')
       },
       transform(code, id) {
-        if (id !== path.join(desktop, 'src/Reader.tsx')) return
-        const protocol = 'linkread-reader://localhost'
-        if (!code.includes(`origin === "${protocol}"`) || !code.includes(`${protocol}/`)) {
+        if (id !== path.join(desktop, 'src/readerProtocol.ts')) return
+        const origin = 'linkread-reader://localhost'
+        if (!code.includes(`"${origin}"`)) {
           throw new Error('Reader protocol changed. Update the browser transport adapter.')
         }
-        return code.replaceAll(protocol, readerOrigin)
+        return code.replace(`"${origin}"`, JSON.stringify(readerOrigin))
       },
     }],
   })

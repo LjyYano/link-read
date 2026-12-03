@@ -1,4 +1,6 @@
-use std::{fs, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{io::Read, path::Path};
+
+use crate::platform::open_regular_read;
 
 const MAX_NOTE_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -9,23 +11,18 @@ pub fn with_takeaways(mut html: String, article_path: &Path) -> String {
         return html;
     };
     let note_path = folder.join("note.json");
-    let note = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&note_path)
-        .ok()
-        .and_then(|file| {
-            let meta = file.metadata().ok()?;
-            if !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
-                return None;
-            }
-            let mut bytes = Vec::with_capacity(meta.len().min(64 * 1024) as usize);
-            file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes).ok()?;
-            if bytes.len() as u64 > MAX_NOTE_BYTES {
-                return None;
-            }
-            serde_json::from_slice::<serde_json::Value>(&bytes).ok()
-        });
+    let note = open_regular_read(&note_path).ok().and_then(|file| {
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(meta.len().min(64 * 1024) as usize);
+        file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MAX_NOTE_BYTES {
+            return None;
+        }
+        serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+    });
     let Some(note) = note else {
         return html;
     };

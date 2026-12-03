@@ -1,4 +1,4 @@
-# LinkRead for macOS
+# LinkRead Desktop
 
 本仓库独立维护收费桌面产品，项目自有代码采用根目录[专有源码许可](../LICENSE)。源码可用于个人非商业评估和已授权开发；正式使用与再分发按相应商业授权执行。支付、激活与订阅服务尚未实现。
 
@@ -10,6 +10,8 @@
 
 在 macOS，点击红色关闭按钮或按 ⌘W 会隐藏主窗口，应用继续在后台运行。可从右上角状态栏的「打开 LinkRead」或 Dock 恢复原窗口。需要退出时，按 ⌘Q 或在状态栏菜单中选择「退出 LinkRead」。
 
+Windows 使用系统标题栏与窗口按钮，应用内显示 Ctrl 快捷键。阅读页与书架封面通过 WebView2 的本地阅读协议加载。Windows 的 YouTube 认证可选 Chrome、Edge 等浏览器或 `cookies.txt` 文件，浏览器列表仅在 macOS 提供 Safari。
+
 - 「设置 → 语言」可分别选择界面语言和生成网页语言。界面默认跟随系统首选语言，中文系统使用简体中文，其余使用英文。App 按当前界面语言显示任务进度、错误和连接检查结果。
 - 界面文案以英文为源：代码里写 `tr("Save settings")`，英文直接显示原文；其他语言是 `src/locales/<code>.ts` 目录（键为英文原文）。新增语言只需添加一个目录文件，并在 `src/locales/index.ts` 注册一行，设置页的语言选项会自动出现。Rust 和 Python 以英文发送诊断，前端按当前语言翻译。旧任务中保存的中文消息在简体中文界面仍显示原文，在其他界面语言下显示通用提示。原生菜单和文件对话框使用 Rust 的语言目录，未收录的语言回退到英文。
 - 网页默认使用原字幕语言。选择简体中文或 English 后，新的任务会按所选语言生成阅读页和 AI 整理内容。正文直接显示最终生成的内容。字幕索引和时间戳来自已保存的原字幕，发布者简介及原文引用保留来源措辞。排队与重试沿用任务提交时的网页语言。
@@ -17,17 +19,18 @@
 - 默认使用本机已登录的 Codex CLI。可在「设置」填写可执行文件的绝对路径，留空时会检查 `PATH`、Homebrew 和常见的用户目录。
 - Claude Code 沿用核心的 bare API 模式，优先使用启动环境的 API 密钥或认证令牌，两者均未提供时从 Claude Code 本机设置读取 API 配置。从 Finder 打开的 App 通常读不到 shell 配置文件里设置的环境变量。使用第三方网关时，模型菜单只建议当前配置显式指定的模型，仍可手动输入模型 ID。
 - GitHub Copilot（`copilot`）和 Antigravity（`agy`）使用各自的本机登录状态。先安装工具并在终端完成登录。自动查找失败时可填写绝对路径，例如通过 nvm 安装或由其他应用内置的 CLI。
+- Windows 后端会用 Node 直接启动 npm 标准 `.cmd` 启动器中的 JavaScript 入口，避免 JSON Schema 等参数被命令解释器改写。使用自行编写的 `.cmd` 或 `.bat` 启动器时，请为需要复杂参数的功能选择工具的原生 `.exe` 或 npm 安装版本。
 - GitHub Copilot 和 Antigravity 上次成功获取的模型列表保存在本机，重启后也能直接显示。同一工具和程序路径的列表在五分钟内直接复用，超过五分钟后进入「AI 生成」设置或打开模型菜单时会后台刷新。也可通过搜索框旁的按钮立即刷新。查询不执行生成，读取失败时仍可使用上次列表、CLI 默认或手动输入模型 ID。
 - GitHub Copilot 的会话同步已关闭，LinkRead 会尝试删除此次生成创建的本地会话。Antigravity 会保留对话历史。
 - 旧设置若选择了已移除的 OpenCode、Gemini CLI 或 Qwen Code，打开时默认显示 Codex。原任务记录仍可查看，手动重试时使用当前设置。
 - 视频需要有可获取的字幕。字幕和 AI 请求失败时会显示错误。可以取消正在生成的任务，也可以在尚未启动前取消排队任务；失败和取消后均可重试，已完整保存的阶段产物会复用。已完成的文章只显示「已完成」与日期，不再保留 100% 进度条。未完成任务会保存到本地；重启后等待点击「继续」，不会自动启动模型或语音识别。
-- 应用资料库默认位于 `~/Library/Application Support/com.yano.linkread/library`。在「设置 → 通用 → 存储与同步」可在**默认位置**、**iCloud Drive（`iCloud Drive/LinkRead`）**和**自定义文件夹**之间切换；启动时设置了 `LINKREAD_DESKTOP_LIBRARY` 环境变量则优先使用环境变量路径。
+- macOS 的默认资料库位于 `~/Library/Application Support/com.yano.linkread/library`。在「设置 → 通用 → 存储与同步」可选择**默认位置**或**自定义文件夹**。macOS 也可选择 **iCloud Drive（`iCloud Drive/LinkRead`）**。启动时设置了 `LINKREAD_DESKTOP_LIBRARY` 环境变量则优先使用环境变量路径。
 - 切换保存位置前会先核对两边已有文章数并确认：可选择「迁移已有文章和阅读进度并切换」（合并复制文章且不覆盖目标已有同源文章，原目录保留作为备份）或「仅切换位置，不迁移」（适合另一台 Mac 直接接入已有的 iCloud Drive 资料库）。生成任务运行或更新安装期间不允许切换。
 - 随保存位置保存并同步的内容包括每篇文章的纯数据 JSON 归档（`manifest.json`、`transcript.json`、`note.json`、封面、`.reading-state.json`、`.article-details.json`、`.source-metadata.json` 等）以及阅读位置（`.reading-positions/`，按 `updatedAt` 保留最新进度并跨设备支持首页「继续阅读」）。API 密钥、YouTube 认证、未完成任务队列、音频转写缓存（`.asr`）、生成暂存与批次检查点、书架索引和阅读渲染 HTML 缓存始终隔离在本机应用数据目录的私有运行缓存中，不会写入或同步到 iCloud Drive。切换回应用窗口或点击「立即同步」时会自动刷新最新书架内容。新归档不再在生成时落盘 `article.html`，同时向后兼容旧归档里的 `article.html`，迁移不修改已有资料。
 
 ## 开发
 
-需要 macOS、Xcode 命令行工具、Rust 1.90+、Node.js 22.12+ 和 Python 3.11+。在仓库根目录运行以下命令。
+在 macOS 上需要 Xcode 命令行工具、Rust 1.90+、Node.js 22.12+ 和 Python 3.11+。在仓库根目录运行以下命令。
 
 ```sh
 if [ ! -x .venv/bin/python ]; then
@@ -39,6 +42,8 @@ sh desktop/dev.sh
 ```
 
 在仓库根目录运行 `sh desktop/dev.sh` 启动和验证桌面应用。脚本根据自身位置定位仓库，准备 Rust stable，并默认使用仓库的 `.venv/bin/python`。可以通过 `LINKREAD_PYTHON` 指定解释器的绝对路径。
+
+Windows 使用 `desktop/dev.ps1` 启动开发版。x64 和 ARM64 支持当前用户安装的 NSIS `.exe`，安装包须在 Windows 上构建并核验，x64 手动工作流使用 `windows-latest`。 [Windows 构建与发布](../docs/windows-release.md)
 
 关键词与文章问答的浏览器回归使用本地字幕和模拟模型响应。将 `LINKREAD_PLAYWRIGHT` 指向已有 `playwright` 或 `playwright-core` 的项目目录，在仓库根目录运行以下命令。`LINKREAD_ENGINE=chrome` 可使用已安装的 Chrome。
 
@@ -164,7 +169,7 @@ Escape 每次只处理最上层。应用对话框、阅读器菜单、导图全�
 
 - 直接粘贴 B 站分享标题加链接，或稍后再看页的 `bvid` 链接；粘贴时自动整理为标准视频地址。预览、查重、字幕提取和 ASR 保持同一视频标识，跟踪参数移除、分 P 保留。
 - 默认提前并行执行提炼与正文校对，总体并发最多 4 个模型请求；通过校验的批次可在失败后复用，生成归档内 `.performance.json` 可查看实际阶段耗时。更多说明见 `../docs/generation-performance.md`。
-- ASR 高级设置默认按 5 分钟分片，提供 10 / 15 分钟和整段转写。长音频分片需要本机 FFmpeg；开启「无字幕时转写」后检查本地版本，就绪时只显示折叠状态，缺失或异常时展开解决入口。可用「选择 FFmpeg…」定位已解压的可执行程序，无需 Homebrew。未安装时可打开 FFmpeg 官方下载页，选择适合 macOS 的版本；App 不自动下载或执行安装脚本。版本检查仅在本地运行、限时 5 秒，与会产生费用的「测试转写」分开。所选路径随设置保存，重启后继续使用，也可恢复自动查找。最多同时转写 2 片，每片独立保存结果和任务 ID，失败后不会重跑成功片段。
+- ASR 高级设置默认按 5 分钟分片，提供 10 / 15 分钟和整段转写。长音频分片需要本机 FFmpeg；开启「无字幕时转写」后检查本地版本，就绪时只显示折叠状态，缺失或异常时展开解决入口。可用「选择 FFmpeg…」定位已解压的可执行程序，无需 Homebrew。未安装时可打开 FFmpeg 官方下载页，选择当前系统的版本。Windows 请选择 ffmpeg.exe；App 不自动下载或执行安装脚本。版本检查仅在本地运行、限时 5 秒，与会产生费用的「测试转写」分开。所选路径随设置保存，重启后继续使用，也可恢复自动查找。最多同时转写 2 片，每片独立保存结果和任务 ID，失败后不会重跑成功片段。
 - 分片前仍需下载完整纯音轨，不会下载视频画面；不是流式边下载边识别，也不承诺降低按时长计费的 ASR 费用。
 
 ## 阅读细节修正

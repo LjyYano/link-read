@@ -18,11 +18,11 @@ await build({
   plugins: [{ name: 'task-workspace-native-transport-only', setup(builder) {
     builder.onResolve({ filter: /^@tauri-apps\/api\/(core|webview|window)$/ },
       () => ({ path: path.join(scripts, 'task-workspace-native.ts') }))
-    builder.onLoad({ filter: /desktop\/src\/Reader\.tsx$/ }, async args => ({
+    builder.onLoad({ filter: /desktop\/src\/readerProtocol\.ts$/ }, async args => ({
       contents: (await fs.readFile(args.path, 'utf8'))
-        .replace('linkread-reader://localhost/', 'http://task-workspace.linkread.test/native/')
-        .replace('origin === "linkread-reader://localhost"', 'origin === "http://task-workspace.linkread.test"'),
-      loader: 'tsx',
+        .replace(/linkread-reader:\/\/localhost|http:\/\/linkread-reader\.localhost/g, 'http://task-workspace.linkread.test')
+        .replace('${readerProtocolOrigin(platform)}/${pathAndQuery', '${readerProtocolOrigin(platform)}/native/${pathAndQuery'),
+      loader: 'ts',
     }))
   } }],
 })

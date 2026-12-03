@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { ChevronDown, RotateCcw } from "lucide-react"
 import { listSystemFonts } from "./api"
 import { locale, tr } from "./language.ts"
+import { isMacPlatform } from "./readerProtocol"
 import {
   defaultReadingPreferences, isValidCustomFont, maxReaderFontSize, minReaderFontSize,
   readingPreferencesEqual, recommendedSystemFonts, resolveEffectiveReaderTheme,
@@ -221,7 +222,9 @@ export function ReadingSettingsCard({
           </span>
           <small className="settings-field-hint">
             {fontsLoaded
-              ? tr("Uses fonts installed on this Mac offline. Exported HTML falls back cleanly to system fonts on devices without the chosen font.")
+              ? (isMacPlatform()
+                ? tr("Uses fonts installed on this Mac offline. Exported HTML falls back cleanly to system fonts on devices without the chosen font.")
+                : tr("Uses fonts installed on this computer offline. Exported HTML uses system fonts on devices without the chosen font."))
               : tr("Loading installed fonts…")}
           </small>
         </label>

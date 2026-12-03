@@ -1,14 +1,13 @@
 """Download a single authorized audio track, transcribe and cache the transcript."""
 from hashlib import sha256
 import json
-import os
 import shutil
 from pathlib import Path
 import time
 from urllib.parse import urlsplit
 
-from ..article_state import file_lock
 from ..errors import LinkReadError, error_operation
+from ..fs_safe import file_lock, set_private_mode
 from ..links import APPLE_PODCAST_HOSTS
 from ..extractors.youtube import _QuietLogger, _cookie_options
 from ..metadata import canonical_video_url, thumbnail_url
@@ -130,13 +129,13 @@ def transcribe_video(source, config: AsrConfig, *, cache_dir: Path, progress=Non
         if folder.is_symlink():
             raise AsrError("The ASR cache folder cannot be a symbolic link")
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(folder, 0o700)
+        set_private_mode(folder, 0o700)
         for path in folder.iterdir():
             if path.is_symlink():
                 raise AsrError("The ASR cache contains an unsafe symbolic link")
         result_file = folder / "transcript.json"
         if result_file.is_file():
-            raw = TranscriptDocument.model_validate_json(result_file.read_text())
+            raw = TranscriptDocument.model_validate_json(result_file.read_text(encoding="utf-8"))
             if video_source_key(raw.source.url or "") != key or raw.transcript_source != "asr":
                 raise AsrError("The ASR cache does not match this video or podcast episode")
             report(progress, "asr_reuse", "Reused the speech recognition subtitles. Nothing was uploaded or billed again")
@@ -144,7 +143,7 @@ def transcribe_video(source, config: AsrConfig, *, cache_dir: Path, progress=Non
         report(progress, "asr_start", "No readable public subtitles. Preparing speech transcription")
         metadata = folder / "audio.json"
         if metadata.is_file():
-            data = json.loads(metadata.read_text())
+            data = json.loads(metadata.read_text(encoding="utf-8"))
             audio = folder / data["filename"]
             if audio.parent != folder or not audio.is_file():
                 raise AsrError("The audio cache is unavailable. Check the ASR cache folder")

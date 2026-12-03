@@ -18,24 +18,40 @@ from typing import TypeVar
 from uuid import uuid4
 
 from .provider import (
-    ChatCapability, ProviderError, _failure, _subprocess_env, _validated_cli_model, _validated_effort,
-    schema_system_prompt,
+    ChatCapability, ProviderError, _cli_process_command, _failure, _subprocess_env,
+    _validated_cli_model, _validated_effort, schema_system_prompt, windows_no_window_kwargs,
 )
 from .tools import tool
 
 
 _MAX_OUTPUT = 8 * 1024 * 1024
 _DIAGNOSTIC_BYTES = 4096
-_active_groups: set[int] = set()
+_active_processes: dict[int, subprocess.Popen] = {}
 _groups_lock = RLock()
 _workspace_cleanup = Condition(_groups_lock)
 _active_workspaces = 0
 _stopping = False
 
 
-def _kill_group(pid: int) -> None:
+def _kill_group(process: subprocess.Popen) -> None:
+    if os.name == "nt":
+        system_root = os.environ.get("SystemRoot")
+        taskkill = os.path.join(system_root, "System32", "taskkill.exe") if system_root else "taskkill.exe"
+        try:
+            subprocess.run(
+                [taskkill, "/F", "/T", "/PID", str(process.pid)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=5, check=False, **windows_no_window_kwargs(),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        return
     try:
-        os.killpg(pid, signal.SIGKILL)
+        os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
 
@@ -45,8 +61,8 @@ def stop_agent_processes(*_signal_args: object, wait_timeout: float = 0) -> None
     global _stopping
     _stopping = True
     with _workspace_cleanup:
-        for pid in _active_groups:
-            _kill_group(pid)
+        for process in _active_processes.values():
+            _kill_group(process)
         if wait_timeout:
             _workspace_cleanup.wait_for(lambda: _active_workspaces == 0, timeout=wait_timeout)
 
@@ -147,7 +163,8 @@ def _known_failure(spec: CliSpec, *diagnostics: str) -> ProviderError | None:
 
 def _diagnostic(file) -> str:
     size = os.fstat(file.fileno()).st_size
-    return os.pread(file.fileno(), _DIAGNOSTIC_BYTES, max(0, size - _DIAGNOSTIC_BYTES)).decode("utf-8", "replace")
+    file.seek(max(0, size - _DIAGNOSTIC_BYTES))
+    return file.read(_DIAGNOSTIC_BYTES).decode("utf-8", "replace")
 
 
 def _run(
@@ -160,15 +177,20 @@ def _run(
         with _groups_lock:
             if _stopping:
                 raise _cancelled()
+            if os.name == "nt":
+                spawn_kwargs = windows_no_window_kwargs()
+                spawn_kwargs["creationflags"] |= subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                spawn_kwargs = {"start_new_session": True}
             try:
                 process = subprocess.Popen(
-                    [call.executable, *args], cwd=call.work, env=call.child_env,
-                    stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True,
+                    _cli_process_command(call.executable, args), cwd=call.work, env=call.child_env,
+                    stdin=stdin, stdout=stdout, stderr=stderr, **spawn_kwargs,
                 )
             except OSError:
                 raise ProviderError(f"Could not start {spec.label}. Check the program path", code="provider_start_failed",
                                     retryable=False, action="setup") from None
-            _active_groups.add(process.pid)
+            _active_processes[process.pid] = process
         try:
             while not _stopping:
                 if time.monotonic() >= deadline:
@@ -183,10 +205,12 @@ def _run(
             if _stopping:
                 raise _cancelled()
         finally:
-            # Terminate stray descendants even if the CLI itself has already exited.
+            # Clean up the process tree before reading its output.
             with _groups_lock:
-                _kill_group(process.pid)
-                _active_groups.discard(process.pid)
+                try:
+                    _kill_group(process)
+                finally:
+                    _active_processes.pop(process.pid, None)
             process.wait()
             stdout.seek(0)
             output = stdout.read(_MAX_OUTPUT + 1)

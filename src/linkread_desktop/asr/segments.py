@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 import wave
 
 from ..ai.batches import ordered_batches
+from ..ai.provider import windows_no_window_kwargs
 from ..models import TranscriptSegment
 from ..progress import report
 from ..errors import error_operation
@@ -64,7 +65,7 @@ def _manifest_parts(folder: Path) -> list[AudioPart]:
     try:
         if folder.is_symlink() or (folder / "manifest.json").is_symlink():
             raise ValueError()
-        data = json.loads((folder / "manifest.json").read_text())
+        data = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
         if data.get("version") != 1 or not data.get("parts"):
             raise ValueError()
         parts = []
@@ -114,7 +115,7 @@ def split_audio(audio: Path, folder: Path, *, minutes: int, duration_ms: int, pr
                 "-c:a", "pcm_s16le", "-f", "segment", "-segment_time", str(minutes * 60),
                 "-reset_timestamps", "1", str(stage / "part-%04d.wav"),
             ], check=True, env=ffmpeg_env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                timeout=max(120, min(1800, duration_ms // 1000)))
+                timeout=max(120, min(1800, duration_ms // 1000)), **windows_no_window_kwargs())
         except FileNotFoundError as exc:
             raise AsrError("FFmpeg was not found. Install it and try again", code="dependency_missing", action="setup") from exc
         except (subprocess.SubprocessError, OSError) as exc:
@@ -153,7 +154,7 @@ def transcribe_parts(parts: list[AudioPart], config, *, progress=None, workers=2
             raise AsrError("The segment transcription cache cannot be a symbolic link")
         if result_file.is_file():
             try:
-                data = json.loads(result_file.read_text())
+                data = json.loads(result_file.read_text(encoding="utf-8"))
                 if data["sha256"] != part.checksum:
                     raise ValueError()
                 local = [TranscriptSegment.model_validate(row) for row in data["segments"]]

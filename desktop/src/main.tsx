@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from "react"
 import { createRoot } from "react-dom/client"
-import { isTauri } from "@tauri-apps/api/core"
+import { invoke, isTauri } from "@tauri-apps/api/core"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import {
@@ -35,6 +35,7 @@ import { QuickOpen } from "./QuickOpen"
 import { loadRecentArticles, rememberArticle } from "./quickOpenState"
 import { FileUp } from "lucide-react"
 import { Reader, type ReaderTheme } from "./Reader"
+import { detectPlatform, type Platform } from "./readerProtocol"
 import { flushReadingPositions } from "./readingPositionBridge"
 import {
   loadReadingPreferences, normalizeReadingPreferences, resolveEffectiveReaderTheme, saveReadingPreferencesLocal,
@@ -174,7 +175,7 @@ function sourcePlatform(source: string): Article["platform"] | undefined {
   } catch { /* The processing command reports unsupported links. */ }
 }
 
-function App() {
+function App({ platform }: { platform: Platform }) {
   const [language, setLanguage] = useState(loadLanguageSettings)
   const [languageError, setLanguageError] = useState("")
   const [systemLanguage, setSystemLanguage] = useState(() => resolveLocale("system"))
@@ -200,7 +201,7 @@ function App() {
   const [focusComposerNonce, setFocusComposerNonce] = useState(0)
   const [localPath, setLocalPath] = useState<string | null>(null)
   const [pasting, setPasting] = useState(false)
-  const nativePaste = isTauri() && navigator.platform.startsWith("Mac")
+  const nativePaste = isTauri() && platform === "macos"
   const [dragging, setDragging] = useState(false)
   const [inputError, setInputError] = useState("")
   const [preferences, setPreferences] = useState<Preferences>(() => readLegacyLocalPreferences().value)
@@ -666,7 +667,7 @@ function App() {
 
   useEffect(() => {
     // The macOS shell hides the main window and keeps this WebView alive.
-    if (!isTauri() || navigator.platform.startsWith("Mac")) return
+    if (!isTauri() || platform === "macos") return
     let disposed = false
     let unlisten: (() => void) | undefined
     void getCurrentWindow().onCloseRequested(event => {
@@ -678,7 +679,7 @@ function App() {
       else unlisten = cleanup
     }).catch(() => {})
     return () => { disposed = true; unlisten?.() }
-  }, [])
+  }, [platform])
 
   function matchingTask(key: string | null | undefined) {
     if (!key) return undefined
@@ -1708,7 +1709,7 @@ function App() {
     }
     window.addEventListener("keydown", handleShortcut)
     return () => window.removeEventListener("keydown", handleShortcut)
-  }, [screen, previousScreen, quickOpen, taskCenterOpen])
+  }, [screen, previousScreen, quickOpen, taskCenterOpen, nativePaste])
 
   const toolWarning = !preferencesReady ? undefined
     : toolError
@@ -2035,4 +2036,18 @@ function App() {
   )
 }
 
-createRoot(document.getElementById("root")!).render(<App />)
+const root = createRoot(document.getElementById("root")!)
+function renderApp(platform: Platform) {
+  document.documentElement.dataset.platform = platform
+  root.render(<App platform={platform} />)
+}
+
+const initialPlatform = detectPlatform()
+renderApp(initialPlatform)
+if (isTauri()) {
+  void invoke<unknown>("runtime_platform").then(runtime_platform => {
+    if (typeof runtime_platform !== "string" || !runtime_platform) return
+    const platform = detectPlatform({ runtime_platform })
+    if (platform !== initialPlatform) renderApp(platform)
+  }).catch(() => {})
+}

@@ -1,7 +1,14 @@
 //! Local dependency inspection; no sidecar, network access or ASR credentials.
-use std::{os::unix::process::CommandExt, path::{Path, PathBuf}, process::Stdio, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
 use serde::Serialize;
 use tokio::{io::AsyncReadExt, process::Command};
+
+use crate::platform::{find_executable, spawn_grouped};
 
 const VERSION_LIMIT: u64 = 32 * 1024;
 
@@ -27,8 +34,12 @@ pub async fn check(custom: &str, paths: Vec<PathBuf>) -> FfmpegStatus {
         return unavailable("invalid", None, "Select the full path to the FFmpeg executable.");
     }
     let candidate = if custom.is_empty() {
-        paths.into_iter().map(|path| path.join("ffmpeg")).find(|path| super::executable_file(path))
-    } else { Some(PathBuf::from(custom)) };
+        paths
+            .iter()
+            .find_map(|path| find_executable(path, "ffmpeg"))
+    } else {
+        Some(PathBuf::from(custom))
+    };
     let Some(path) = candidate else {
         return unavailable("missing", None, "FFmpeg was not found. Choose an installed executable or view the download instructions.");
     };
@@ -38,8 +49,21 @@ pub async fn check(custom: &str, paths: Vec<PathBuf>) -> FfmpegStatus {
     // Resolve common Homebrew and user-created symlinks, retaining the actual
     // executable identity rather than expanding or interpreting a shell string.
     let path = match path.canonicalize() {
-        Ok(path) => path,
-        Err(_) => return unavailable("invalid", Some(path), "Could not access the selected FFmpeg program"),
+        Ok(target) if super::executable_file(&target) => target,
+        Ok(_) => {
+            return unavailable(
+                "invalid",
+                Some(path),
+                "The selected program is not executable",
+            )
+        }
+        Err(_) => {
+            return unavailable(
+                "invalid",
+                Some(path),
+                "Could not access the selected FFmpeg program",
+            )
+        }
     };
     match version(&path, Duration::from_secs(5)).await {
         Ok(version) => FfmpegStatus { state: "ready", path: Some(path), version: Some(version), message: "Local check passed".into() },
@@ -49,17 +73,27 @@ pub async fn check(custom: &str, paths: Vec<PathBuf>) -> FfmpegStatus {
 
 async fn version(path: &Path, deadline: Duration) -> Result<String, String> {
     let mut command = Command::new(path);
-    command.arg("-version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-    command.as_std_mut().process_group(0);
-    let mut child = command.spawn().map_err(|_| "Could not run FFmpeg. Check its architecture, execute permission, or the macOS security prompt".to_owned())?;
-    let mut group = super::QueryProcessGroup(child.id().map(|id| id as i32));
-    let stdout = child.stdout.take().ok_or("Could not read the FFmpeg version")?;
+    command
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let (mut child, handle) = spawn_grouped(&mut command).map_err(|_| {
+        "Could not run FFmpeg. Check the selected executable and system security settings"
+            .to_owned()
+    })?;
+    let mut group = super::QueryProcessGroup::new(handle);
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("Could not read the FFmpeg version")?;
     let output = tokio::time::timeout(deadline, async {
         let mut output = Vec::new();
         stdout.take(VERSION_LIMIT + 1).read_to_end(&mut output).await.map_err(|_| "Could not read the FFmpeg version".to_owned())?;
         if output.len() as u64 > VERSION_LIMIT { return Err("The program returned unexpected version output. Select the FFmpeg executable again".to_owned()); }
         let status = child.wait().await.map_err(|_| "Could not check the FFmpeg status".to_owned())?;
-        if !status.success() { return Err("FFmpeg did not run correctly. Check its architecture, execute permission, or the macOS security prompt".to_owned()); }
+        if !status.success() { return Err("FFmpeg did not run correctly. Check the selected executable and system security settings".to_owned()); }
         let text = std::str::from_utf8(&output).map_err(|_| "The program returned no valid FFmpeg version".to_owned())?;
         let first = text.lines().next().unwrap_or_default().trim();
         let version = first.strip_prefix("ffmpeg version ").and_then(|value| value.split_whitespace().next())
@@ -70,7 +104,7 @@ async fn version(path: &Path, deadline: Duration) -> Result<String, String> {
     Ok(output)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};

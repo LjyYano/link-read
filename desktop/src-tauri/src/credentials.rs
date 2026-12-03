@@ -1,11 +1,15 @@
 //! LinkRead API Token storage: a user-private file in the application data directory.
 //! New tokens are never written to Keychain. A previous Keychain entry is migrated once.
 use std::{
-    fs::{self, DirBuilder},
+    fs,
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+};
+
+use crate::platform::{
+    create_private_dir, create_regular_file, has_private_file_permissions, is_reparse_metadata,
+    is_symlink_or_reparse, open_regular_read, replace_file, set_private_file_permissions,
 };
 
 const MAX_TOKEN_BYTES: usize = 8192;
@@ -20,31 +24,17 @@ fn keychain_marker(data: &Path) -> PathBuf {
 }
 
 fn ensure_private_dir(dir: &Path, message: &str) -> Result<(), String> {
-    if dir.is_symlink() {
-        return Err(message.to_owned());
-    }
-    match fs::symlink_metadata(dir) {
-        Ok(meta) if meta.file_type().is_dir() => Ok(()),
-        Ok(_) => Err(message.to_owned()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-                .map_err(|_| message.to_owned())?;
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-            Ok(())
-        }
-        Err(_) => Err(message.to_owned()),
-    }
+    create_private_dir(dir).map_err(|_| message.to_owned())
 }
 
 fn verify_file(target: &Path, label: &str) -> Result<bool, String> {
     match fs::symlink_metadata(target) {
-        Ok(metadata) if metadata.file_type().is_file() && !metadata.file_type().is_symlink() => {
+        Ok(metadata) if metadata.file_type().is_file() && !is_reparse_metadata(&metadata) => {
             // Never accept a secret file accessible to other local users.
-            if metadata.permissions().mode() & 0o077 != 0 {
-                return Err(format!("The {label} file permissions are unsafe. Check the app data folder"));
+            if !has_private_file_permissions(&metadata) {
+                return Err(format!(
+                    "The {label} file permissions are unsafe. Check the app data folder"
+                ));
             }
             if metadata.len() > MAX_TOKEN_BYTES as u64 {
                 return Err(format!("The {label} file is too large"));
@@ -58,16 +48,19 @@ fn verify_file(target: &Path, label: &str) -> Result<bool, String> {
 }
 
 fn read_secret_file(target: &Path, label: &str) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    if target.ancestors().skip(1).any(is_symlink_or_reparse) {
+        return Err(format!("The {label} configuration folder is unavailable"));
+    }
     if !verify_file(target, label)? {
         return Ok(None);
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(target)
+    let file =
+        open_regular_read(target).map_err(|_| format!("Could not read the local {label}"))?;
+    let meta = file
+        .metadata()
         .map_err(|_| format!("Could not read the local {label}"))?;
-    let meta = file.metadata().map_err(|_| format!("Could not read the local {label}"))?;
-    if !meta.is_file() || meta.len() > MAX_TOKEN_BYTES as u64 {
+    if !has_private_file_permissions(&meta) || meta.len() > MAX_TOKEN_BYTES as u64 {
         return Err(format!("The {label} storage path is invalid or too large"));
     }
     let mut bytes = Vec::new();
@@ -83,20 +76,14 @@ fn read_secret_file(target: &Path, label: &str) -> Result<Option<String>, String
 
 fn mark_keychain_migrated(data: &Path) {
     LEGACY_KEYCHAIN_CHECKED.store(true, Ordering::Relaxed);
-    if !data.is_dir() || data.is_symlink() {
+    if !data.is_dir() || is_symlink_or_reparse(data.as_ref()) {
         return;
     }
     let marker = keychain_marker(data);
-    if marker.is_symlink() || marker.exists() {
+    if is_symlink_or_reparse(marker.as_ref()) || marker.exists() {
         return;
     }
-    if let Ok(mut file) = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(marker)
-    {
+    if let Ok(mut file) = create_regular_file(&marker, 0o600) {
         let _ = file.write_all(b"1\n");
     }
 }
@@ -130,11 +117,9 @@ pub fn store(data: &Path, secret: &str) -> Result<(), String> {
     let target = path(data);
     // Do not overwrite symlinks or other untrusted file types.
     verify_file(&target, "API Token")?;
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(data).map_err(|_| "Could not create the temporary Token file".to_owned())?;
-    temporary
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))
+    let mut temporary = tempfile::NamedTempFile::new_in(data)
+        .map_err(|_| "Could not create the temporary Token file".to_owned())?;
+    set_private_file_permissions(temporary.as_file())
         .map_err(|_| "Could not set the Token file permissions".to_owned())?;
     temporary
         .write_all(secret.as_bytes())
@@ -143,8 +128,8 @@ pub fn store(data: &Path, secret: &str) -> Result<(), String> {
         .flush()
         .and_then(|_| temporary.as_file().sync_all())
         .map_err(|_| "Could not save the API token".to_owned())?;
-    temporary
-        .persist(target)
+    let temporary = temporary.into_temp_path();
+    replace_file(&temporary, &target)
         .map_err(|_| "Could not publish the API Token file".to_owned())?;
     Ok(())
 }
@@ -163,7 +148,7 @@ pub fn delete(data: &Path) -> Result<(), String> {
 // A separate namespace: ASR never implicitly inherits the chat API key.
 pub fn load_asr(data: &Path) -> Result<Option<String>, String> {
     let directory = data.join("asr");
-    if directory.is_symlink() {
+    if is_symlink_or_reparse(directory.as_ref()) {
         return Err("The speech configuration folder is unavailable".into());
     }
     read_secret_file(&path(&directory), "ASR Token")
@@ -178,7 +163,7 @@ pub fn store_asr(data: &Path, token: &str) -> Result<(), String> {
 
 pub fn delete_asr(data: &Path) -> Result<(), String> {
     let directory = data.join("asr");
-    if directory.is_symlink() {
+    if is_symlink_or_reparse(directory.as_ref()) {
         return Err("The speech configuration folder is unavailable".into());
     }
     let target = path(&directory);
@@ -191,6 +176,8 @@ pub fn delete_asr(data: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn asr_credential_never_implicitly_reads_or_clears_chat_token() {
@@ -211,9 +198,15 @@ mod tests {
         let data = dir.path().join("data");
         store(&data, "s3cret-test").unwrap();
         assert_eq!(load(&data).unwrap(), Some("s3cret-test".to_owned()));
-        let metadata = fs::metadata(path(&data)).unwrap();
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            let metadata = fs::metadata(path(&data)).unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(&data).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
         store(&data, "replacement-token").unwrap();
         assert_eq!(load(&data).unwrap(), Some("replacement-token".to_owned()));
         delete(&data).unwrap();
@@ -223,19 +216,22 @@ mod tests {
     #[test]
     fn reject_symlink_to_unrelated_file_and_oversized_tokens() {
         let dir = tempfile::tempdir().unwrap();
-        let outside = dir.path().join("other.txt");
-        fs::write(&outside, "private").unwrap();
-        std::os::unix::fs::symlink(&outside, path(dir.path())).unwrap();
-        assert!(store(dir.path(), "secret").is_err());
-        assert!(load(dir.path()).is_err());
-        assert_eq!(fs::read_to_string(&outside).unwrap(), "private");
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("other.txt");
+            fs::write(&outside, "private").unwrap();
+            std::os::unix::fs::symlink(&outside, path(dir.path())).unwrap();
+            assert!(store(dir.path(), "secret").is_err());
+            assert!(load(dir.path()).is_err());
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "private");
+        }
 
         // Oversized api-token or asr token is rejected safely.
         let asr_dir = dir.path().join("asr");
         fs::create_dir_all(&asr_dir).unwrap();
         let big = path(&asr_dir);
         fs::write(&big, "x".repeat(MAX_TOKEN_BYTES + 1)).unwrap();
-        fs::set_permissions(&big, fs::Permissions::from_mode(0o600)).unwrap();
+        set_private_file_permissions(&fs::File::open(&big).unwrap()).unwrap();
         assert!(load_asr(dir.path()).is_err());
     }
 }

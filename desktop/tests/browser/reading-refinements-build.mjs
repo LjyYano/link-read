@@ -18,11 +18,11 @@ await build({
   plugins: [{ name: 'reading-refinements-native-transport', setup(builder) {
     builder.onResolve({ filter: /^@tauri-apps\/api\/(core|webview|window)$/ },
       () => ({ path: path.join(scripts, 'reading-refinements-native.ts') }))
-    builder.onLoad({ filter: /desktop\/src\/Reader\.tsx$/ }, async args => ({
+    builder.onLoad({ filter: /desktop\/src\/readerProtocol\.ts$/ }, async args => ({
       contents: (await fs.readFile(args.path, 'utf8'))
-        .replace('linkread-reader://localhost/', 'http://reading-refinements.linkread.test/native/')
-        .replace('origin === "linkread-reader://localhost"', 'origin === "http://reading-refinements.linkread.test"'),
-      loader: 'tsx',
+        .replace(/linkread-reader:\/\/localhost|http:\/\/linkread-reader\.localhost/g, 'http://reading-refinements.linkread.test')
+        .replace('${readerProtocolOrigin(platform)}/${pathAndQuery', '${readerProtocolOrigin(platform)}/native/${pathAndQuery'),
+      loader: 'ts',
     }))
   } }],
 })

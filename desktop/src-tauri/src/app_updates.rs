@@ -1,7 +1,6 @@
 use std::{
-    fs::{self, DirBuilder},
+    fs,
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -11,7 +10,14 @@ use serde::Serialize;
 use tauri::{ipc::Channel, AppHandle, State};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 
-use crate::{sidecar::lock_unpoisoned, AppResult, Generation, Locations};
+use crate::{
+    platform::{
+        create_private_dir, is_reparse_metadata, is_symlink_or_reparse, open_regular_read,
+        replace_file, set_private_file_permissions,
+    },
+    sidecar::lock_unpoisoned,
+    AppResult, Generation, Locations,
+};
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
@@ -170,48 +176,31 @@ pub fn safe_version_dir_name(version: &str) -> AppResult<String> {
 }
 
 fn ensure_private_dir(path: &Path) -> io::Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "symlink"));
-        }
-        if meta.file_type().is_dir() {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-            return Ok(());
-        }
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "not a directory"));
-    }
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    create_private_dir(path)?;
+    #[cfg(unix)]
+    let _ = crate::platform::set_private_dir_permissions(path);
     Ok(())
 }
 
 fn atomic_write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "symlink"));
-        }
+    if is_symlink_or_reparse(path) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "symlink"));
     }
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent"))?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    set_private_file_permissions(file.as_file())?;
     file.write_all(bytes)?;
     file.flush()?;
     file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
+    let temporary = file.into_temp_path();
+    replace_file(&temporary, path)?;
     Ok(())
 }
 
 fn read_regular_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
+    let file = open_regular_read(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > limit {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid file"));
@@ -256,7 +245,7 @@ fn cleanup_cache_except(root: &Path, keep: Option<&str>) {
     let Ok(meta) = fs::symlink_metadata(root) else {
         return;
     };
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    if is_reparse_metadata(&meta) || !meta.file_type().is_dir() {
         return;
     }
     let Ok(entries) = fs::read_dir(root) else {
@@ -271,7 +260,7 @@ fn cleanup_cache_except(root: &Path, keep: Option<&str>) {
         }
         let path = entry.path();
         if let Ok(entry_meta) = fs::symlink_metadata(&path) {
-            if entry_meta.file_type().is_dir() {
+            if entry_meta.is_dir() && !is_reparse_metadata(&entry_meta) {
                 let _ = fs::remove_dir_all(&path);
             } else {
                 let _ = fs::remove_file(&path);
@@ -295,7 +284,7 @@ fn restore_cached_update(app: &AppHandle, data: &Path) -> Option<ReadyUpdate> {
     let updater = build_updater(app).ok()?;
     let root = updates_cache_root(data);
     let meta = fs::symlink_metadata(&root).ok()?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    if is_reparse_metadata(&meta) || !meta.file_type().is_dir() {
         return None;
     }
     let entries = fs::read_dir(&root).ok()?;
@@ -306,7 +295,7 @@ fn restore_cached_update(app: &AppHandle, data: &Path) -> Option<ReadyUpdate> {
         let Ok(entry_meta) = fs::symlink_metadata(&dir_path) else {
             continue;
         };
-        if entry_meta.file_type().is_symlink() || !entry_meta.file_type().is_dir() {
+        if is_reparse_metadata(&entry_meta) || !entry_meta.file_type().is_dir() {
             let _ = fs::remove_file(&dir_path);
             continue;
         }
@@ -367,7 +356,7 @@ fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
 
 fn cache_file_exists(path: &Path) -> bool {
     fs::symlink_metadata(path)
-        .map(|meta| meta.file_type().is_file())
+        .map(|meta| meta.is_file() && !is_reparse_metadata(&meta))
         .unwrap_or(false)
 }
 
@@ -393,7 +382,7 @@ fn classify_install_error(error: &UpdaterError) -> &'static str {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn notify_menu_phase(app: &AppHandle, phase: &str, version: Option<&str>, percent: Option<u8>) {
     crate::desktop_menu::sync_update_status(
         app,
@@ -405,8 +394,9 @@ fn notify_menu_phase(app: &AppHandle, phase: &str, version: Option<&str>, percen
     );
 }
 
-#[cfg(not(target_os = "macos"))]
-fn notify_menu_phase(_app: &AppHandle, _phase: &str, _version: Option<&str>, _percent: Option<u8>) {}
+#[cfg(not(any(target_os = "macos", windows)))]
+fn notify_menu_phase(_app: &AppHandle, _phase: &str, _version: Option<&str>, _percent: Option<u8>) {
+}
 
 #[tauri::command]
 pub async fn get_app_update_info(
@@ -744,12 +734,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fs::read(&p1).unwrap(), b"pkg-0.2.0");
-        assert_eq!(fs::metadata(&p1).unwrap().permissions().mode() & 0o777, 0o600);
-        let manifest_1 = p1.with_file_name("manifest.json");
-        assert_eq!(
-            fs::metadata(&manifest_1).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&p1).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let manifest_1 = p1.with_file_name("manifest.json");
+            assert_eq!(
+                fs::metadata(&manifest_1).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
 
         let p2 = cache_verified_update(
             data,
@@ -762,6 +759,7 @@ mod tests {
         assert!(!p1.exists(), "older cached version should be pruned");
     }
 
+    #[cfg(unix)]
     #[test]
     fn cache_refuses_symlink_root_and_symlink_package() {
         let dir = tempfile::tempdir().unwrap();

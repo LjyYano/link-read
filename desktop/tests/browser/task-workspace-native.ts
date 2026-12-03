@@ -58,7 +58,7 @@ export const getCurrentWindow = () => ({ onCloseRequested: async () => () => {} 
 export async function invoke<T>(command: string, args: any = {}): Promise<T> {
   fixture.calls.push({ command, args: clone({ ...args, ...(args.progress ? { progress: 'test-channel' } : {}) }) })
   let result: any
-  if (command === 'set_ui_language') result = null
+  if (command === 'set_ui_language' || command === 'runtime_platform') result = null
   else if (command === 'get_app_update_info') result = { currentVersion: '0.1.0', configured: false, readyUpdate: null }
   else if (['load_preferences', 'save_preferences', 'sync_menu_context'].includes(command)) result = null
   else if (command === 'load_task_journal') result = clone(fixture.journal)

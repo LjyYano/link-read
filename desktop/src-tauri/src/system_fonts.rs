@@ -1,5 +1,6 @@
 //! Enumerate locally installed font families without network access or external tools.
 
+#[cfg(target_os = "macos")]
 use std::collections::BTreeSet;
 
 pub fn valid_font_name(name: &str) -> bool {
@@ -105,14 +106,143 @@ pub fn installed_font_families() -> Vec<String> {
     families.into_iter().collect()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(windows, test))]
+fn windows_font_family(label: &str) -> Option<&str> {
+    let styles = [
+        "regular",
+        "normal",
+        "bold",
+        "italic",
+        "oblique",
+        "semibold",
+        "demibold",
+        "medium",
+        "light",
+        "semilight",
+        "ultralight",
+        "extralight",
+        "extrabold",
+        "thin",
+        "heavy",
+        "black",
+        "variable",
+    ];
+    let mut family = label.trim();
+    if let Some((name, suffix)) = family.rsplit_once(" (") {
+        if ["TrueType)", "OpenType)", "All Res)", "Type 1)"]
+            .iter()
+            .any(|ending| suffix.eq_ignore_ascii_case(ending))
+        {
+            family = name.trim_end();
+        }
+    }
+    while let Some((base, style)) = family.rsplit_once(' ') {
+        if !styles.iter().any(|name| style.eq_ignore_ascii_case(name)) {
+            break;
+        }
+        family = base.trim_end();
+    }
+    let lower = family.to_lowercase();
+    let hidden_or_symbol = family.starts_with(['.', '@'])
+        || lower.contains("symbol")
+        || ["wingdings", "webdings"]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+        || matches!(lower.as_str(), "marlett" | "mt extra" | "ms outlook");
+    (!hidden_or_symbol && valid_font_name(family)).then_some(family)
+}
+
+#[cfg(windows)]
+pub fn installed_font_families() -> Vec<String> {
+    use std::{collections::BTreeMap, ptr};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS},
+        System::Registry::{
+            RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+            KEY_QUERY_VALUE,
+        },
+    };
+
+    struct RegistryKey(HKEY);
+    impl Drop for RegistryKey {
+        fn drop(&mut self) {
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    let subkey: Vec<u16> = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut families = BTreeMap::new();
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let mut key = ptr::null_mut();
+        if unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) }
+            != ERROR_SUCCESS
+        {
+            continue;
+        }
+        let key = RegistryKey(key);
+        let mut buffer = [0u16; 1024];
+        for index in 0.. {
+            let mut len = buffer.len() as u32;
+            let status = unsafe {
+                RegEnumValueW(
+                    key.0,
+                    index,
+                    buffer.as_mut_ptr(),
+                    &mut len,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            if status == ERROR_MORE_DATA {
+                continue;
+            }
+            if status != ERROR_SUCCESS {
+                break;
+            }
+            if let Ok(label) = String::from_utf16(&buffer[..len as usize]) {
+                // Font collections register their families under one combined value name.
+                let collection = label
+                    .rsplit_once(" (")
+                    .map_or(label.as_str(), |(name, _)| name);
+                for label in collection.split(" & ") {
+                    if let Some(family) = windows_font_family(label) {
+                        families
+                            .entry(family.to_lowercase())
+                            .or_insert_with(|| family.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    families.into_values().collect()
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn installed_font_families() -> Vec<String> {
     Vec::new()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{installed_font_families, valid_font_name};
+    use super::{valid_font_name, windows_font_family};
+
+    #[test]
+    fn windows_registry_labels_resolve_to_visible_font_families() {
+        assert_eq!(
+            windows_font_family("Segoe UI Semibold Italic (TrueType)"),
+            Some("Segoe UI")
+        );
+        assert_eq!(windows_font_family("Aptos Bold (OpenType)"), Some("Aptos"));
+        assert_eq!(windows_font_family("冬青黑体 (TrueType)"), Some("冬青黑体"));
+        assert_eq!(windows_font_family("@Hidden Vertical (TrueType)"), None);
+        assert_eq!(windows_font_family("Wingdings 2 (TrueType)"), None);
+        assert_eq!(windows_font_family("Segoe UI Symbol (TrueType)"), None);
+    }
 
     #[test]
     fn valid_font_name_accepts_safe_names_and_rejects_css_metacharacters() {
@@ -129,9 +259,14 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_font_enumeration_returns_sorted_safe_families() {
-        let fonts = installed_font_families();
-        assert!(!fonts.is_empty(), "macOS should expose system font families");
-        assert!(fonts.iter().all(|name| !name.starts_with('.') && valid_font_name(name)));
+        let fonts = super::installed_font_families();
+        assert!(
+            !fonts.is_empty(),
+            "macOS should expose system font families"
+        );
+        assert!(fonts
+            .iter()
+            .all(|name| !name.starts_with('.') && valid_font_name(name)));
         assert!(fonts.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

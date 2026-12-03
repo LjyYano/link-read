@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ChevronDown, ExternalLink, FolderOpen, LoaderCircle, ShieldAlert, X } from "lucide-react"
 import { openPrivacySettings, pickCookiesFile, testYoutubeCookies, type YoutubeCookieTestResult } from "./api"
 import { ConnectionRevision } from "./connectionState"
+import { isMacPlatform } from "./readerProtocol"
 import { SettingsHelp } from "./SettingsHelp"
 import { YoutubeCookiePermissionDialog } from "./YoutubeCookiePermissionDialog"
 import { youtubeBrowsers, type YoutubeBrowser, type YoutubeCookieMode, type YoutubeCookieOptions } from "./youtubeCookies"
@@ -14,6 +15,8 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
   disabled: boolean
   footer?: ReactNode
 }) {
+  const isMac = isMacPlatform()
+  const browserAvailable = isMac || value.browser !== "safari"
   const [picking, setPicking] = useState(false)
   const [pickError, setPickError] = useState("")
   const [testing, setTesting] = useState(false)
@@ -54,9 +57,12 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
   const permissionKind = currentResult && !currentResult.ok
     ? resolveYoutubeCookiePermissionKind(currentResult.code)
     : null
+  const browserHelp = tr("Make sure you are signed in to YouTube in this browser, or import a cookies.txt file.")
+  const useBrowserHelp = !isMac && value.mode === "browser"
+    && (permissionKind || currentResult?.code === "youtube_cookies_not_found")
   const browserLabel = youtubeBrowsers.find(item => item.id === value.browser)?.label ?? tr("the selected browser")
   const canTest = !disabled && !testing && (
-    value.mode === "browser" || (value.mode === "file" && Boolean(value.filePath.trim()))
+    (value.mode === "browser" && browserAvailable) || (value.mode === "file" && Boolean(value.filePath.trim()))
   )
 
   async function chooseFile(nextBase?: YoutubeCookieOptions) {
@@ -167,14 +173,17 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
           <label className="settings-label" htmlFor="youtube-cookie-browser">{tr("Browser")}</label>
           <div className="settings-field-control">
             <span className="settings-select">
-              <select id="youtube-cookie-browser" value={value.browser} disabled={disabled}
+              <select id="youtube-cookie-browser" value={browserAvailable ? value.browser : ""} disabled={disabled}
                 onChange={event => onChange({ ...value, browser: event.target.value as YoutubeBrowser })}>
-                {youtubeBrowsers.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+                {!browserAvailable && <option value="" disabled>{tr("Choose a browser")}</option>}
+                {youtubeBrowsers.filter(item => isMac || item.id !== "safari").map(item => (
+                  <option key={item.id} value={item.id}>{item.label}</option>
+                ))}
               </select>
               <ChevronDown size={15} aria-hidden="true" />
             </span>
             <p className="settings-field-hint">
-              {value.browser === "safari"
+              {!isMac ? browserHelp : value.browser === "safari"
                 ? tr("macOS blocks Safari cookies by default. Grant Full Disk Access to LinkRead (or the terminal running dev.sh) in System Settings, or use Chrome / cookies.txt instead.")
                 : tr("Make sure you are signed in to YouTube in this browser. macOS may prompt for Keychain or disk permission on first use.")}
             </p>
@@ -221,10 +230,10 @@ export function YoutubeCookiesPanel({ value, onChange, disabled, footer }: {
         </div>
         {currentResult && !currentResult.ok && (
           <div className="settings-test-error-block" role="alert">
-            <p className="settings-test-error">{translateDetail(currentResult.message)}</p>
+            <p className="settings-test-error">{useBrowserHelp ? browserHelp : translateDetail(currentResult.message)}</p>
             {permissionKind && (
               <div className="settings-test-error-actions">
-                {permissionKind !== "keychain" && (
+                {isMac && permissionKind !== "keychain" && (
                   <button type="button" className="secondary" disabled={openingSettings || testing}
                     onClick={() => void handleOpenPrivacySettings()}>
                     {openingSettings

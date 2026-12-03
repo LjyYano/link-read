@@ -1,11 +1,15 @@
-use std::{fs, io::{self, Write}, os::unix::fs::DirBuilderExt, path::{Path, PathBuf}};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use tauri::Url;
 
-use crate::{AppResult, subtitle_file};
+use crate::platform::create_private_dir;
+use crate::{subtitle_file, AppResult};
 
 pub const MAX_SUBTITLE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -86,22 +90,111 @@ fn read_pasteboard(board: &objc2_app_kit::NSPasteboard) -> AppResult<ClipboardSu
     Ok(ClipboardSubtitles { paths, text })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn read() -> AppResult<ClipboardSubtitles> {
+    use std::{ffi::OsString, mem::size_of, os::windows::ffi::OsStringExt, ptr, slice};
+    use windows_sys::Win32::{
+        Foundation::HGLOBAL,
+        System::{
+            DataExchange::{
+                CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+            },
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        },
+        UI::Shell::DragQueryFileW,
+    };
+
+    const CF_UNICODETEXT: u32 = 13;
+    const CF_HDROP: u32 = 15;
+    struct ClipboardGuard;
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe { CloseClipboard() };
+        }
+    }
+    struct LockedText(HGLOBAL);
+    impl Drop for LockedText {
+        fn drop(&mut self) {
+            unsafe { GlobalUnlock(self.0) };
+        }
+    }
+
+    if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
+        return Err("Could not open the Windows clipboard. Try pasting again.".into());
+    }
+    let _clipboard = ClipboardGuard;
+    let mut paths = Vec::new();
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } != 0 {
+        let files = unsafe { GetClipboardData(CF_HDROP) };
+        if files.is_null() {
+            return Err("Could not read the subtitle files on the clipboard".into());
+        }
+        let count = unsafe { DragQueryFileW(files, u32::MAX, ptr::null_mut(), 0) };
+        for index in 0..count {
+            let len = unsafe { DragQueryFileW(files, index, ptr::null_mut(), 0) };
+            if len == 0 || len > 32767 {
+                continue;
+            }
+            let mut buffer = vec![0u16; len as usize + 1];
+            let copied = unsafe { DragQueryFileW(files, index, buffer.as_mut_ptr(), len + 1) };
+            if copied != len {
+                continue;
+            }
+            let path = PathBuf::from(OsString::from_wide(&buffer[..copied as usize]));
+            if path.is_absolute()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(crate::types::supported_subtitle_extension)
+            {
+                paths.push(path);
+                if paths.len() == 2 {
+                    break;
+                }
+            }
+        }
+    }
+    if !paths.is_empty() || unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } == 0 {
+        return Ok(ClipboardSubtitles {
+            paths,
+            text: String::new(),
+        });
+    }
+    let text_handle = unsafe { GetClipboardData(CF_UNICODETEXT) };
+    if text_handle.is_null() {
+        return Err("Could not read the subtitle text on the clipboard".into());
+    }
+    let size = unsafe { GlobalSize(text_handle) } / size_of::<u16>();
+    let buffer = unsafe { GlobalLock(text_handle) }.cast::<u16>();
+    if buffer.is_null() {
+        return Err("Could not read the subtitle text on the clipboard".into());
+    }
+    let _text = LockedText(text_handle);
+    // The clipboard owns the buffer. Read up to its NUL terminator and at most
+    // one UTF-16 code unit beyond the UTF-8 byte limit.
+    let units = unsafe { slice::from_raw_parts(buffer, size.min(MAX_SUBTITLE_BYTES + 1)) };
+    let end = units.iter().position(|&unit| unit == 0).ok_or_else(|| {
+        if size > MAX_SUBTITLE_BYTES {
+            size_error()
+        } else {
+            "The clipboard text has an invalid format".into()
+        }
+    })?;
+    let text =
+        String::from_utf16(&units[..end]).map_err(|_| "The clipboard text is not valid Unicode")?;
+    if text.len() > MAX_SUBTITLE_BYTES {
+        return Err(size_error());
+    }
+    Ok(ClipboardSubtitles { paths, text })
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn read() -> AppResult<ClipboardSubtitles> {
     Ok(ClipboardSubtitles::default())
 }
 
 pub fn size_error() -> String {
     "Pasted subtitles exceed 16 MB".to_owned()
-}
-
-fn private_dir(path: &Path) -> io::Result<()> {
-    match fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists
-            && fs::symlink_metadata(path)?.is_dir() => Ok(()),
-        Err(error) => Err(error),
-    }
 }
 
 pub fn stage(data: &Path, name: &str, text: &str) -> AppResult<(NamedTempFile, PathBuf)> {
@@ -117,16 +210,23 @@ pub fn stage(data: &Path, name: &str, text: &str) -> AppResult<(NamedTempFile, P
     let folder = data.join("subtitle-imports");
     let archive = folder.join(format!("{:x}", Sha256::digest(text.as_bytes())));
     let io_error = || "Could not save the pasted subtitles".to_owned();
-    private_dir(&folder).and_then(|()| private_dir(&archive)).map_err(|_| io_error())?;
-    let mut temporary = tempfile::Builder::new().suffix(&format!(".{extension}"))
-        .tempfile_in(&archive).map_err(|_| io_error())?;
-    temporary.write_all(text.as_bytes()).map_err(|_| io_error())?;
+    create_private_dir(&folder)
+        .and_then(|()| create_private_dir(&archive))
+        .map_err(|_| io_error())?;
+    let mut temporary = tempfile::Builder::new()
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(&archive)
+        .map_err(|_| io_error())?;
+    temporary
+        .write_all(text.as_bytes())
+        .map_err(|_| io_error())?;
     Ok((temporary, archive.join(name)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn staged_files_keep_the_name_and_exact_bytes_for_validation() {

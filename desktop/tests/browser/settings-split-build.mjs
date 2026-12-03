@@ -18,10 +18,11 @@ await build({
   plugins: [{ name: 'settings-split-native-transport-only', setup(builder) {
     builder.onResolve({ filter: /^@tauri-apps\/api\/(core|webview|window)$/ },
       () => ({ path: path.join(scripts, 'settings-split-native.ts') }))
-    builder.onLoad({ filter: /desktop\/src\/Reader\.tsx$/ }, async args => ({
+    builder.onLoad({ filter: /desktop\/src\/readerProtocol\.ts$/ }, async args => ({
       contents: (await fs.readFile(args.path, 'utf8'))
-        .replace('linkread-reader://localhost/', 'http://settings-split.linkread.test/native/'),
-      loader: 'tsx',
+        .replace(/linkread-reader:\/\/localhost|http:\/\/linkread-reader\.localhost/g, 'http://settings-split.linkread.test')
+        .replace('${readerProtocolOrigin(platform)}/${pathAndQuery', '${readerProtocolOrigin(platform)}/native/${pathAndQuery'),
+      loader: 'ts',
     }))
   } }],
 })

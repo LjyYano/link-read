@@ -3,12 +3,13 @@
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+import time
 
 
 def _publish(target: Path, content: str | bytes, *, mode: str, replace: bool,
              encoding: str | None = None) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    kwargs = {"encoding": encoding} if encoding is not None else {}
+    kwargs = {"encoding": encoding, "newline": "\n"} if encoding is not None else {}
     stream = NamedTemporaryFile(mode=mode, dir=target.parent,
                                 prefix=".linkread-", delete=False, **kwargs)
     temporary = Path(stream.name)
@@ -18,7 +19,14 @@ def _publish(target: Path, content: str | bytes, *, mode: str, replace: bool,
             stream.flush()
             os.fsync(stream.fileno())
         if replace:
-            temporary.replace(target)
+            for attempt in range(4):
+                try:
+                    temporary.replace(target)
+                    break
+                except PermissionError:
+                    if os.name != "nt" or attempt == 3:
+                        raise
+                    time.sleep(0.05)
         else:
             # A concurrent first write can only publish one complete file.
             target.hardlink_to(temporary)

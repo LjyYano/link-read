@@ -1,7 +1,5 @@
 use std::{
-    fs,
     io::Read,
-    os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -10,6 +8,7 @@ use sha2::{Digest, Sha256};
 use tauri::http;
 
 use crate::{
+    platform::{is_symlink_or_reparse, open_regular_read},
     reader,
     types::{preview_id, AppResult},
     Locations,
@@ -25,18 +24,23 @@ pub const READER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src
 pub fn article_file(library: &Path, id: &str) -> AppResult<PathBuf> {
     let mut components = Path::new(id).components();
     if id.starts_with('.')
+        || (cfg!(windows) && (id.contains(':') || id.ends_with(['.', ' '])))
         || !matches!(components.next(), Some(Component::Normal(name)) if name == id)
         || components.next().is_some()
     {
         return Err("Invalid article ID".into());
     }
     let folder = library.join(id);
-    if library.is_symlink() || !library.is_dir() || folder.is_symlink() || !folder.is_dir() {
+    if is_symlink_or_reparse(library.as_ref())
+        || !library.is_dir()
+        || is_symlink_or_reparse(folder.as_ref())
+        || !folder.is_dir()
+    {
         return Err("Could not find this generated article".into());
     }
     let manifest = folder.join("manifest.json");
     let legacy = folder.join("article.html");
-    if manifest.is_symlink() || legacy.is_symlink() {
+    if is_symlink_or_reparse(manifest.as_ref()) || is_symlink_or_reparse(legacy.as_ref()) {
         return Err("Could not find this generated article".into());
     }
     if manifest.is_file() {
@@ -68,7 +72,11 @@ pub fn rendered_article_file_with_cache(
         let readers_root = cache.join("readers");
         let folder = reader_cache_dir(cache, id);
         let cached = folder.join("reader.html");
-        if cache.is_symlink() || readers_root.is_symlink() || folder.is_symlink() || cached.is_symlink() {
+        if is_symlink_or_reparse(cache.as_ref())
+            || is_symlink_or_reparse(readers_root.as_ref())
+            || is_symlink_or_reparse(folder.as_ref())
+            || is_symlink_or_reparse(cached.as_ref())
+        {
             return Err("The reading cache path is unavailable".into());
         }
         if cached.is_file() {
@@ -76,14 +84,14 @@ pub fn rendered_article_file_with_cache(
         }
     }
     let rendered = marker.with_file_name(".reader.html");
-    if rendered.is_symlink() {
+    if is_symlink_or_reparse(rendered.as_ref()) {
         return Err("The reading cache path is unavailable".into());
     }
     if rendered.is_file() {
         return Ok(rendered);
     }
     let legacy = marker.with_file_name("article.html");
-    if legacy.is_symlink() {
+    if is_symlink_or_reparse(legacy.as_ref()) {
         return Err("Could not find this generated article".into());
     }
     if legacy.is_file() {
@@ -102,10 +110,10 @@ pub fn transcript_preview_file_with_cache(
         let root = cache.join(".transcript-previews");
         let folder = root.join(id);
         let file = folder.join("preview.html");
-        if !cache.is_symlink()
-            && !root.is_symlink()
-            && !folder.is_symlink()
-            && !file.is_symlink()
+        if !is_symlink_or_reparse(cache.as_ref())
+            && !is_symlink_or_reparse(root.as_ref())
+            && !is_symlink_or_reparse(folder.as_ref())
+            && !is_symlink_or_reparse(file.as_ref())
             && file.is_file()
         {
             return Ok(file);
@@ -114,7 +122,11 @@ pub fn transcript_preview_file_with_cache(
     let root = library.join(".transcript-previews");
     let folder = root.join(id);
     let file = folder.join("preview.html");
-    if root.is_symlink() || folder.is_symlink() || file.is_symlink() || !file.is_file() {
+    if is_symlink_or_reparse(root.as_ref())
+        || is_symlink_or_reparse(folder.as_ref())
+        || is_symlink_or_reparse(file.as_ref())
+        || !file.is_file()
+    {
         return Err("Could not find the saved transcript preview".into());
     }
     Ok(file)
@@ -122,18 +134,16 @@ pub fn transcript_preview_file_with_cache(
 
 pub fn saved_transcript_file(library: &Path, id: &str) -> AppResult<PathBuf> {
     let path = article_file(library, id)?.with_file_name("transcript.json");
-    if path.is_symlink() || !path.is_file() {
-        return Err("Could not find this article's original subtitles. Import the file again".into());
+    if is_symlink_or_reparse(path.as_ref()) || !path.is_file() {
+        return Err(
+            "Could not find this article's original subtitles. Import the file again".into(),
+        );
     }
     Ok(path)
 }
 
 fn read_bounded_utf8(path: &Path, limit: u64) -> Option<String> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .ok()?;
+    let file = open_regular_read(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > limit {
         return None;
@@ -157,11 +167,7 @@ fn article_cover_file(library: &Path, id: &str) -> Option<(Vec<u8>, &'static str
     let folder = article.parent()?;
     for &(name, mime) in CANDIDATES {
         let path = folder.join(name);
-        let Ok(file) = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
-        else {
+        let Ok(file) = open_regular_read(&path) else {
             continue;
         };
         let Ok(meta) = file.metadata() else { continue };

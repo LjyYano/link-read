@@ -1,17 +1,9 @@
 import type { ArticleMetadata } from "./api"
+import { readerCoverUrl, type Platform } from "./readerProtocol.ts"
 
 /** Local article covers served offline over the custom Tauri protocol. */
-export function localCoverSource(value?: string | null): string | undefined {
-  if (!value || /[\\\u0000-\u001f]/.test(value)) return
-  const text = value.trim()
-  if (!text.startsWith("linkread-reader://localhost/cover/") || text.length > 2048) return
-  try {
-    const url = new URL(text)
-    if (url.protocol !== "linkread-reader:" || url.hostname !== "localhost"
-        || !url.pathname.startsWith("/cover/") || url.pathname.includes("..")
-        || url.username || url.password || url.port || url.hash) return
-    return url.href
-  } catch { /* Fall back to remote or typographic cover. */ }
+export function localCoverSource(value?: string | null, platform?: Platform): string | undefined {
+  return value ? readerCoverUrl(value, platform) : undefined
 }
 
 /** Public thumbnails only, in sync with Python's thumbnail_url allowlist. */

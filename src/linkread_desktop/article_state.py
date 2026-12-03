@@ -2,11 +2,11 @@
 
 from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
 
 from .archive_manifest import published_article_marker
 from .errors import LinkReadError
+from .fs_safe import file_lock, read_regular_file
 from .storage import write_text
 
 
@@ -17,31 +17,16 @@ def reading_state(folder: Path) -> dict[str, bool]:
     path = folder / STATE_FILENAME
     if path.is_symlink():
         raise LinkReadError("The reading state file is unavailable")
-    if not path.exists():
-        return {"isRead": False, "isStarred": False}
     try:
-        if path.stat().st_size > 4096:
-            raise ValueError("state is too large")
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(read_regular_file(path, 4096).decode("utf-8"))
         if (not isinstance(value, dict) or value.get("version") != 1
                 or any(type(value.get(key)) is not bool for key in ("isRead", "isStarred"))):
             raise ValueError("invalid reading state")
         return {key: value[key] for key in ("isRead", "isStarred")}
+    except FileNotFoundError:
+        return {"isRead": False, "isStarred": False}
     except (OSError, ValueError) as exc:
         raise LinkReadError("Could not read the saved reading state. Check .reading-state.json in the library") from exc
-
-
-@contextmanager
-def file_lock(lock: Path):
-    """Acquire an exclusive cross-process flock on a private lock file."""
-    import fcntl  # Desktop targets macOS; flock also works in Linux verification.
-
-    descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(descriptor)
 
 
 @contextmanager

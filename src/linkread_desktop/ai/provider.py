@@ -8,6 +8,7 @@ tools are wired up by `agent_cli` against the same registry manifest.
 import json
 from math import ceil
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,6 +17,7 @@ import time
 from typing import Literal, Protocol
 
 from ..errors import LinkReadError
+from ..fs_safe import read_regular_file
 from .tools import tool_ids
 
 _SENSITIVE_ENV_VARS = ("LINKREAD_API_TOKEN", "LINKREAD_ASR_TOKEN")
@@ -35,6 +37,13 @@ _MAX_CLAUDE_SETTINGS_BYTES = 4 * 1024 * 1024
 CODEX_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
 CLAUDE_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 ChatCapability = Literal["article", "web", "cli_tools"]
+_BATCH_SUFFIXES = (".cmd", ".bat")
+_NPM_NODE_TARGET = re.compile(
+    r'(?:^|&)[ \t]*@?(?P<node>"%_prog%"|"?node(?:\.exe)?"?|"%~dp0\\?node\.exe")'
+    r'[ \t]+"%(?:dp0%|~dp0)\\?(?P<script>[^"%:\r\n]+\.[cm]?js)"[ \t]+%\*[ \t]*$',
+    re.IGNORECASE | re.MULTILINE,
+)
+_BATCH_UNSAFE_ARG = re.compile(r'["%!&|<>^()\x00-\x1f]')
 
 
 def _claude_settings_env() -> dict[str, str]:
@@ -103,6 +112,68 @@ class ProviderError(LinkReadError):
     default_action = "retry"
 
 
+def windows_no_window_kwargs() -> dict[str, int]:
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+def _npm_node_command(shim: Path) -> list[str] | None:
+    try:
+        contents = read_regular_file(shim, 32 * 1024).decode("utf-8-sig")
+    except (OSError, ValueError):
+        return None
+    matches = list(_NPM_NODE_TARGET.finditer(contents.replace("\r\n", "\n")))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    if match["node"].casefold() == '"%_prog%"':
+        # npm's generated wrappers select a sibling node.exe before PATH.
+        lower = contents.casefold()
+        if 'set "_prog=%dp0%\\node.exe"' not in lower or 'set "_prog=node"' not in lower:
+            return None
+    script = shim.parent.joinpath(*match["script"].replace("/", "\\").split("\\"))
+    if not script.is_file():
+        return None
+    local_node = shim.with_name("node.exe")
+    node = str(local_node) if local_node.is_file() else shutil.which("node.exe")
+    return [node, str(script.resolve())] if node else None
+
+
+def _command_interpreter() -> str:
+    return os.environ.get("COMSPEC") or "cmd.exe"
+
+
+def resolve_cli_command(executable: str, args: list[str]) -> list[str]:
+    """Resolve a CLI and bypass npm's batch shim when it wraps a Node entry point."""
+    resolved = executable if os.path.dirname(executable) else shutil.which(executable) or executable
+    if os.name != "nt" or not resolved.lower().endswith(_BATCH_SUFFIXES):
+        return [resolved, *args]
+    resolved = os.path.abspath(resolved)
+    node_command = _npm_node_command(Path(resolved))
+    if node_command is not None:
+        return [*node_command, *args]
+    # Arbitrary batch wrappers may reparse their arguments. Keep complex argv
+    # (including Claude's inline JSON schema) on the direct executable path.
+    if re.search(r'["%\x00-\x1f]', resolved) or any(_BATCH_UNSAFE_ARG.search(arg) for arg in args):
+        raise ProviderError("Could not start the AI tool. Check its executable",
+                            code="provider_start_failed", retryable=False, action="setup")
+    return [_command_interpreter(), "/d", "/c", resolved, *args]
+
+
+def _cli_process_command(executable: str, args: list[str]) -> list[str] | str:
+    if os.name != "nt":
+        return [executable, *args]
+    command = resolve_cli_command(executable, args)
+    if command[:3] == [_command_interpreter(), "/d", "/c"]:
+        # cmd parses /c as a command string, independently of the CRT argv
+        # parser used by Python for lists. /s strips the outer quote pair.
+        prefix = subprocess.list2cmdline(command[:1])
+        batch, *arguments = command[3:]
+        tail = subprocess.list2cmdline(arguments)
+        body = f'"{batch}" {tail}' if tail else f'"{batch}"'
+        return f'{prefix} /d /v:off /s /c "{body}"'
+    return command
+
+
 class StructuredProvider(Protocol):
     name: str
 
@@ -136,10 +207,10 @@ def _process(
 ) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            command, input=prompt, text=True, encoding="utf-8", errors="replace",
+            _cli_process_command(command[0], command[1:]), input=prompt, text=True, encoding="utf-8", errors="replace",
             cwd=cwd, env=_subprocess_env(keep_anthropic=keep_anthropic),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=timeout_seconds, check=False,
+            timeout=timeout_seconds, check=False, **windows_no_window_kwargs(),
         )
     except FileNotFoundError as exc:
         raise ProviderError(f"Could not find {command[0]}; install and configure the matching CLI first", code="dependency_missing", retryable=False, action="setup") from exc

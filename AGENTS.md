@@ -49,7 +49,7 @@
 ## 协作与许可
 
 - 根 `LICENSE` 仅覆盖有权专有的材料，没有 CLA；不得从 GPL CLI 同步社区贡献后改为专有。遵守第三方许可，详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [许可文档](docs/licensing.md)。
-- 不使用 GitHub Actions：未经用户重新明确授权，不创建、恢复、触发或重跑工作流；验证只在本地进行，环境不具备时如实说明。提交与合并信息保留 `[skip ci]`。
+- GitHub Actions 自动 CI 保持禁用，提交与合并信息保留 `[skip ci]`。用户已明确授权 `.github/workflows/build-windows.yml`，仅允许通过 `workflow_dispatch` 手动构建和验证 Windows 安装包。其他工作流的创建、恢复、触发或重跑仍需用户明确授权。
 - `LjyYano/skill-pack` 和 `LjyYano/html-library` 保持只读。
 - 未经验证不得声称完成 macOS App、Developer ID 签名或公证验收；构建及签名产物不入库，打包保留项目许可与依赖原始声明。
 
@@ -78,4 +78,5 @@
 | 预览、ASR 与 Apple Podcasts | [docs/preview-and-asr.md](docs/preview-and-asr.md) |
 | 渲染、格式、许可 | [docs/rendering.md](docs/rendering.md)、[docs/schema.md](docs/schema.md)、[docs/licensing.md](docs/licensing.md) |
 | macOS 构建、发布与迁移 | [docs/macos-release.md](docs/macos-release.md)、[docs/migration.md](docs/migration.md) |
+| Windows 构建与发布 | [docs/windows-release.md](docs/windows-release.md) |
 | 行为回归 | `tests/`、`desktop/tests/` |

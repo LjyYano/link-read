@@ -105,9 +105,9 @@ pub use platform::{delete, load};
 
 #[cfg(not(target_os = "macos"))]
 pub fn load() -> Result<Option<String>, String> {
-    Err("The API token supports only the macOS Keychain".into())
+    Ok(None)
 }
 #[cfg(not(target_os = "macos"))]
 pub fn delete() -> Result<(), String> {
-    Err("The API token supports only the macOS Keychain".into())
+    Ok(())
 }

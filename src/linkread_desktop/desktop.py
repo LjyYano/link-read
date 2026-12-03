@@ -1,4 +1,4 @@
-"""JSON Lines interface for the local macOS app and its bundled executable."""
+"""JSON Lines interface between the desktop app and its bundled backend."""
 
 import argparse
 from contextlib import ExitStack
@@ -29,7 +29,7 @@ from .article_chat import (
     CHAT_FILENAME, ask_article_chat, clear_article_chat, load_article_chat,
     preserve_article_chat, read_chat_payload, suggested_questions,
 )
-from .article_state import archive_mutation, file_lock, patch_reading_state, reading_state, save_reading_state
+from .article_state import archive_mutation, patch_reading_state, reading_state, save_reading_state
 from .article_details import DETAILS_FILENAME, detail_value, linked_source_value, read_article_details, save_article_details
 from .ai.models import NoteDocument
 from .ai.openai_compatible import OpenAICompatibleProvider
@@ -42,6 +42,7 @@ from .generation import _run_note, generate_article
 
 _DEFAULT_GENERATE_ARTICLE = generate_article
 from .errors import LinkReadError, error_context, error_details
+from .fs_safe import file_lock
 from .links import canonical_link
 from .extractors.bilibili import BILIBILI_SHORT_HOSTS
 from .extractors.local import extract_local
@@ -944,9 +945,15 @@ def _start_parent_watcher() -> None:
     Thread(target=_watch, name="linkread-parent-watch", daemon=True).start()
 
 
-def _stop_article_chat(*_signal_args: object) -> None:
+def _register_shutdown_handler(handler) -> None:
+    signal.signal(signal.SIGTERM, handler)
+    if os.name == "nt" and hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, handler)
+
+
+def _stop_article_chat(signum: int, _frame: object) -> None:
     stop_agent_processes()
-    raise SystemExit(128 + signal.SIGTERM)
+    raise SystemExit(128 + signum)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1042,6 +1049,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    if os.name == "nt" and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     _start_parent_watcher()
     args = build_parser().parse_args()
     library = args.library.expanduser()
@@ -1057,7 +1066,7 @@ def main() -> int:
             _recover_backups(library, cache_dir=cache_dir)
         if args.command == "generate":
             if args.provider in AGENT_CLI_SPECS:
-                signal.signal(signal.SIGTERM, stop_agent_processes)
+                _register_shutdown_handler(stop_agent_processes)
             lock = Lock()
 
             def send_progress(event: ProgressEvent) -> None:
@@ -1155,7 +1164,7 @@ def main() -> int:
             _emit("article_chat_cleared", articleId=args.article_id)
         elif args.command == "article-chat-ask":
             if args.provider in AGENT_CLI_SPECS:
-                signal.signal(signal.SIGTERM, _stop_article_chat)
+                _register_shutdown_handler(_stop_article_chat)
             payload = read_chat_payload(args.payload_file)
             folder, raw, note, extras, history, title = _article_chat_inputs(library, args.article_id, cache_dir)
             provider = make_provider(args.provider, executable=args.executable, model=args.model,

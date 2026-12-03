@@ -1,13 +1,8 @@
 //! User-selectable library storage location, safe migration, and iCloud Drive sync support.
 use std::{
     collections::HashSet,
-    env,
-    fs::{self, DirBuilder},
+    fs,
     io::{self, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    },
     path::{Component, Path, PathBuf},
 };
 
@@ -17,6 +12,10 @@ use sha2::{Digest, Sha256};
 use crate::{
     archive::{folder_source_key, lock_archive, transcript_source_key},
     durable_state,
+    platform::{
+        create_private_dir, create_regular_file, is_reparse_metadata, is_symlink_or_reparse,
+        lock_file, open_regular_read, replace_file, set_private_file_permissions, sync_directory,
+    },
     types::{details, AppResult},
 };
 
@@ -129,14 +128,14 @@ pub fn normalize_lexical(path: &Path) -> PathBuf {
 pub fn icloud_drive_root() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let home = env::var_os("HOME").map(PathBuf::from)?;
+        let home = crate::platform::home_dir()?;
         let root = home
             .join("Library")
             .join("Mobile Documents")
             .join("com~apple~CloudDocs");
         fs::symlink_metadata(&root)
             .ok()
-            .filter(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
+            .filter(|meta| meta.file_type().is_dir() && !is_reparse_metadata(&meta))
             .map(|_| root)
     }
     #[cfg(not(target_os = "macos"))]
@@ -160,19 +159,15 @@ pub fn is_path_in_icloud_drive(path: &Path, icloud_root: Option<&Path>) -> bool 
 
 fn ensure_state_dir(data: &Path) -> AppResult<PathBuf> {
     let folder = data.join("state");
-    if data.is_symlink() || folder.is_symlink() {
+    if is_symlink_or_reparse(data.as_ref()) || is_symlink_or_reparse(folder.as_ref()) {
         return Err("The app state folder cannot be a symbolic link".into());
     }
     match fs::symlink_metadata(&folder) {
         Ok(meta) if meta.file_type().is_dir() => Ok(folder),
         Ok(_) => Err("The app state folder path is invalid".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&folder)
+            create_private_dir(&folder)
                 .map_err(|_| "Could not create the app state folder".to_owned())?;
-            let _ = fs::set_permissions(&folder, fs::Permissions::from_mode(0o700));
             Ok(folder)
         }
         Err(_) => Err("Could not access the app state folder".into()),
@@ -180,23 +175,8 @@ fn ensure_state_dir(data: &Path) -> AppResult<PathBuf> {
 }
 
 fn lock_storage_config(folder: &Path) -> AppResult<fs::File> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(folder.join(".storage.lock"))
-        .map_err(|_| "Could not lock the storage location configuration".to_owned())?;
-    loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(file);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err("Could not lock the storage location configuration".into());
-        }
-    }
+    lock_file(&folder.join(".storage.lock"))
+        .map_err(|_| "Could not lock the storage location configuration".to_owned())
 }
 
 fn validate_config(config: &StorageConfig) -> AppResult<()> {
@@ -222,12 +202,12 @@ fn validate_config(config: &StorageConfig) -> AppResult<()> {
 }
 
 pub fn load_config(data: &Path) -> AppResult<StorageConfig> {
-    let path = data.join("state").join("storage.json");
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
-    {
+    let state = data.join("state");
+    if is_symlink_or_reparse(&state) {
+        return Err("The app state folder cannot be a symbolic link".into());
+    }
+    let path = state.join("storage.json");
+    let file = match open_regular_read(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(StorageConfig::default()),
         Err(_) => return Err("Could not read the storage location configuration".into()),
@@ -256,13 +236,12 @@ pub fn save_config(data: &Path, config: &StorageConfig) -> AppResult<()> {
     let folder = ensure_state_dir(data)?;
     let _lock = lock_storage_config(&folder)?;
     let path = folder.join("storage.json");
-    if path.is_symlink() {
+    if is_symlink_or_reparse(path.as_ref()) {
         return Err("The storage location configuration file cannot be a symbolic link".into());
     }
-    let mut temp =
-        tempfile::NamedTempFile::new_in(&folder).map_err(|_| "Could not save the storage location configuration".to_owned())?;
-    temp.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))
+    let mut temp = tempfile::NamedTempFile::new_in(&folder)
+        .map_err(|_| "Could not save the storage location configuration".to_owned())?;
+    set_private_file_permissions(temp.as_file())
         .map_err(|_| "Could not protect the storage location configuration".to_owned())?;
     serde_json::to_writer_pretty(&mut temp, config)
         .and_then(|_| temp.write_all(b"\n").map_err(serde_json::Error::io))
@@ -270,11 +249,10 @@ pub fn save_config(data: &Path, config: &StorageConfig) -> AppResult<()> {
     temp.flush()
         .and_then(|_| temp.as_file().sync_all())
         .map_err(|_| "Could not flush the storage location configuration".to_owned())?;
-    temp.persist(&path)
+    let temporary = temp.into_temp_path();
+    replace_file(&temporary, &path)
         .map_err(|_| "Could not atomically save the storage location configuration".to_owned())?;
-    fs::File::open(&folder)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|_| "Could not flush the state folder".to_owned())?;
+    sync_directory(&folder).map_err(|_| "Could not flush the state folder".to_owned())?;
     Ok(())
 }
 
@@ -295,15 +273,11 @@ pub fn resolve_startup_library(
         StorageMode::Icloud => icloud_library_path_from(icloud_root).unwrap_or_else(|| {
             // Preserve the expected iCloud path if HOME is known so we don't silently
             // write to the local default library while the user expects iCloud Drive.
-            env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| {
-                    home.join("Library")
-                        .join("Mobile Documents")
-                        .join("com~apple~CloudDocs")
-                        .join("LinkRead")
-                })
-                .unwrap_or(default_library)
+            #[cfg(target_os = "macos")]
+            if let Some(home) = crate::platform::home_dir() {
+                return home.join("Library/Mobile Documents/com~apple~CloudDocs/LinkRead");
+            }
+            default_library
         }),
         StorageMode::Custom => config
             .custom_path
@@ -314,6 +288,7 @@ pub fn resolve_startup_library(
 }
 
 fn forbidden_roots(data: &Path, icloud_root: Option<&Path>) -> Vec<PathBuf> {
+    #[cfg(not(windows))]
     let mut roots: Vec<PathBuf> = [
         "/",
         "/System",
@@ -332,7 +307,10 @@ fn forbidden_roots(data: &Path, icloud_root: Option<&Path>) -> Vec<PathBuf> {
     .into_iter()
     .map(PathBuf::from)
     .collect();
-    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+    #[cfg(windows)]
+    let mut roots: Vec<PathBuf> = crate::platform::home_dir().into_iter().collect();
+    #[cfg(not(windows))]
+    if let Some(home) = crate::platform::home_dir() {
         let library = home.join("Library");
         roots.push(home.clone());
         roots.push(library.clone());
@@ -356,6 +334,48 @@ fn forbidden_roots(data: &Path, icloud_root: Option<&Path>) -> Vec<PathBuf> {
     roots
 }
 
+#[cfg(windows)]
+fn windows_path_is_inside(path: &Path, root: &Path) -> bool {
+    let key = |path: &Path| {
+        let path = path.to_string_lossy().replace('/', "\\").to_lowercase();
+        let path = if let Some(unc) = path.strip_prefix(r"\\?\unc\") {
+            [r"\\", unc].concat()
+        } else {
+            path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
+        };
+        path.trim_end_matches('\\').to_owned()
+    };
+    let path = key(path);
+    let root = key(root);
+    path == root
+        || path
+            .strip_prefix(&root)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+#[cfg(windows)]
+fn is_windows_system_directory(path: &Path) -> bool {
+    // Resolve existing ancestors to also handle DOS short names at protected roots.
+    let resolved = path.ancestors().find_map(|ancestor| ancestor.canonicalize().ok());
+    [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .map(PathBuf::from)
+    .filter(|root| root.is_absolute())
+    .any(|root| {
+        windows_path_is_inside(path, &root)
+            || resolved.as_deref().is_some_and(|path| {
+                let root = root.canonicalize().unwrap_or(root);
+                windows_path_is_inside(path, &root)
+            })
+    })
+}
+
 pub fn validate_target_path(
     target: &Path,
     data: &Path,
@@ -375,20 +395,40 @@ pub fn validate_target_path(
         return Err("Choose a valid absolute path to a local folder".into());
     }
     let normalized = normalize_lexical(target);
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+
+        let ordinary_path = matches!(normalized.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(),
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) | Prefix::UNC(..) | Prefix::VerbatimUNC(..)));
+        if !ordinary_path
+            || normalized.parent().is_none()
+            || normalized.ancestors().any(is_symlink_or_reparse)
+            || is_windows_system_directory(&normalized)
+        {
+            return Err(
+                "Choose a dedicated folder outside Windows system directories and symbolic links."
+                    .into(),
+            );
+        }
+    }
     let default_library = normalize_lexical(&data.join("library"));
     let normalized_data = normalize_lexical(data);
 
     // Reject symlinks on target or its parent if it doesn't exist yet.
     if let Ok(meta) = fs::symlink_metadata(&normalized) {
-        if meta.file_type().is_symlink() {
-            return Err("The library location cannot be a symbolic link. Choose a real folder.".into());
+        if is_reparse_metadata(&meta) {
+            return Err(
+                "The library location cannot be a symbolic link. Choose a real folder.".into(),
+            );
         }
         if !meta.file_type().is_dir() {
             return Err("The selected path is not a folder.".into());
         }
     } else if let Some(parent) = normalized.parent() {
         if let Ok(meta) = fs::symlink_metadata(parent) {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            if is_reparse_metadata(&meta) || !meta.file_type().is_dir() {
                 return Err("The parent path of the selected folder is unavailable".into());
             }
         }
@@ -405,8 +445,17 @@ pub fn validate_target_path(
                 .into(),
         );
     }
-    if normalized != default_library && normalized.starts_with(&normalized_data) {
-        return Err("Cannot use the internal application configuration directory as a library folder.".into());
+    #[cfg(not(windows))]
+    let inside_data = normalized != default_library && normalized.starts_with(&normalized_data);
+    #[cfg(windows)]
+    let inside_data = !(windows_path_is_inside(&normalized, &default_library)
+        && windows_path_is_inside(&default_library, &normalized))
+        && windows_path_is_inside(&normalized, &normalized_data);
+    if inside_data {
+        return Err(
+            "Cannot use the internal application configuration directory as a library folder."
+                .into(),
+        );
     }
     Ok(normalized)
 }
@@ -462,15 +511,15 @@ fn is_published_article_folder(folder: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(folder) else {
         return false;
     };
-    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+    if !meta.file_type().is_dir() || is_reparse_metadata(&meta) {
         return false;
     }
     let manifest = folder.join("manifest.json");
     let legacy = folder.join("article.html");
     let has_marker = fs::symlink_metadata(&manifest)
-        .is_ok_and(|m| m.file_type().is_file() && !m.file_type().is_symlink())
+        .is_ok_and(|m| m.file_type().is_file() && !is_reparse_metadata(&m))
         || fs::symlink_metadata(&legacy)
-            .is_ok_and(|m| m.file_type().is_file() && !m.file_type().is_symlink());
+            .is_ok_and(|m| m.file_type().is_file() && !is_reparse_metadata(&m));
     has_marker
 }
 
@@ -478,7 +527,7 @@ pub fn count_published_articles(library: &Path) -> usize {
     let Ok(meta) = fs::symlink_metadata(library) else {
         return 0;
     };
-    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+    if !meta.file_type().is_dir() || is_reparse_metadata(&meta) {
         return 0;
     }
     let Ok(entries) = fs::read_dir(library) else {
@@ -500,7 +549,7 @@ fn count_non_article_entries(folder: &Path) -> usize {
     let Ok(meta) = fs::symlink_metadata(folder) else {
         return 0;
     };
-    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+    if !meta.file_type().is_dir() || is_reparse_metadata(&meta) {
         return 0;
     }
     let Ok(entries) = fs::read_dir(folder) else {
@@ -567,14 +616,18 @@ fn check_non_overlapping(current: &Path, target: &Path) -> AppResult<()> {
     if a == b {
         return Ok(());
     }
-    if a.starts_with(&b) || b.starts_with(&a) {
+    #[cfg(not(windows))]
+    let overlap = a.starts_with(&b) || b.starts_with(&a);
+    #[cfg(windows)]
+    let overlap = windows_path_is_inside(&a, &b) || windows_path_is_inside(&b, &a);
+    if overlap {
         return Err("The new location cannot be inside or above the current library folder. Choose a separate folder.".into());
     }
     Ok(())
 }
 
 fn verify_writable_dir(target: &Path, create: bool) -> AppResult<()> {
-    if target.is_symlink() {
+    if is_symlink_or_reparse(target.as_ref()) {
         return Err("The library location cannot be a symbolic link".into());
     }
     match fs::symlink_metadata(target) {
@@ -589,7 +642,7 @@ fn verify_writable_dir(target: &Path, create: bool) -> AppResult<()> {
                 let mut ancestor = target.parent();
                 while let Some(dir) = ancestor {
                     if let Ok(meta) = fs::symlink_metadata(dir) {
-                        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        if is_reparse_metadata(&meta) || !meta.file_type().is_dir() {
                             return Err("The target parent path is unavailable".into());
                         }
                         let probe = tempfile::NamedTempFile::new_in(dir)
@@ -627,7 +680,7 @@ pub fn inspect_target(
     let default_library = normalize_lexical(&data.join("library"));
     let current_is_default = current == default_library;
     let target_exists = fs::symlink_metadata(&target_path)
-        .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink());
+        .is_ok_and(|meta| meta.file_type().is_dir() && !is_reparse_metadata(&meta));
     Ok(LibraryTargetInspection {
         mode: resolved_mode,
         current_path: current.to_string_lossy().into_owned(),
@@ -663,19 +716,12 @@ fn copy_durable_article(source: &Path, staging: &Path) -> io::Result<()> {
         }
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        if is_reparse_metadata(&meta) || !meta.file_type().is_file() {
             continue;
         }
-        let mut src = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)?;
+        let mut src = open_regular_read(&path)?;
         let dst_path = staging.join(name);
-        let mut dst = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(&dst_path)?;
+        let mut dst = create_regular_file(&dst_path, 0o644)?;
         io::copy(&mut src, &mut dst)?;
         dst.flush()?;
         dst.sync_all()?;
@@ -712,13 +758,10 @@ fn collect_existing_target_articles(target: &Path) -> (HashSet<String>, HashSet<
 }
 
 fn ensure_cache_dir(dir: &Path) -> AppResult<()> {
-    if dir.is_symlink() {
+    if is_symlink_or_reparse(dir.as_ref()) {
         return Err("The local cache folder cannot be a symbolic link".into());
     }
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    create_private_dir(dir)
         .map_err(|error| details("Could not create the local cache folder", error))?;
     Ok(())
 }
@@ -762,7 +805,7 @@ pub fn switch_library(
         let (mut target_names, mut target_keys) = collect_existing_target_articles(&target_path);
 
         if fs::symlink_metadata(&current)
-            .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
+            .is_ok_and(|meta| meta.file_type().is_dir() && !is_reparse_metadata(&meta))
         {
             let entries = fs::read_dir(&current)
                 .map_err(|error| details("Could not read the current library folder", error))?;
@@ -874,7 +917,7 @@ pub fn count_icloud_placeholders(library: &Path) -> usize {
                 pending += 1;
                 continue;
             }
-            if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+            if meta.file_type().is_dir() && !is_reparse_metadata(&meta) {
                 if let Ok(children) = fs::read_dir(&path) {
                     for child in children.flatten() {
                         if child.file_name().to_string_lossy().ends_with(".icloud")
@@ -926,6 +969,28 @@ mod tests {
         fs::write(folder.join(".ai-checkpoints/batch.json"), "{}").unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_protected_roots_compare_case_insensitively_at_component_boundaries() {
+        let root = Path::new(r"C:\Program Files");
+        assert!(windows_path_is_inside(
+            Path::new(r"c:\PROGRAM FILES\LinkRead"),
+            root
+        ));
+        assert!(windows_path_is_inside(
+            Path::new(r"\\?\C:\Program Files"),
+            root
+        ));
+        assert!(!windows_path_is_inside(
+            Path::new(r"C:\Program Files Backup"),
+            root
+        ));
+        assert!(windows_path_is_inside(
+            Path::new(r"\\?\UNC\Host\Share\LinkRead"),
+            Path::new(r"\\host\share")
+        ));
+    }
+
     #[test]
     fn storage_config_round_trips_and_rejects_symlinks_or_invalid_paths() {
         let dir = tempfile::tempdir().unwrap();
@@ -940,8 +1005,12 @@ mod tests {
         };
         save_config(&data, &cfg).unwrap();
         assert_eq!(load_config(&data).unwrap(), cfg);
-        let meta = fs::metadata(data.join("state/storage.json")).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::metadata(data.join("state/storage.json")).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
 
         // Relative or traversal paths are rejected.
         assert!(save_config(
