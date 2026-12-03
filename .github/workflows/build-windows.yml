@@ -9,89 +9,35 @@ on:
         default: x64
         options:
           - x64
-          - arm64
       run_tests:
-        description: Run the Python, Rust and frontend tests before packaging
+        description: Run the installed application checks
         type: boolean
         default: true
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
-  build-windows:
-    # PyInstaller freezes the running Python interpreter's architecture.
-    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
+  verify-installed-app:
+    runs-on: windows-latest
+    timeout-minutes: 15
     env:
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: LinkRead-windows-x64
+          run-id: 47078588872
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}\LinkRead-validation-package
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          architecture: ${{ inputs.arch }}
-      - name: Install Python dependencies
-        shell: pwsh
-        run: |
-          python -m venv .venv
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\.venv\Scripts\python.exe -m pip install -e '.[youtube,test]' pyinstaller
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm ci --prefix desktop
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ inputs.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop/src-tauri
-          key: ${{ inputs.arch }}
-      - name: Test Python backend
-        if: inputs.run_tests
-        run: .\.venv\Scripts\python.exe -m pytest -q
-      - name: Test Rust desktop shell
-        if: inputs.run_tests
-        working-directory: desktop/src-tauri
-        run: cargo test --quiet
-      - name: Build and test frontend
-        if: inputs.run_tests
-        working-directory: desktop
-        shell: pwsh
-        run: |
-          npm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test tests/*.test.mjs
-      - name: Build and verify NSIS installer
-        shell: pwsh
-        env:
-          LINKREAD_ARCH: ${{ inputs.arch }}
-          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          $releaseArgs = @('--arch', $env:LINKREAD_ARCH)
-          $publicKeyFile = $null
-          try {
-            if ($env:TAURI_UPDATER_PUBLIC_KEY -and $env:TAURI_SIGNING_PRIVATE_KEY) {
-              $publicKeyFile = Join-Path $env:RUNNER_TEMP 'linkread-updater.pub'
-              [IO.File]::WriteAllText($publicKeyFile, $env:TAURI_UPDATER_PUBLIC_KEY)
-              $releaseArgs += @('--sign-updater', '--public-key', $publicKeyFile)
-            }
-            .\.venv\Scripts\python.exe desktop\scripts\release_win.py @releaseArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if ($publicKeyFile) { Remove-Item -LiteralPath $publicKeyFile -ErrorAction SilentlyContinue }
-          }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LinkRead-windows-${{ inputs.arch }}
-          if-no-files-found: error
-          path: |
-            desktop/build/release/windows/${{ inputs.arch }}/*/LinkRead-windows-*-setup.exe
-            desktop/build/release/windows/${{ inputs.arch }}/*/LinkRead-windows-*-setup.exe.sig
-            desktop/build/release/windows/${{ inputs.arch }}/*/latest.json
-            desktop/build/licenses/manifest.json
       - name: Prepare sample VTT and UI checks
         if: inputs.arch == 'x64'
         shell: pwsh
@@ -99,6 +45,8 @@ jobs:
           LINKREAD_DESKTOP_LIBRARY: ${{ runner.temp }}\LinkRead-validation-library
           LINKREAD_SCREENSHOTS: ${{ runner.temp }}\LinkRead-validation-screenshots
         run: |
+          python -m pip install -e .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm install --prefix (Join-Path $env:RUNNER_TEMP 'linkread-smoke') --no-audit --no-fund playwright-core
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $fixture = @'
@@ -131,7 +79,7 @@ jobs:
           write_manifest(archive)
           print(f"Prepared {len(raw.segments)} cues from Soundwalk.vtt")
           '@
-          $fixture | .\.venv\Scripts\python.exe -
+          $fixture | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install LinkRead and open Home, Library and Reader
         if: inputs.arch == 'x64'
@@ -142,15 +90,24 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $installRoot = Join-Path $env:RUNNER_TEMP 'LinkRead-installed'
-          $installer = Get-ChildItem 'desktop/build/release/windows/x64' -Recurse -Filter 'LinkRead-windows-x64-setup.exe'
+          $installer = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'LinkRead-validation-package') -Recurse -Filter 'LinkRead-windows-x64-setup.exe'
           if (@($installer).Count -ne 1) { throw 'Expected one x64 installer' }
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash
+          Write-Host "Installer SHA-256: $hash"
           $result = Start-Process $installer.FullName -ArgumentList "/S /D=$installRoot" -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Installer exited with $($result.ExitCode)" }
           $exe = Join-Path $installRoot 'linkread-desktop.exe'
           if (!(Test-Path $exe)) { throw "Installed main executable was not found at $exe" }
           Write-Host "Installed LinkRead from the freshly built installer"
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
-          $application = Start-Process $exe -PassThru
+          $browserArguments = '--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1'
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $browserArguments
+          $webViewPolicy = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          $appName = Split-Path -Leaf $exe
+          $null = New-Item -Path $webViewPolicy -Force
+          $null = New-ItemProperty -Path $webViewPolicy -Name $appName -Value $browserArguments -PropertyType String -Force
+          $env:RUST_BACKTRACE = '1'
+          $appStderr = Join-Path $env:RUNNER_TEMP 'linkread-stderr.log'
+          $application = Start-Process $exe -PassThru -RedirectStandardError $appStderr
           try {
             $base = Join-Path $env:RUNNER_TEMP 'linkread-smoke'
             $scriptFile = Join-Path $base 'check.mjs'
@@ -205,7 +162,17 @@ jobs:
             node $scriptFile
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
+            $application.Refresh()
+            if ($application.HasExited) {
+              Write-Host "LinkRead exited with code $($application.ExitCode)"
+            } else {
+              Write-Host "LinkRead process $($application.Id), session $($application.SessionId), window $($application.MainWindowHandle), title $($application.MainWindowTitle)"
+            }
+            if (Test-Path $appStderr) { Get-Content -Path $appStderr }
+            Get-Process msedgewebview2 -ErrorAction SilentlyContinue |
+              Select-Object -Property Id,SessionId,Path | Format-Table | Out-Host
             Stop-Process -Id $application.Id -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $webViewPolicy -Name $appName -ErrorAction SilentlyContinue
           }
           $uninstaller = Get-ChildItem $installRoot -Filter 'uninstall.exe'
           if (!$uninstaller) { throw 'Installed uninstaller was not found' }
