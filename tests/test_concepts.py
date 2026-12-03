@@ -1,17 +1,17 @@
 from html.parser import HTMLParser
+import re
 
 import pytest
 from pydantic import ValidationError
 
-from linkread_desktop.ai.models import Chapter, NoteAnalysis, NoteDocument, ReadingParagraph
+from linkread_desktop.ai.models import Chapter, NoteAnalysis, NoteDocument
 from linkread_desktop.errors import LinkReadError
 from linkread_desktop.models import SourceInfo, TranscriptDocument, TranscriptSegment
-from linkread_desktop.renderers.concepts import ConceptItem, ConceptsDocument, _excerpt, build_concept_index
+from linkread_desktop.renderers.concepts import ConceptItem, ConceptsDocument, build_concept_index
 from linkread_desktop.renderers.extras import (
     ArticleExtras, ReadingOverview, ReadingSection, is_extra_json, load_extras, save_missing_extras,
 )
 from linkread_desktop.renderers.html import render_html
-from linkread_desktop.translation import ReadingEdition, _digest
 
 
 def transcript(*texts, language="en"):
@@ -26,166 +26,83 @@ def note(raw, keywords, **analysis):
                         analysis=NoteAnalysis(summary="Saved summary.", keywords=keywords, **analysis))
 
 
-def test_legacy_index_preserves_spelling_counts_and_real_timestamps():
-    raw = transcript('Someone said the captain picked up this guide.', '开场。试玩 GTA 5线上模式。结束。',
-                     'AI 和 AI。界面UI。', 'AI later', 'AI again', 'Final AI check', 'AI closing')
-    saved = note(raw, [' GTA 5 线上模式 ', 'GTA 5线上模式', 'gta  5线上模式', 'ai', 'AI', 'IP', 'UI', 'guide'])
-    items = {item.term: item for item in build_concept_index(raw, saved)}
-    assert list(items) == ['GTA 5 线上模式', 'ai', 'IP', 'UI', 'guide']
-    assert all(item.tier == 'core' and item.explanation is None for item in items.values())
-    gta = items['GTA 5 线上模式']
-    assert gta.mention_count == 1
-    assert gta.excerpt.text == '试玩 GTA 5线上模式。'
-    assert gta.excerpt.matched_phrase == 'GTA 5线上模式'
-    assert gta.anchors[0].start_ms == raw.segments[1].start_ms == 122_275
-    assert gta.anchors[0].time_label == '02:02'
-    assert items['IP'].mention_count == 0 and items['IP'].anchors == ()
-    assert items['ai'].mention_count == 6
-    assert [anchor.segment_index for anchor in items['ai'].anchors] == [2, 4, 6]
-    assert items['UI'].mention_count == 1
-    assert '<strong>GTA 5线上模式</strong>' in render_html(saved)
+def keywords_panel(html):
+    return html.split('id="panel-keywords"', 1)[1].split('</div></section>', 1)[0]
 
 
-def test_legacy_ranking_keeps_distinct_terms_and_uses_saved_chapter_context():
-    raw = transcript('A web site and a website.', 'Another opening.', 'The article continues.', 'A precise ending.')
-    saved = note(raw, ['unknown', 'web site', 'website', 'sketched', 'chapter cue', 'ending', 'opening'], chapters=[
-        Chapter(start_segment_index=0, start_ms=raw.segments[0].start_ms, title='Opening', summary='Introduces the piece.'),
-        Chapter(start_segment_index=2, start_ms=raw.segments[2].start_ms, title='Sketch', summary='A sketched idea.'),
+def assert_no_locations(panel):
+    assert not re.search(r'\b\d+:\d\d\b|\d+ 处|\d+ mentions?\b|Locate|定位|>Search<|↗', panel)
+    for attribute in ('data-go-cue', 'data-keyword-search', 'data-concept-cue', 'data-concept-time',
+                      'data-concept-chapter', 'concept-excerpt', 'concept-meta'):
+        assert attribute not in panel
+
+
+def test_legacy_keywords_deduplicate_without_using_transcript_or_chapters():
+    raw = transcript('A transcript line mentions AI.', '试玩 GTA 5线上模式。')
+    saved = note(raw, [' GTA 5 线上模式 ', 'GTA 5线上模式', 'gta  5线上模式', 'ai', 'AI', 'IP', 'UI',
+                       'chapter cue', 'unknown', ''], chapters=[
+        Chapter(start_segment_index=0, start_ms=raw.segments[0].start_ms, title='Saved chapter title',
+                summary='This chapter is about AI.'),
     ])
     extras = ArticleExtras(reading=ReadingOverview(lead='Lead', sections=[
-        ReadingSection(start_segment_index=1, title='Saved section', label='Chapter cue', summary='Saved section copy.'),
+        ReadingSection(start_segment_index=1, title='Saved section title', label='Chapter cue', summary='Saved section copy.'),
     ]))
-    items = {item.term: item for item in build_concept_index(raw, saved, extras)}
-    assert [term for term, item in items.items() if item.tier == 'core'] == [
-        'web site', 'website', 'sketched', 'chapter cue', 'ending',
-    ]
-    assert [term for term, item in items.items() if item.tier == 'related'] == ['unknown', 'opening']
-    assert items['web site'].mention_count == items['website'].mention_count == 1
-    legacy, overview = items['sketched'], items['chapter cue']
-    assert (legacy.mention_count, legacy.explanation, legacy.excerpt) == (0, None, None)
-    assert legacy.chapter_summary == 'A sketched idea.'
-    assert legacy.anchors[0].chapter_title == 'Sketch'
-    assert legacy.anchors[0].start_ms == raw.segments[2].start_ms
-    assert overview.chapter_summary == 'Saved section copy.'
-    assert overview.anchors[0].chapter_title == 'Saved section'
-    assert overview.anchors[0].segment_index == 1
-    unknown = items['unknown']
-    assert (unknown.anchors, unknown.explanation, unknown.excerpt, unknown.chapter_summary) == ((), None, None, None)
+    items = build_concept_index(raw, saved, extras)
+    assert [item.term for item in items] == ['GTA 5 线上模式', 'ai', 'IP', 'UI', 'chapter cue', 'unknown']
+    assert all(item.tier is None and item.explanation is None for item in items)
     page = render_html(saved, extras=extras, language='zh-CN')
-    assert '共 7 个概念 · 5 个核心' in page and '相关概念' in page and '概念索引' in page
-    assert 'data-go-cue="1" data-keyword-search="chapter cue">定位</button>' in page
+    panel = keywords_panel(page)
+    assert '<span>关键词</span></button>' in page
+    assert '共 6 个关键词' in panel and '点击关键词向 AI 提问' in panel
+    assert panel.count('<li class="concept-chip">') == 6
+    assert 'class="concept-legacy-note concept-desktop-only"' in panel
+    assert '历史文章暂无已保存解释。点击任意关键词可直接问 AI，或在更多菜单中重新整理以生成解释。' in panel
+    for unwanted in ('concept-item', 'concept-explanation"', 'concept-section', 'Saved chapter title',
+                     'This chapter is about AI.', 'Saved section title', 'Saved section copy.', *[s.text for s in raw.segments]):
+        assert unwanted not in panel
+    assert_no_locations(panel)
 
 
-def test_polished_only_matches_keep_paragraph_wording_and_original_cue():
-    raw = transcript('We introduce it.', 'A period.', 'marks the break.')
-    saved = note(raw, ['period marks'], reading_paragraphs=[
-        ReadingParagraph(start_segment_index=0, end_segment_index=2, text='We introduce it. A period marks the break.'),
-    ])
-    item, = build_concept_index(raw, saved)
-    assert item.mention_count == 1 and item.anchors[0].segment_index == 1
-    assert item.excerpt.matched_phrase == 'period marks'
-    assert item.excerpt.text == 'A period marks the break.'
-
-
-def test_raw_match_uses_punctuated_paragraph_with_the_exact_source_anchor():
-    raw = transcript('Earlier in the talk', 'Use', 'runtime verification', 'to catch errors')
-    saved = note(raw, ['runtime verification'], reading_paragraphs=[
-        ReadingParagraph(start_segment_index=0, end_segment_index=0, text='Earlier in the talk.'),
-        ReadingParagraph(start_segment_index=1, end_segment_index=3, text='Use runtime verification to catch errors.'),
-    ])
-    item, = build_concept_index(raw, saved)
-    assert item.mention_count == 1
-    assert item.anchors[0].segment_index == 2
-    assert item.anchors[0].start_ms == raw.segments[2].start_ms
-    assert item.excerpt.text == 'Use runtime verification to catch errors.'
-    assert item.excerpt.matched_phrase == 'runtime verification'
-
-
-def test_short_unpunctuated_raw_match_includes_neighboring_cues():
-    raw = transcript('An earlier sentence.', 'We rely on', 'runtime verification', 'to catch errors.', 'Next point.')
-    item, = build_concept_index(raw, note(raw, ['runtime verification']))
-    assert item.excerpt.text == 'We rely on runtime verification to catch errors.'
-    assert item.excerpt.matched_phrase == 'runtime verification'
-    assert item.anchors[0].segment_index == 2
-    assert item.anchors[0].start_ms == raw.segments[2].start_ms
-
-
-def test_long_excerpt_trims_partial_words_and_punctuation_at_both_edges():
-    phrase = 'Énergy  Storage'
-    before = 'measurements ' * 10
-    after = ' ' + 'observations,;: ' * 10 + 'continue.'
-    raw = transcript(before + phrase + after)
-    saved = note(raw, ['énergy storage'])
-    item, = build_concept_index(raw, saved)
-    excerpt = item.excerpt
-
-    assert excerpt.text == '…' + 'measurements ' * 5 + phrase + ' observations,;:' * 3 + ' observations…'
-    assert excerpt.matched_phrase == phrase
-    assert f'<strong>{phrase}</strong>' in render_html(saved)
-
-
-@pytest.mark.parametrize(('before', 'after', 'expected'), [
-    ('', ' observations' * 16 + '.', 'Énergy  Storage' + ' observations' * 11 + '…'),
-    ('measurements ' * 16, ' works.', '…' + 'measurements ' * 10 + 'Énergy  Storage works.'),
+@pytest.mark.parametrize('language, labels', [
+    ('en', ('Keywords', '2 keywords · 1 core', 'Core Keywords', 'Related Keywords', 'Ask AI about Baseline')),
+    ('zh-CN', ('关键词', '共 2 个关键词 · 1 个核心', '核心关键词', '相关关键词', '向 AI 提问关于Baseline')),
 ])
-def test_long_excerpt_marks_only_the_clipped_edge(before, after, expected):
-    phrase = 'Énergy  Storage'
-    excerpt = _excerpt(before + phrase + after, len(before), len(before) + len(phrase))
-
-    assert excerpt.text == expected
-    assert excerpt.matched_phrase == phrase
-
-
-@pytest.mark.parametrize('after', [' works.', ' observations' * 11 + ' x.'])
-def test_complete_excerpt_omits_ellipses(after):
-    before = 'Earlier context.  '
-    phrase = 'Énergy Storage'
-    start = len(before)
-    excerpt = _excerpt(before + phrase + after + ' Next sentence.', start, start + len(phrase))
-
-    assert excerpt.text == phrase + after
-    assert excerpt.matched_phrase == phrase
-
-
-def test_excerpt_trimming_preserves_matched_punctuation():
-    phrase = 'Keep it:'
-    excerpt = _excerpt(phrase + ',;: ' + 'observations' * 16 + '.', 0, len(phrase))
-
-    assert excerpt.text == phrase + '…'
-    assert excerpt.matched_phrase == phrase
+def test_saved_core_and_related_explanations_are_rendered_in_their_own_layout(language, labels):
+    raw = transcript('This raw line discusses the Baseline.', 'Another cue mentions the Reference.')
+    saved = note(raw, ['legacy'])
+    extras = ArticleExtras(concepts=ConceptsDocument(concepts=[
+        ConceptItem(term='Baseline', tier='core', explanation='The baseline is the first trial.', segment_index=0),
+        ConceptItem(term='Reference', tier='related', explanation='A reference allows comparisons with later trials.'),
+    ]))
+    page = render_html(saved, extras=extras, language=language)
+    panel = keywords_panel(page)
+    assert f'<span>{labels[0]}</span></button>' in page
+    for label in labels[1:]:
+        assert label in panel
+    assert '<ul class="concept-list" role="list">' in panel
+    assert '<ul class="concept-related-grid" role="list">' in panel
+    for item in extras.concepts.concepts:
+        assert f'<p class="concept-explanation">{item.explanation}</p>' in panel
+    assert panel.count('class="concept-ask-btn concept-desktop-only"') == 2
+    assert 'concept-legacy-note' not in panel
+    assert all(segment.text not in panel for segment in raw.segments)
+    assert_no_locations(panel)
 
 
-def test_core_concepts_prefer_distinct_excerpts_without_reordering_anchors():
-    shared = 'GTA 6 让人重新关注 GTA。'
-    dedicated = 'GTA 6 的预算创下新高。'
-    raw = transcript(shared, shared, dedicated, language='zh')
-    gta, sequel = build_concept_index(raw, note(raw, ['GTA', 'GTA 6']))
-    assert gta.excerpt.text == shared
-    assert sequel.excerpt.text == dedicated
-    assert sequel.excerpt.matched_phrase == 'GTA 6'
-    assert sequel.mention_count == 3
-    assert [anchor.start_ms for anchor in sequel.anchors] == [segment.start_ms for segment in raw.segments]
-
-
-@pytest.mark.parametrize('version', [1, 2])
-def test_translated_mentions_use_the_saved_span_and_source_timestamp(version):
-    raw = transcript('Bienvenidos.', 'Anunciamos el proyecto.', 'Este es el plan.', language='es')
-    saved = note(raw, ['reading index'])
-    edition = ReadingEdition(version=version, language='en', source_digest=_digest(raw), **(
-        {'cues': ['Welcome.', 'Meet the reading', 'index.']} if version == 1 else {'spans': [
-            {'start_index': 0, 'end_index': 0, 'text': 'Welcome.'},
-            {'start_index': 1, 'end_index': 2, 'text': 'Meet the reading index.'},
-        ]}
-    ))
-    item, = build_concept_index(raw, saved, edition=edition)
-    assert item.mention_count == 1 and item.anchors[0].segment_index == 1
-    assert item.anchors[0].time_label == '02:02'
-    assert item.excerpt.text == 'Meet the reading index.'
+def test_single_tier_with_explanations_has_simple_count():
+    raw = transcript('Plain saved transcript.')
+    extras = ArticleExtras(concepts=ConceptsDocument(concepts=[
+        ConceptItem(term='Baseline', tier='core', explanation='The baseline is the first trial.'),
+    ]))
+    panel = keywords_panel(render_html(raw, extras=extras))
+    assert '1 keywords</span>' in panel
+    assert 'concept-section' not in panel and 'concept-list' in panel
+    assert 'concept-legacy-note' not in panel
 
 
 @pytest.mark.parametrize('value', [
     {'term': ' ', 'tier': 'related'}, {'term': 'a' * 81, 'tier': 'related'},
-    {'term': 'Index', 'tier': 'promoted'}, {'term': 'Index', 'tier': 'core'},
+    {'term': 'Index', 'tier': 'promoted'}, {'term': 'Index', 'tier': 'core', 'explanation': '  '},
     {'term': 'Index', 'tier': 'core', 'explanation': 'two\nlines'},
     {'term': 'Index', 'tier': 'core', 'explanation': 'a' * 241},
     {'term': 'Index', 'tier': 'related', 'segment_index': '0'},
@@ -237,28 +154,26 @@ def test_sidecar_is_optional_persistent_safe_and_discoverable(tmp_path):
     assert load_extras(source) == extras
     save_missing_extras(source, ArticleExtras(), ArticleExtras(concepts=ConceptsDocument(concepts=[])))
     assert load_extras(source) == extras
-    items = build_concept_index(raw, saved, extras)
-    assert [item.term for item in items] == [term, 'AI']
-    assert items[0].mention_count == 0 and items[0].anchors[0].start_ms == raw.segments[1].start_ms
-    assert items[1].mention_count == 1 and items[1].anchors[0].segment_index == 1
     html = render_html(saved, extras=load_extras(source))
-    tags = Tags(html).tags
+    panel = keywords_panel(html)
+    tags = Tags(panel).tags
     core, related = [attrs for tag, attrs in tags if tag == 'button' and 'data-concept-term' in attrs]
     assert core['data-concept-term'] == term and core['data-concept-explanation'] == explanation
-    assert core['data-concept-cue'] == related['data-concept-cue'] == '1'
-    assert '2 concepts · 1 core' in html
-    assert 'class="concept-ask-btn concept-desktop-only"' in html
+    assert related['data-concept-term'] == 'AI' and related['data-concept-explanation'] == ''
+    assert panel.count('<li class="concept-chip">') == 1
+    assert 'concept-related-grid' not in panel and 'concept-legacy-note' not in panel
+    assert '2 keywords · 1 core' in panel
     assert any(tag == 'svg' and attrs.get('width') == attrs.get('height') == '13' and attrs.get('aria-hidden') == 'true'
                for tag, attrs in tags)
     assert not any(name.startswith('on') for _, attrs in tags for name in attrs)
     assert not any(attrs.get(name, '').startswith(('http:', 'https:', '//')) for _, attrs in tags for name in ('src', 'href'))
     assert '.concept-desktop-only,.reader-selection-pill{display:none}' in html
     assert '<html class="linkread-desktop"' not in html
-    assert 'keyword-cloud' not in html
+    assert_no_locations(panel)
 
 
 @pytest.mark.parametrize('keywords', [[], [' ', '', '\t\n']])
-def test_raw_and_empty_notes_omit_the_concept_tab_and_panel(keywords):
+def test_raw_and_empty_notes_omit_the_keywords_tab_and_panel(keywords):
     raw = transcript('Plain saved transcript.')
     for document in (raw, note(raw, keywords)):
         page = render_html(document)

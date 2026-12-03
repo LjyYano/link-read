@@ -53,7 +53,7 @@ function archive(id: string) {
 function answer({ id, question, requestId, context }: Payload): ArticleChatAnswer {
   const item = archive(id)
   const messages = history(id)
-  const index = context?.startSegmentIndex ?? item.citationIndex
+  const index = (context?.kind === 'selection' ? context.startSegmentIndex : null) ?? item.citationIndex
   const citation = item.citations[index]
   if (!citation) throw new Error(`Missing verified citation in ${id} at cue ${index}`)
   const ordinal = messages.length / 2 + 1
@@ -107,6 +107,9 @@ export async function invoke(command: string, args = {} as NativeArguments) {
     }
     case 'clear_article_chat': sessionStorage.removeItem(historyKey(args.id)); return null
     case 'ask_article_chat': {
+      if (args.context?.kind === 'concept' && Object.keys(args.context).sort().join(',') !== 'kind,label,text') {
+        throw new Error('A new keyword question should only attach its label and saved explanation')
+      }
       const mode = nextMode.get(args.id)
       nextMode.delete(args.id)
       const finish = () => answer(args)

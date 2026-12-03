@@ -52,10 +52,10 @@ class FakeProvider:
                     "index": 0, "title": "开篇观点", "bold": ["用于学习"], "red": ["原始字幕"],
                 }]
             if "concepts" in fields:
-                material["concepts"] = [{
-                    "term": "视频阅读", "tier": "core", "explanation": "从字幕中提取可阅读的内容。",
-                    "section_index": inputs["section_candidates"][-1]["index"],
-                }]
+                material["concepts"] = [
+                    {"term": "视频阅读", "tier": "core", "explanation": "从字幕中提取可阅读的内容。"},
+                    {"term": "知识整理", "tier": "related", "explanation": "把内容按主题组织，方便复习。"},
+                ]
             assert set(fields) <= material.keys()
             if "reading" in fields and len(inputs["section_candidates"]) > 1:
                 material["reading"]["sections"].append({
@@ -445,7 +445,10 @@ def test_run_publishes_all_files_and_refreshes_bookshelf_without_repeating_ai(tm
     assert [s.start_segment_index for s in extras.reading.sections] == [
         0, note.analysis.reading_paragraphs[-1].start_segment_index,
     ]
-    assert extras.concepts.concepts[0].segment_index == note.analysis.reading_paragraphs[-1].start_segment_index
+    assert [(item.tier, item.explanation, item.segment_index) for item in extras.concepts.concepts] == [
+        ('core', '从字幕中提取可阅读的内容。', None),
+        ('related', '把内容按主题组织，方便复习。', None),
+    ]
     card = extras.quotes.cards[0]
     assert card.front == ' '.join(item.text for item in doc.segments[:2])
     assert card.back == ' '.join(item.text for item in doc.segments[:4])
@@ -629,7 +632,9 @@ def test_publication_reuses_legacy_quote_and_catalog_checkpoint(tmp_path, monkey
     note = enrich(make_transcript(), FakeProvider())
     with monkeypatch.context() as patch:
         old_fields = {key: schema for key, schema in publication._FIELDS.items() if key != "concepts"}
-        patch.setattr(publication, '_FIELDS', old_fields | publication._LEGACY_FIELDS if legacy_schema else old_fields)
+        if legacy_schema:
+            old_fields.update({key: schema for key, schema in publication._LEGACY_FIELDS.items() if key != "concepts"})
+        patch.setattr(publication, '_FIELDS', old_fields)
         if legacy_schema:
             patch.setattr(publication, '_UPDATED_INSTRUCTIONS', {})
         complete_extras(note, ArticleExtras(), LegacyProvider(), timeout_seconds=30, cache_dir=tmp_path)
@@ -639,6 +644,37 @@ def test_publication_reuses_legacy_quote_and_catalog_checkpoint(tmp_path, monkey
     assert extras.quotes.cards[0].front == ' '.join(cue.text for cue in note.transcript.segments[:2])
     assert extras.catalog.tags == ['字幕阅读', '知识整理']
     assert extras.concepts is None
+    assert resumed.calls == 0 and resumed.cache_hits == 1
+
+
+def test_publication_reuses_legacy_keyword_checkpoint(tmp_path, monkeypatch):
+    from linkread_desktop.ai import publication
+    from linkread_desktop.ai.checkpoints import RunProvider
+
+    class LegacyProvider(FakeProvider):
+        def generate(self, prompt, schema, *, timeout_seconds):
+            assert "related 可填 null" in prompt
+            assert "section_index" in schema["properties"]["concepts"]["items"]["required"]
+            result = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
+            result['concepts'][0]['section_index'] = 0
+            result['concepts'][1].update(explanation=None, section_index=None)
+            return result
+
+    note = enrich(make_transcript(), FakeProvider())
+    make_concepts = publication._make_concepts
+    with monkeypatch.context() as patch:
+        patch.setattr(publication, '_FIELDS', publication._FIELDS | {"concepts": publication._LEGACY_FIELDS["concepts"]})
+        patch.setattr(publication, '_UPDATED_INSTRUCTIONS', {
+            key: value for key, value in publication._UPDATED_INSTRUCTIONS.items() if key != "concepts"
+        })
+        patch.setattr(publication, '_make_concepts', lambda value, _: make_concepts(value, [0]))
+        previous = complete_extras(note, ArticleExtras(), LegacyProvider(), timeout_seconds=30, cache_dir=tmp_path)
+
+    resumed = RunProvider(FakeProvider())
+    extras = complete_extras(note, ArticleExtras(), resumed, timeout_seconds=30, cache_dir=tmp_path)
+    assert extras == previous
+    assert extras.concepts.concepts[0].segment_index == 0
+    assert extras.concepts.concepts[1].explanation is None
     assert resumed.calls == 0 and resumed.cache_hits == 1
 
 
@@ -699,20 +735,25 @@ def test_publication_accepts_english_lengths_and_retries_only_failed_fields(tmp_
     assert extras2.concepts == extras.concepts
 
 
-@pytest.mark.parametrize("bad_index", [999, True, "0", -1])
-def test_publication_rejects_invalid_concept_candidate_and_retries_only_concepts(bad_index):
+@pytest.mark.parametrize("changes", [{'explanation': None}, {'explanation': ' '}, {'section_index': 0}])
+def test_publication_rejects_invalid_keywords_and_retries_only_concepts(changes):
     class InvalidConceptProvider(FakeProvider):
         def generate(self, prompt, schema, *, timeout_seconds):
+            item_schema = schema["properties"]["concepts"]["items"]
+            assert item_schema["required"] == ["term", "tier", "explanation"]
+            assert item_schema["properties"]["explanation"]["type"] == "string"
+            assert "section_index" not in prompt
+            assert "每个核心和相关关键词都必须填写 explanation" in prompt
             result = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
             if len(self.calls) == 1:
-                result['concepts'][0]['section_index'] = bad_index
+                result['concepts'][1].update(changes)
             return result
 
     note = enrich(make_transcript(), FakeProvider())
     provider = InvalidConceptProvider()
     extras = complete_extras(note, ArticleExtras(), provider, timeout_seconds=30)
     assert provider.calls == [['reading', 'mindmap', 'quotes', 'catalog', 'concepts'], ['concepts']]
-    assert extras.concepts.concepts[0].segment_index == extras.reading.sections[-1].start_segment_index
+    assert all(item.explanation is not None and item.segment_index is None for item in extras.concepts.concepts)
 
 
 def test_publication_accepts_grounded_sections_skipping_intro_candidate():

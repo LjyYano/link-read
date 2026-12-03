@@ -92,10 +92,10 @@ test("answer blocks support lists, bold, code and known citations without interp
   assert.deepEqual(parseChatAnswer(" \n\n", []), [])
 })
 
-test("concept and selection prompts follow the UI language", () => {
+test("keyword and selection prompts follow the UI language", () => {
   assert.equal(buildConceptPrompt({ term: "Remixing" }, "en"),
-    "Explain “Remixing” in the context of this article and point me to the relevant passages.")
-  assert.equal(buildConceptPrompt({ term: "重混" }, "zh-CN"), "请结合文章解释「重混」，并指出原文中的相关段落。")
+    "Explain “Remixing” in the context of this article.")
+  assert.equal(buildConceptPrompt({ term: "重混" }, "zh-CN"), "请结合文章解释「重混」。")
   assert.equal(buildSelectionExplainPrompt("en"), "Briefly explain the selected passage in the context of this article.")
   assert.equal(buildSelectionExplainPrompt("zh-CN"), "请结合上下文，简要解释选中的这段话。")
 })

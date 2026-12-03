@@ -188,7 +188,7 @@ def render_html(
     article, toc, signature = _article(transcript, note, chapters, cards, edition, language=language)
     panels = {}
     try:
-        concepts = build_concept_index(transcript, note, extras, edition=edition, language=language)
+        concepts = build_concept_index(transcript, note, extras)
     except ValueError as exc:
         raise LinkReadError("The concepts file has an invalid subtitle reference") from exc
     if concepts:
@@ -222,7 +222,7 @@ def render_html(
     if shownotes:
         panels["shownotes"] = shownotes
     tabs = {
-        "summary": "Summary", "mindmap": "Mindmap", "transcript": "Transcript", "keywords": "Key Concepts",
+        "summary": "Summary", "mindmap": "Mindmap", "transcript": "Transcript", "keywords": "Keywords",
         "highlights": "Highlights", "shownotes": "Shownotes",
     }
     tabs_html = "".join(_tab(name, label(text), active=(name == initial_tab)) for name, text in tabs.items()

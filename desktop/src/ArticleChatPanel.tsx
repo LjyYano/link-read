@@ -35,7 +35,7 @@ function ContextQuote({ context, onJumpCue, onRemove }: {
   onRemove?: () => void
 }) {
   const { startSegmentIndex: start, endSegmentIndex: end, timeLabel } = context
-  const label = context.kind === "concept" ? tr("Concept") : tr("Selected passage")
+  const label = context.kind === "concept" ? tr("Keyword") : tr("Selected passage")
   return <div className="chat-context">
     <div className="chat-context-heading">
       <span>{label}</span>

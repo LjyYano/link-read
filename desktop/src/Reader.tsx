@@ -363,11 +363,8 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         const concept = event.data?.linkReadAskConcept
         const term = contextText(concept?.term, 160)
         if (term) {
-          const index = cueIndex(concept.segmentIndex)
-          askWithContext({ kind: "concept", label: term, text: contextText(concept.explanation, 1200),
-            startSegmentIndex: index, endSegmentIndex: index,
-            timeLabel: index === null ? null : contextText(concept.timeLabel, 32),
-          }, buildConceptPrompt({ term }, locale()))
+          askWithContext({ kind: "concept", label: term, text: contextText(concept.explanation, 240) || null },
+            buildConceptPrompt({ term }, locale()))
         }
         const selection = event.data?.linkReadAskSelection
         const text = contextText(selection?.text, 1000)

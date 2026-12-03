@@ -166,8 +166,8 @@ export function parseChatAnswer(content: string, citations: readonly ArticleChat
 
 export function buildConceptPrompt(concept: { term: string }, lang: string) {
   return lang === "zh-CN"
-    ? "请结合文章解释「" + concept.term + "」，并指出原文中的相关段落。"
-    : "Explain “" + concept.term + "” in the context of this article and point me to the relevant passages."
+    ? "请结合文章解释「" + concept.term + "」。"
+    : "Explain “" + concept.term + "” in the context of this article."
 }
 
 export function buildSelectionExplainPrompt(lang: string) {

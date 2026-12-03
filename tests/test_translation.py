@@ -333,6 +333,9 @@ def test_english_original_uses_english_prompts_and_arabic_section_numbers(tmp_pa
             assert "Source JSON:\n" in prompt
             assert "Do NOT reply in Chinese" in prompt
             assert "技术与 AI" not in prompt
+            assert "Every core and related keyword requires" in prompt
+            assert "section_index" not in prompt
+            assert schema["properties"]["concepts"]["items"]["required"] == ["term", "tier", "explanation"]
             return {
                 "reading": {
                     "lead": "How to build high-trust agent environments for high-velocity engineering.",
@@ -341,8 +344,12 @@ def test_english_original_uses_english_prompts_and_arabic_section_numbers(tmp_pa
                 "mindmap": {"root": "High-Trust Agents", "nodes": [{"level": 1, "text": "Deterministic Checks"}]},
                 "quotes": [],
                 "catalog": {"category": "Technology & AI", "tags": ["AI Agents", "Code Quality"]},
-                "concepts": [{"term": "Verification", "tier": "core",
-                              "explanation": "Deterministic checks build trust in generated code.", "section_index": 0}],
+                "concepts": [
+                    {"term": "Verification", "tier": "core",
+                     "explanation": "Deterministic checks build trust in generated code."},
+                    {"term": "AI Agents", "tier": "related",
+                     "explanation": "Agents generate code inside the environment described in the article."},
+                ],
             }
 
     provider = EnglishPromptCheckProvider()
@@ -350,7 +357,9 @@ def test_english_original_uses_english_prompts_and_arabic_section_numbers(tmp_pa
     _prepared_reader(article)
     html = (article.parent / ".reader.html").read_text(encoding="utf-8")
     assert "<h2>1. Building High Trust</h2>" in html
-    assert "Deterministic checks build trust in generated code." in html
+    assert "<span>Keywords</span>" in html
+    assert '<p class="concept-explanation">Deterministic checks build trust in generated code.</p>' in html
+    assert '<p class="concept-explanation">Agents generate code inside the environment described in the article.</p>' in html
     assert "一、" not in html
     assert section_title(1, "Chapter 1: Building High Trust", language="en") == "1. Building High Trust"
     assert section_title(1, "玩法与创新", language="zh-CN") == "一、玩法与创新"

@@ -322,29 +322,19 @@ inp.addEventListener('compositionend',()=>{composing=false;scheduleSearch()});
 inp.addEventListener('input',event=>{if(!event.isComposing)scheduleSearch()});
 inp.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing){event.preventDefault();step(event.shiftKey?-1:1)}});
 $('#search-prev').addEventListener('click',()=>step(-1));$('#search-next').addEventListener('click',()=>step(1));$('#search-close').addEventListener('click',closeSearch);
-function locateConcept(term,cue){
-  if(cue!==undefined&&cue!==''&&goCue(Number(cue)))return;
-  openSearch(term);
-  if(!hits.length)toast(t('No matches in Transcript or Shownotes'));
-}
 $('.concept-index')?.addEventListener('click',event=>{
   if(!(event.target instanceof Element)||event.defaultPrevented)return;
   const button=event.target.closest('button');
   if(!button)return;
-  if(button.dataset.keywordSearch!==undefined){
-    event.preventDefault();
-    locateConcept(button.dataset.keywordSearch,button.dataset.goCue);
-    return;
-  }
-  const item=button.closest('.concept-item');
-  const action=button.hasAttribute('data-ask-concept')&&item?$('.concept-term-action',item):button;
-  if(!action)return;
-  const {conceptTerm:term,conceptCue:cue,conceptTime:timeLabel,conceptExplanation:explanation,conceptChapter:chapterTitle}=action.dataset;
+  const action=button.hasAttribute('data-ask-concept')?$('.concept-term-action',button.parentElement):button;
+  const {conceptTerm:term,conceptExplanation:explanation} = action?.dataset || {};
   if(!term)return;
   if(isDesktopEmbedded()){
-    window.parent.postMessage({linkReadAskConcept:{term,explanation:explanation||null,
-      segmentIndex:cue!==''&&isCue(Number(cue))?Number(cue):null,timeLabel:timeLabel||null,chapterTitle:chapterTitle||null}},'*');
-  }else locateConcept(term,cue);
+    window.parent.postMessage({linkReadAskConcept:{term,explanation:explanation||null}},'*');
+  }else{
+    openSearch(term);
+    if(!hits.length)toast(t('No matches in Transcript or Shownotes'));
+  }
 });
 let selectionEnabled=false;
 function enableSelectionPill(){
@@ -358,7 +348,7 @@ function enableSelectionPill(){
   pill.hidden=true;
   document.body.append(pill);
 
-  const selectable='.article-body,.summary-lead,.summary-line,.anki-front,.anki-back,.shownotes-copy';
+  const selectable='.article-body,.summary-lead,.summary-line,.concept-explanation,.anki-front,.anki-back,.shownotes-copy';
   const element=node=>node instanceof Element?node:node?.parentElement;
   let selectionContext=null,dismissedRange=null,pointerDown=false;
   const currentRange=()=>{

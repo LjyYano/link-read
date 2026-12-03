@@ -61,7 +61,7 @@ def test_english_tabs_have_icons_and_shownotes_follow_highlights_without_notes()
     )
     page = Markup(render_html(note, extras=extras))
     assert [tab["text"] for tab in page.tabs] == [
-        "Summary", "Mindmap", "Transcript", "Key Concepts", "Highlights", "Shownotes",
+        "Summary", "Mindmap", "Transcript", "Keywords", "Highlights", "Shownotes",
     ]
     assert all(tab["icons"] == 1 for tab in page.tabs)
     assert all(tab["attrs"]["role"] == "tab" for tab in page.tabs)

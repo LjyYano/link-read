@@ -134,8 +134,11 @@ article('rich', 'A field guide to river restoration', 'en', [
      'explanation': 'Restoring the river’s access to its floodplain gives stormwater room to spread.'},
     {'term': 'Sediment transport', 'tier': 'core', 'segment_index': 4,
      'explanation': 'The restored meadow traps heavier sediment while smaller particles travel downstream.'},
-    {'term': 'Gravel bed', 'tier': 'related', 'segment_index': 2},
-    {'term': 'Willow roots', 'tier': 'related', 'segment_index': 23},
+    {'term': 'Gravel bed', 'tier': 'related', 'segment_index': 2,
+     'explanation': 'Spaces between the stones shelter young fish during their first summer.'},
+    {'term': 'Willow roots', 'tier': 'related',
+     'explanation': 'Roots shelter young fish by slowing water near the riverbank.'},
+    {'term': 'Autumn survey', 'tier': 'related', 'segment_index': 16},
 ])
 
 article('raw', 'Raw transcript: Lantern workshop', 'en', [

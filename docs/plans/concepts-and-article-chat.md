@@ -1,4 +1,4 @@
-# Key Concepts 概念索引与基于文章的 AI 问答设计方案
+# 关键词与基于文章的 AI 问答设计方案
 
 > 状态：设计与实施基准文档（Coordinator 制定，业务实现与修复由 Codex Worker 执行）
 > 参考规范：[AGENTS.md](../../AGENTS.md)、[DESIGN.md](../../DESIGN.md)、[docs/rendering.md](../rendering.md)、[docs/ai-enrichment.md](../ai-enrichment.md)
@@ -7,82 +7,49 @@
 
 ## 1. 背景与产品目标
 
-LinkRead 是一款将视频、播客与字幕转化为可沉淀、可阅读文章的个人多媒体阅读库。当前阅读页已有摘要、思维导图、正文、关键词、摘录与节目简介六个视图，但在「概念索引」与「主动追问」两个高频深度阅读场景上存在明显短板：
+LinkRead 是一款将视频、播客与字幕转化为可沉淀、可阅读文章的个人多媒体阅读库。当前阅读页已有摘要、思维导图、正文、关键词、摘录与节目简介六个视图，但在「关键词解释」与「主动追问」两个高频深度阅读场景上存在明显短板：
 
-1. **关键词词云可读性与信息价值低**：现有 `#panel-keywords` 采用 6 色螺旋排版词云（`keyword-cloud` + `keyword-layout.js`），色彩杂乱、字号跨度夸张，既没有区分核心概念与次级概念，也没有概念解释和原文位置；并且大量编辑提炼词（如「单一 IP 依赖」「Deterministic checks」）在逐字稿中并不存在精确子串匹配，点击搜索后经常落空。
+1. **关键词需要语境解释**。旧版词云提供词条，读者需要结合文章理解这些词的含义。
 2. **缺少自然融入阅读流程的文章级 AI 问答**：读者在阅读长视频或深度播客时，经常希望针对某个概念、某段划词内容或整篇文章的论点进行多轮追问，并直接跳回可核对的原文出处。
 
 本次迭代围绕两个目标展开，坚持「内容优先、精致克制、原文保真、真实状态、离线不退化」的产品原则：
 
-- **需求一：废弃词云，升级为 Key Concepts 概念索引**——参考 Folo 与 Readwise Reader，与现有摘要、摘录卡片保持统一的 macOS 静谧编辑排版，区分核心概念与相关概念，支持概念解释、真实原文定位与一键发起 AI 问答，免重新生成兼容全部历史文章，并保持单文件离线 HTML 完整可用。
+- **需求一**。在关键词面板展示词条和已保存的解释，桌面提供问 AI 入口，独立 HTML 提供本地搜索。
 - **需求二：设计自然融入阅读工作区的文章级 AI 问答**——参考 Readwise Reader（Ghostreader）与 NotebookLM，以可收起的右侧面板为核心形态，支持多轮对话、零额度消耗的推荐问题、划词提问、关键词提问、经代码校验的原文引用与跳转、按文章独立持久化对话历史，并完整复用现有 5 种 AI Provider、模型配置、安全边界与取消/重试机制。
 
 ---
 
-## 2. 需求一：Key Concepts 概念索引设计
+## 2. 关键词面板
 
-### 2.1 视觉与信息层级
+### 2.1 视觉与交互
 
-保持内部 Tab 键名 `keywords` 与锚点 `#keywords` 不变（确保历史阅读位置、`.reading-positions/` 与 `durable_state.rs` 100% 向后兼容），展示名称升级为 **Key Concepts**（简体中文：**概念索引**），并更换为更克制的索引类图标。
+面板名称为 **关键词**（英文 **Keywords**）。内部键 `keywords` 和元素 ID `#tab-keywords`、`#panel-keywords` 用于恢复历史阅读位置。
 
-整体摒弃六色词云、旋转/缩放特效与居中大字，改为与 Summary（`.summary-line`）同源的编辑排版语言：
+- 标题行显示关键词数量。核心与相关词条分别成组时显示「共 N 个关键词 · M 个核心」。桌面阅读器还显示「点击关键词向 AI 提问」。
+- 有已保存解释时，核心关键词以细线分隔的列表展示。有解释的相关关键词以双栏展示，低于 620 px 时改为单栏。每条显示词名及可选择的解释，右侧的「问 AI」按钮仅在桌面显示。缺少解释的词条以中性的按钮样式显示。
+- 历史文章从笔记读取词条，忽略空白及大小写差异，保留首次出现的词形。所有词条都缺少解释时，桌面会提示可点击词条问 AI 或从「更多」菜单重新整理。没有词条时省略关键词标签。
+- 桌面点击词条时向宿主发送 `{ linkReadAskConcept: { term, explanation } }`，发起结合文章解释该词的问答。已保存解释也可通过划词浮条使用。独立 HTML 隐藏桌面按钮、提示和划词浮条，点击词条打开正文和节目简介的本地搜索。
 
-1. **顶部元信息行（`.concepts-header`）**
-   - 左侧静谧展示真实统计：`14 concepts · 5 core` / `共 14 个概念 · 5 个核心`（使用等宽数字 `tabular-nums`，`12px --muted`）。
-   - 右侧仅在桌面嵌入模式显示轻量操作提示：`Click a concept to ask AI, or jump to source` / `点击概念向 AI 提问，或定位原文`（离线 HTML 自动隐藏）。
-2. **核心概念区（`Core Concepts` / `核心概念`）**
-   - 紧凑而通透的纵向索引列表，每项以 `1px solid var(--line)` 分隔，悬停给予克制的 `--surface` 底色与 `8px` 圆角（不做卡片套卡片）。
-   - 每条核心概念包含：
-     - **标题行**：概念名称（`15px / 600 / --fg`）+ 若在原文匹配到则显示真实提及次数（如 `4 mentions` / `4 处`）或所属章节短标签；右侧为清晰的操作组：
-       - **原文定位锚点**：最多 2–3 个经核实的真实时间戳 pill（如 `01:42`、`06:18`），或章节锚点按钮（`Locate` / `定位`），无直接匹配时回退为 `Search` / `搜索`；点击后跳至正文对应段落并给予轻柔定位高亮脉冲。
-       - **问 AI 按钮**（仅桌面嵌入模式显示，离线 HTML 隐藏）：克制的文字图标按钮 `Ask AI` / `问 AI`，悬停呈 `--tint` 与 `--accent-ink`。
-     - **概念解释 / 原文语境行**（`13.5px / 1.65 / --muted`）：
-       - **有 `concepts.json` 时**：展示 AI 生成并通过校验的一句话语境解释（说明该概念在本文中的含义或作用）。
-       - **历史文章（无 `concepts.json`）时**：绝不编造解释！优先展示程序从原文精确匹配到的真实上下文短句（带克制的引用竖线与匹配词加粗），若仅关联到章节则展示该章节已保存的真实 `summary`，若无定位则干净省略该行。
-   - 交互一致性：在**桌面 App** 中，点击核心概念名称或 `Ask AI` 按钮均直接发起 AI 问答；点击时间戳 / `定位` 按钮直接跳转原文。在**独立离线 HTML** 中，点击概念名称直接定位原文（有真实 cue 锚点则跳至 `#cue-N`，否则触发本地搜索）。
-3. **相关概念区（`Related Concepts` / `相关概念`）**
-   - 当总概念数 ≤ 5 时，全部作为核心概念展示，不强行拆分造成视觉割裂；当总概念数 ≥ 6 时，前 4–6 个为核心概念，其余归入相关概念区。
-   - 采用克制的流式索引芯片（`.concept-chip`，`--surface` 背景、`1px solid var(--line)`、圆角 `8px`、`13px / 500`、无彩色彩虹）：
-     - 芯片主区展示概念名与可选时间戳（如 `08:15`）。在桌面端点击芯片主区直接发起 AI 问答；在独立 HTML 中点击直接跳转原文或本地搜索。
-     - 桌面端在芯片右侧以极细竖线分隔一个紧凑的原文定位小按钮（`↗` / `Locate in transcript`），实现「问 AI」与「定位原文」双路径一键直达。
+### 2.2 数据与兼容性
 
-### 2.2 数据模型、历史兼容与新文章生成
+新生成或重新整理的文章在发布请求中为每个核心与相关关键词生成一句结合素材的解释，写入独立的 `concepts.json`。
 
-1. **可选 Sidecar `concepts.json`（新生成 / 重新整理文章）**
-   - 遵循 `reading.json`、`quotes.json`、`mindmap.md`、`catalog.json` 架构，作为独立文件存入文章归档目录，**绝不改写 `transcript.json` 或 `note.json`**。
-   - Schema（`ConceptsDocument`）：
-     ```json
-     {
-       "version": 1,
-       "concepts": [
-         {
-           "term": "Deterministic checks",
-           "tier": "core",
-           "explanation": "Automated rules such as linters and static analysis used to verify agent-generated code reliably.",
-           "segment_index": 84
-         }
-       ]
-     }
-     ```
-   - 校验规则：
-     - `term` 非空、最长 80 字符、按空白与大小写规范化后唯一。
-     - `tier` 仅允许 `"core" | "related"`。
-     - `explanation` 单行简洁解释（最长 240 字符，`"core"` 必填，`"related"` 可选）。
-     - `segment_index` 若存在必须在 `[0, len(transcript.segments) - 1]` 范围内；所有显示时间戳一律由代码从 `transcript.segments[idx].start_ms` 计算，禁止模型猜测时间。
-   - 集成进 `src/linkread_desktop/ai/publication.py` 的单次 `complete_extras` 调用（基于已有 `keywords`、`summaries` 与 `section_candidates`），**不增加额外模型调用轮次**；同时保持对旧 4 字段（`reading / mindmap / quotes / catalog`）断点缓存的 100% 复用兼容。
-2. **历史文章零成本确定性构建（`src/linkread_desktop/renderers/concepts.py`）**
-   - 读取 `extras.concepts`（若有）或 `note.analysis.keywords`（历史文章）。
-   - 安全去重：合并仅因中英文空格或大小写差异导致的重复词（例如 `"GTA 5 线上模式"` 与 `"GTA 5线上模式"`），保留首次出现的清晰形态。
-   - 确定性原文定位：
-     - 针对 `transcript.segments`（以及激活译文版时的 `edition` 段落）做规范化匹配：忽略中英混排多余空格，对纯 ASCII 短词（如 `AI`、`IP`、`UI`）使用词边界匹配避免误命中（如防止 `AI` 匹配 `said`）。
-     - 记录真实出现次数、最多 3 个在全文分布均匀的 `(segment_index, start_ms, chapter_title)` 锚点，以及首个命中段落的真实上下文短句。
-     - 若编辑提炼词在逐字稿无字面命中，则比对 `reading.json` 章节与 `note.analysis.chapters` 的标题与摘要，若匹配则锚定到对应章节的真实 `start_segment_index`。
-   - 历史文章分级：总数 ≤ 5 全部为核心概念；总数 ≥ 6 时，在保留原编辑排序权重的基础上优先将具有原文/章节锚点的高位概念选入核心概念（最多 5–6 个），其余为相关概念。
-   - 若 `note` 缺失或关键词为空，不渲染 `#tab-keywords` 与 `#panel-keywords`（与原有规则一致，不虚构概念）。
-3. **废弃旧词云与缓存升级**
-   - 移除 `html.py` 对 `keyword-layout.js` 的内联嵌入、`reader.js` 中的 `layoutKeywords()` 与 `reader.html` 中的旧 `.keyword-atlas` / `.keyword-cloud` / `.cloud-word` 样式。
-   - 提升 `reader_cache.CACHE_VERSION`（`25 → 26`），确保打开任意历史文章时自动离线重建 `.reader.html`，立即生效且不触发模型请求。
-   - 更新 `reading-position.js` 中 `keywords` 面板的锚点选择器为 `.concept-item, .concept-section, .concept-index`。
+```json
+{
+  "version": 1,
+  "concepts": [
+    {
+      "term": "Deterministic checks",
+      "tier": "core",
+      "explanation": "Automated rules such as linters and static analysis are used to verify agent-generated code."
+    }
+  ]
+}
+```
+
+- 程序校验词名及解释为单行文本，长度分别为 1–80 和 1–240 字符。词名经空白和大小写规范化后须唯一，级别使用 `core` 或 `related`。
+- 归档兼容旧版词条中的可选 `segment_index`，读取时校验索引范围。旧版词条可以省略解释。含旧版关键词结构的发布检查点和早期四字段检查点可以离线复用。
+- `CACHE_VERSION = 27` 会依据已保存内容自动重建旧的 `.reader.html`，无需发起模型请求。
 
 ---
 
@@ -122,7 +89,7 @@ LinkRead 是一款将视频、播客与字幕转化为可沉淀、可阅读文�
      - **`Explain` / `解释这段`**：打开右侧面板并挂载选中片段，立即发送一次简洁的语境解释提问。
    - 点击外部、清空选区、滚动页面、切换 Tab 或按 `Esc` 立即收起浮条。
 4. **概念 / 关键词提问**：
-   - 在 Key Concepts 面板点击核心概念标题 / `Ask AI` 按钮或相关概念芯片时，通过 `postMessage` 通知桌面宿主打开右侧 AI 面板，附带该概念上下文（概念名、可选已知解释及定位时间戳）并立即发起聚焦该概念的问答（若尚未配置 AI 工具，则打开面板并填入草稿与清晰的「前往 AI 设置」引导，不报错崩溃）。
+   - 在关键词面板点击词条或 `Ask AI` 按钮时，通过 `postMessage` 通知桌面宿主打开右侧 AI 面板，附带词名及可用的解释并立即发起问答（若尚未配置 AI 工具，则打开面板并填入草稿与清晰的「前往 AI 设置」引导，不报错崩溃）。
 
 ### 3.3 原文引用校验与跳转（零虚构）
 
@@ -192,7 +159,7 @@ LinkRead 是一款将视频、播客与字幕转化为可沉淀、可阅读文�
 
 | 任务 | 名称 | 依赖 | 主要修改范围 | 核心验收标准 |
 | --- | --- | --- | --- | --- |
-| **T1** | Key Concepts 概念索引后端、渲染器与阅读页交互桥接 | 无 | `src/linkread_desktop/renderers/concepts.py`、`extras.py`、`html.py`、`notes.py`、`reader.html`、`reader.js`、`reading-position.js`、`labels.py`、`icons.py`、`ai/publication.py`、`reader_cache.py`、`desktop/src-tauri/src/preview.html`、相关单测 | 1. 废弃旧词云，渲染核心/相关两层概念索引；<br>2. 历史文章零 AI 调用自动去重、原文锚定与真语境摘录；<br>3. 新文章 `concepts.json` 集成进 `complete_extras` 且兼容旧 4 字段缓存；<br>4. 独立离线 HTML 正常跳转/搜索、不露出桌面专属按钮，无外链；<br>5. 桌面嵌入支持概念提问、划词浮条与 `jump-cue` 高亮跳转；<br>6. `CACHE_VERSION` 升至 26，`pytest` 与 Node 单测全绿。 |
+| **T1** | 关键词后端、渲染器与阅读页交互桥接 | 无 | `src/linkread_desktop/renderers/concepts.py`、`extras.py`、`html.py`、`notes.py`、`reader.html`、`reader.js`、`reading-position.js`、`labels.py`、`icons.py`、`ai/publication.py`、`reader_cache.py`、`desktop/src-tauri/src/preview.html`、相关单测 | 1. 废弃旧词云，渲染核心/相关两层概念索引；<br>2. 历史文章零 AI 调用自动去重、以中性词条显示；<br>3. 新文章 `concepts.json` 集成进 `complete_extras` 且兼容旧 4 字段缓存；<br>4. 独立离线 HTML 正常搜索、不露出桌面专属按钮，无外链；<br>5. 桌面嵌入支持概念提问、划词浮条与 `jump-cue` 高亮跳转；<br>6. `CACHE_VERSION` 升至 27，`pytest` 与 Node 单测全绿。 |
 | **T2** | 文章 AI 问答 Python 核心与 Rust Tauri IPC 层 | T1 | `src/linkread_desktop/article_chat.py`、`desktop.py`、`reader_cache.py`、`desktop/src-tauri/src/sidecar.rs`、`main.rs`、`types.rs`、`archive.rs`、Python & Rust 单测 | 1. 复用现有 5 种 Provider 与安全边界（`LINKREAD_API_TOKEN` 经环境变量传入并立即弹出，payload 经 `0600` 临时文件传递）；<br>2. 严格校验引用索引并用代码回填时间戳与逐字引文，越界重试 1 次后报错不造假；<br>3. 长文章确定性预算窗口策略（无向量库）；<br>4. `.article-chat.json` 原子读写、重生成保留、不触发阅读缓存失效；<br>5. 进程组级取消（`cancel_article_chat`）与退出清理；<br>6. `pytest` 与 `cargo test` 全绿。 |
 | **T3** | 右侧可收起 AI 问答面板、划词/概念联动、响应式布局与中英文本地化 | T2 | `desktop/src/api.ts`、`articleChatState.ts`、`ArticleChatPanel.tsx`、`article-chat.css`、`Reader.tsx`、`reader.css`、`main.tsx`、`library.css`、`locales/zh-CN.ts`、前端单测 | 1. 右侧面板精致克制，完美适配浅色 / 深色 / 暖纸主题与 ≥1520 / 1240 / 1060 / <860 窗口宽度；<br>2. 多轮对话、推荐问题、划词提问、关键词提问、引用角标与原文高亮跳转全链路打通；<br>3. 严格遵守 `stageCRegressions` 守卫（无 `color-mix`、`window.confirm`、`Object.hasOwn`、`prefers-color-scheme`）；<br>4. 真实等待状态（无伪造流式）、取消、失败重试、跨文章严格隔离、`⌘J` 与 Escape 层级正确；<br>5. `npm run build` 与 `node --test` 全绿。 |
 | **T4** | 真实浏览器回归测试、界面验收、缺陷修复与文档同步 | T3 | `desktop/tests/browser/` 新增回归与截图校验脚本、`desktop/README.md`、`docs/rendering.md`（及审查发现的修复） | 1. 离线模拟 Provider 完成端到端浏览器回归（绝不调用真实付费模型）；<br>2. 覆盖浅色/深色/暖纸主题、多窗口宽度、历史文章、划词/概念提问、引用跳转、多轮对话、取消/重试、跨文章切换隔离与离线 HTML；<br>3. Coordinator 在真实 Tauri Dev App 与 WebKit 中完成视觉与交互验收并归档截图；<br>4. 全部后端/Rust/前端/浏览器测试通过。 |
@@ -201,7 +168,7 @@ LinkRead 是一款将视频、播客与字幕转化为可沉淀、可阅读文�
 
 ## 5. 安全、隐私与费用红线核查
 
-- **零自动模型消耗**：打开文章、渲染 Key Concepts、打开 AI 面板、加载推荐问题与对话历史均 100% 本地离线，绝不静默发模型请求。
+- **零自动模型消耗**：打开文章、渲染关键词、打开 AI 面板、加载推荐问题与对话历史均 100% 本地离线，绝不静默发模型请求。
 - **不调用付费模型测试**：全部自动化单测、Rust 测试、浏览器回归测试均使用离线 Mock Provider / 本地 Fixture。
 - **原文不可变与零虚构**：`transcript.json` 始终只读；概念定位与问答引用全部来自真实字幕索引并在代码层校验回填时间戳与逐字引文。
 - **凭据隔离**：自定义 API Token 仅通过 Rust 读取私有 `0600` 文件并经单次进程环境变量传给 sidecar，Python 启动即弹出环境变量，绝不写入 `.article-chat.json`、`localStorage`、命令行参数或错误日志。

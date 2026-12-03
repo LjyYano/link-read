@@ -75,7 +75,7 @@ const askButton = page => page.locator('.desktop-reader-ask')
 const cue = (reader, index) => reader.locator(`.reading-paragraph[data-cue-start="${index}"]`)
 const tab = (reader, name) => reader.locator(`#tab-${name}`)
 const concept = (reader, term) => reader.locator(`[data-concept-term="${term}"]`)
-const core = (reader, term) => reader.locator(`.concept-item:has([data-concept-term="${term}"])`)
+const keywordRow = (reader, term) => reader.locator(`.concept-item:has([data-concept-term="${term}"])`)
 const callLog = (page, command) => page.evaluate(command => window.conceptsChatFixture.calls
   .filter(call => call.command === command).map(call => call.args), command)
 
@@ -137,30 +137,43 @@ async function heldRequest(page, id, question) {
   return request.jsonValue()
 }
 
+async function assertKeywordPanelClean(reader) {
+  const panel = reader.locator('#panel-keywords')
+  assert.equal(await panel.locator('.concept-action, .concept-excerpt, .concept-meta, .concept-chip-locate, '
+    + '[data-go-cue], [data-concept-cue], [data-concept-time], [data-concept-chapter], [data-keyword-search]').count(), 0)
+  assert.doesNotMatch(await panel.innerText(), /\b\d+:\d\d\b|\d+ 处|\d+ mentions?\b|\bLocate\b|定位|↗/)
+  assert.equal(await panel.getByRole('button', { name: 'Search', exact: true }).count(), 0)
+}
+
 async function checkIndex(page) {
   const legacy = await openArticle(page, 'legacy')
   await tab(legacy, 'keywords').click()
-  assert.deepEqual(await legacy.locator('.concept-section > h2').allTextContents(), ['核心概念', '相关概念'])
-  assert.equal(await legacy.locator('.concept-term-action').count(), 6, 'whitespace variants count as one concept')
-  assert.equal(await legacy.locator('[class*="keyword-cloud"], [class*="word-cloud"]').count(), 0)
-  const anchored = core(legacy, '城市 热岛')
-  assert.equal(await anchored.locator('.concept-excerpt').textContent(), '城市热岛在无风的夜晚尤其明显。')
-  assert.equal(await anchored.locator('.concept-action').first().textContent(), '00:13')
-  assert.equal(await anchored.locator('.concept-action').first().getAttribute('data-go-cue'), '1')
-  assert.equal(await anchored.locator('.concept-explanation').count(), 0)
-  const chapter = core(legacy, '分区观测')
-  assert.equal(await chapter.getByRole('button', { name: '定位', exact: true }).getAttribute('data-go-cue'), '14')
-  assert.deepEqual(await legacy.locator('.concept-explanation').allTextContents(), ['保留不同街区各自的观测结果。'])
-  assert.equal(await concept(legacy, '弹性设计').getAttribute('data-concept-cue'), '')
-  assert.equal(await concept(legacy, '弹性设计').getAttribute('data-concept-explanation'), '')
+  assert.equal(await tab(legacy, 'keywords').textContent(), '关键词')
+  assert.deepEqual(await legacy.locator('.concepts-header span').allTextContents(), ['共 6 个关键词', '点击关键词向 AI 提问'])
+  assert.deepEqual(await legacy.locator('.concept-chip button').allTextContents(),
+    ['城市 热岛', '树荫', '夜间降温', '沿河通风', '分区观测', '弹性设计'])
+  assert.equal(await legacy.locator('.concept-section, .concept-item, .concept-explanation').count(), 0)
+  const legacyNote = legacy.locator('.concept-legacy-note')
+  assert.equal(await legacyNote.isVisible(), true)
+  assert.equal(await legacyNote.textContent(), '历史文章暂无已保存解释。点击任意关键词可直接问 AI，或在更多菜单中重新整理以生成解释。')
+  assert.doesNotMatch(await legacy.locator('#panel-keywords').innerText(), /无风的夜晚|各自的观测结果/)
+  await assertKeywordPanelClean(legacy)
+  if (shots) await page.screenshot({ path: path.join(shots, 'light-1440x900-legacy-keywords.png'), animations: 'disabled' })
 
   const rich = await openArticle(page, 'rich')
   await tab(rich, 'keywords').click()
-  assert.deepEqual(await rich.locator('.concept-section > h2').allTextContents(), ['Core Concepts', 'Related Concepts'])
-  assert.equal(await core(rich, 'Floodplain reconnection').locator('.concept-explanation').textContent(),
+  assert.equal(await tab(rich, 'keywords').textContent(), 'Keywords')
+  assert.deepEqual(await rich.locator('.concepts-header span').allTextContents(), ['5 keywords · 2 core', 'Click a keyword to ask AI'])
+  assert.deepEqual(await rich.locator('.concept-section > h2').allTextContents(), ['Core Keywords', 'Related Keywords'])
+  assert.equal(await keywordRow(rich, 'Floodplain reconnection').locator('.concept-explanation').textContent(),
     'Restoring the river’s access to its floodplain gives stormwater room to spread.')
-  assert.equal(await concept(rich, 'Willow roots').getAttribute('data-concept-time'), '04:37')
-  assert.equal(await rich.locator('[class*="keyword-cloud"], [class*="word-cloud"]').count(), 0)
+  assert.deepEqual(await rich.locator('.concept-related-grid .concept-explanation').allTextContents(),
+    ['Spaces between the stones shelter young fish during their first summer.',
+      'Roots shelter young fish by slowing water near the riverbank.'])
+  assert.equal(await rich.getByRole('button', { name: 'Ask AI about Gravel bed', exact: true }).isVisible(), true)
+  assert.deepEqual(await rich.locator('.concept-chip button').allTextContents(), ['Autumn survey'])
+  assert.equal(await rich.locator('.concept-legacy-note').count(), 0)
+  await assertKeywordPanelClean(rich)
 
   const raw = await openArticle(page, 'raw')
   assert.equal(await raw.locator('#tab-keywords, #panel-keywords').count(), 0)
@@ -172,25 +185,51 @@ async function checkIndex(page) {
 }
 
 async function checkOffline(page) {
+  await page.goto(`${readerOrigin}/standalone/rich.html`)
+  await tab(page, 'keywords').click()
+  assert.equal(await page.locator('button.concept-desktop-only').count(), 4)
+  assert.equal(await page.locator('.concept-desktop-only:visible').count(), 0)
+  const related = page.locator('.concept-related-grid')
+  await page.setViewportSize({ width: 620, height: 900 })
+  assert.equal(await related.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length), 2)
+  await page.setViewportSize({ width: 619, height: 900 })
+  assert.equal(await related.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length), 1)
+
   await page.goto(`${readerOrigin}/standalone/legacy.html`)
   await tab(page, 'keywords').click()
-  assert.ok(await page.locator('button.concept-desktop-only').count() > 0)
+  assert.equal(await page.locator('.concept-legacy-note').count(), 1)
   assert.equal(await page.locator('.concept-desktop-only:visible').count(), 0)
-  await concept(page, '分区观测').click()
-  await verifyJump(page, 14, archives.legacy.citations[14].quote)
-  await selectPassage(cue(page, 14))
+  await concept(page, '树荫').focus()
+  await page.keyboard.press('Enter')
+  const search = page.locator('#text-search')
+  assert.equal(await search.inputValue(), '树荫')
+  assert.equal(await tab(page, 'transcript').getAttribute('aria-selected'), 'true')
+  await page.locator('mark.reader-search-hit.current-hit').waitFor()
+  await search.press('Escape')
+  await selectPassage(cue(page, 2))
   assert.equal(await page.locator('.reader-selection-pill:visible').count(), 0)
   assert.equal(await page.locator('#article-chat-panel').count(), 0)
   await tab(page, 'keywords').click()
   await concept(page, '弹性设计').click()
-  const search = page.locator('#text-search')
   await search.waitFor()
   assert.equal(await search.inputValue(), '弹性设计')
   assert.equal(await search.evaluate(el => document.activeElement === el), true)
   assert.equal(await page.locator('#match-count').textContent(), '没有匹配项')
+  await page.getByText('正文和节目简介中没有匹配项', { exact: true }).waitFor()
   await search.press('Escape')
   await search.waitFor({ state: 'hidden' })
   assert.equal(await tab(page, 'keywords').getAttribute('aria-selected'), 'true')
+}
+
+async function checkLegacyKeywordQuestion(page) {
+  const reader = await openArticle(page, 'legacy')
+  await tab(reader, 'keywords').click()
+  await concept(reader, '城市 热岛').press('Enter')
+  await verifyAnswer(page, 'legacy', 1)
+  const [request] = await callLog(page, 'ask_article_chat')
+  assert.equal(request.question, 'Explain “城市 热岛” in the context of this article.')
+  assert.deepEqual(request.context, { kind: 'concept', label: '城市 热岛', text: null })
+  assert.equal(await chat(page).locator('.chat-context-heading').innerText(), 'Keyword')
 }
 
 async function checkConceptAndFollowUp(page) {
@@ -201,11 +240,12 @@ async function checkConceptAndFollowUp(page) {
   const answer = await verifyAnswer(page, 'rich', 1)
   const [request] = await callLog(page, 'ask_article_chat')
   assert.equal(request.id, 'rich')
-  assert.match(request.question, /Explain.*Floodplain reconnection.*relevant passages/)
-  assert.deepEqual(request.context, { kind: 'concept', label: term, text: await core(reader, term).locator('.concept-explanation').textContent(),
-    startSegmentIndex: 1, endSegmentIndex: 1, timeLabel: '00:13' })
-  await core(reader, term).locator('[data-go-cue="1"]').click()
-  await verifyJump(reader, 1, archives.rich.citations[1].quote)
+  assert.equal(request.question, 'Explain “Floodplain reconnection” in the context of this article.')
+  assert.deepEqual(request.context, { kind: 'concept', label: term,
+    text: await keywordRow(reader, term).locator('.concept-explanation').textContent() })
+  assert.equal(await chat(page).locator('.chat-context-heading').innerText(), 'Keyword')
+  assert.equal(await chat(page).locator('.chat-context .chat-time').count(), 0)
+  assert.equal(await answer.getByRole('heading', { name: 'Sources' }).count(), 1)
 
   await answer.getByRole('button', { name: 'Which later passage supports this point?' }).click()
   const followUp = await verifyAnswer(page, 'rich', 2)
@@ -220,6 +260,13 @@ async function checkConceptAndFollowUp(page) {
   await marker.click()
   await verifyJump(reader, 23, later.quote)
   assert.equal((await callLog(page, 'ask_article_chat')).length, 2)
+
+  await tab(reader, 'keywords').click()
+  await reader.getByRole('button', { name: 'Ask AI about Gravel bed', exact: true }).click()
+  await verifyAnswer(page, 'rich', 3)
+  const [, , relatedRequest] = await callLog(page, 'ask_article_chat')
+  assert.deepEqual(relatedRequest.context, { kind: 'concept', label: 'Gravel bed',
+    text: 'Spaces between the stones shelter young fish during their first summer.' })
 }
 
 async function checkSelection(page) {
@@ -252,6 +299,14 @@ async function checkSelection(page) {
   await page.keyboard.press('Escape')
   await pill.waitFor({ state: 'hidden' })
   assert.equal(await chat(page).isVisible(), true, 'Escape dismisses selection before the chat panel')
+  assert.equal((await callLog(page, 'ask_article_chat')).length, 1)
+
+  await tab(reader, 'keywords').click()
+  const explanation = reader.locator('.concept-explanation').first()
+  await selectPassage(explanation)
+  await pill.getByRole('button', { name: 'Ask AI', exact: true }).click()
+  await composer.getByText(await explanation.textContent(), { exact: true }).waitFor()
+  assert.equal(await composer.locator('.chat-context .chat-time').count(), 0)
   assert.equal((await callLog(page, 'ask_article_chat')).length, 1)
 }
 
@@ -317,12 +372,16 @@ async function checkEscape(page) {
   const focus = page.locator('.titlebar-focus-mode')
   await focus.click()
   const paragraph = cue(reader, 23)
-  await tab(reader, 'keywords').click()
-  await reader.locator('.concept-chip-locate[data-go-cue="23"]').click()
+  await openChat(page, 'rich')
+  await submit(page, 'Where does the article discuss willow roots?')
+  const answer = await verifyAnswer(page, 'rich', 1)
+  await answer.locator('button.chat-citation').click()
   await verifyJump(reader, 23, archives.rich.citations[23].quote)
   await page.waitForFunction(() => window.conceptsChatFixture.calls.some(call => call.command === 'save_reading_position'
     && call.args.position?.tabs.transcript?.anchor.cue === 23))
   const offset = await paragraph.evaluate(el => el.getBoundingClientRect().top)
+  await page.keyboard.press('Meta+j')
+  await chat(page).waitFor({ state: 'hidden' })
   await page.keyboard.press('Meta+j')
   await chat(page).waitFor()
   await page.keyboard.press('Meta+j')
@@ -407,14 +466,15 @@ async function checkMatrix(page, theme, width, height) {
   else await page.locator(`html[data-theme="${theme}"]`).waitFor({ state: 'attached' })
   await tab(reader, 'keywords').click()
   const conceptChecks = { '.concept-section h2': 4.5, '.concept-term-action': 4.5, '.concept-explanation': 4.5,
-    '.concept-ask-btn': 4.5, '.concept-item-head': 0, '.concept-name': 0, '.concept-actions': 0 }
+    '.concept-ask-btn': 4.5, '.concept-item-head': 0, '.concept-related-grid .concept-term-action': 4.5,
+    '.concept-related-grid .concept-explanation': 4.5, '.concept-related-grid .concept-ask-btn': 4.5 }
   const frameHandle = await (await frame.elementHandle()).contentFrame()
   const conceptLayout = await frameHandle.evaluate(measureLayout, Object.keys(conceptChecks))
   assertLayout(conceptLayout, conceptChecks)
-  const { '.concept-item-head': row, '.concept-name': name, '.concept-actions': actions } = conceptLayout.elements
-  assert.ok(actions.top >= row.top - 1 && actions.bottom <= row.bottom + 1)
-  assert.ok(name.right <= actions.left + 1 || name.bottom <= actions.top + 1, 'concept names and actions do not overlap')
-  if (shots) await page.screenshot({ path: path.join(shots, `${theme}-${width}x${height}-key-concepts.png`), animations: 'disabled' })
+  const { '.concept-item-head': row, '.concept-term-action': name, '.concept-ask-btn': action } = conceptLayout.elements
+  assert.ok(action.top >= row.top - 1 && action.bottom <= row.bottom + 1)
+  assert.ok(name.right <= action.left + 1, 'keyword names and actions do not overlap')
+  if (shots) await page.screenshot({ path: path.join(shots, `${theme}-${width}x${height}-keywords.png`), animations: 'disabled' })
 
   const before = await frame.boundingBox()
   await openChat(page, 'rich')
@@ -445,9 +505,10 @@ async function checkMatrix(page, theme, width, height) {
 }
 
 try {
-  await run('Legacy, rich and raw concept rendering', checkIndex)
-  await run('Standalone offline concepts, search and selection', checkOffline)
-  await run('Concept Q&A, follow-up and citation jump', checkConceptAndFollowUp)
+  await run('Legacy, rich and raw keyword rendering', checkIndex)
+  await run('Standalone offline keywords, search and selection', checkOffline)
+  await run('Legacy keyword Q&A without saved explanation', checkLegacyKeywordQuestion)
+  await run('Keyword Q&A, follow-up and citation jump', checkConceptAndFollowUp)
   await run('Selection Ask AI, Explain and Escape', checkSelection)
   await run('Honest waiting, cancellation and failure retry', checkCancelRetry)
   await run('Pending requests and persisted history stay with their article', checkIsolation)
