@@ -34,6 +34,6 @@
 
 ---
 
-[问题反馈](https://github.com/LjyYano/link-read/issues) · [开发指南](desktop/README.md#开发) · [命令行版](https://github.com/LjyYano/link-read-cli)
+[问题反馈](https://github.com/LjyYano/link-read/issues) · [开发指南](desktop/README.md#开发)
 
 LinkRead 桌面版采用专有许可。[许可条款](LICENSE) · [项目来源与授权说明](docs/licensing.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
