@@ -92,3 +92,129 @@ jobs:
             desktop/build/release/windows/${{ inputs.arch }}/*/LinkRead-windows-*-setup.exe.sig
             desktop/build/release/windows/${{ inputs.arch }}/*/latest.json
             desktop/build/licenses/manifest.json
+      - name: Prepare sample VTT and UI checks
+        if: inputs.arch == 'x64'
+        shell: pwsh
+        env:
+          LINKREAD_DESKTOP_LIBRARY: ${{ runner.temp }}\LinkRead-validation-library
+          LINKREAD_SCREENSHOTS: ${{ runner.temp }}\LinkRead-validation-screenshots
+        run: |
+          npm install --prefix (Join-Path $env:RUNNER_TEMP 'linkread-smoke') --no-audit --no-fund playwright-core
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixture = @'
+          import os
+          from pathlib import Path
+          from linkread_desktop.ai.models import NoteDocument
+          from linkread_desktop.archive_manifest import write_manifest
+          from linkread_desktop.extractors.local import extract_local
+
+          archive = Path(os.environ["LINKREAD_DESKTOP_LIBRARY"]) / "soundwalk"
+          archive.mkdir(parents=True)
+          raw = extract_local(Path("docs/examples/Soundwalk.vtt"))
+          note = NoteDocument.model_validate({
+              "transcript": raw,
+              "provider": "codex",
+              "analysis": {
+                  "summary": "Draw a map of the sounds you hear on a walk.",
+                  "keywords": ["listening", "sound map", "neighborhood"],
+                  "reading_paragraphs": [
+                      {"start_segment_index": i, "end_segment_index": i, "text": cue.text}
+                      for i, cue in enumerate(raw.segments)
+                  ],
+                  "chapters": [
+                      {"start_segment_index": 0, "start_ms": 0, "title": "Making a sound map", "summary": "Listen to the sounds nearby."}
+                  ],
+              },
+          })
+          (archive / "transcript.json").write_text(raw.model_dump_json(), encoding="utf-8")
+          (archive / "note.json").write_text(note.model_dump_json(), encoding="utf-8")
+          write_manifest(archive)
+          print(f"Prepared {len(raw.segments)} cues from Soundwalk.vtt")
+          '@
+          $fixture | .\.venv\Scripts\python.exe -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install LinkRead and open Home, Library and Reader
+        if: inputs.arch == 'x64'
+        shell: pwsh
+        env:
+          LINKREAD_DESKTOP_LIBRARY: ${{ runner.temp }}\LinkRead-validation-library
+          LINKREAD_SCREENSHOTS: ${{ runner.temp }}\LinkRead-validation-screenshots
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installRoot = Join-Path $env:RUNNER_TEMP 'LinkRead-installed'
+          $installer = Get-ChildItem 'desktop/build/release/windows/x64' -Recurse -Filter 'LinkRead-windows-x64-setup.exe'
+          if (@($installer).Count -ne 1) { throw 'Expected one x64 installer' }
+          $result = Start-Process $installer.FullName -ArgumentList "/S /D=$installRoot" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Installer exited with $($result.ExitCode)" }
+          $exe = Join-Path $installRoot 'linkread-desktop.exe'
+          if (!(Test-Path $exe)) { throw "Installed main executable was not found at $exe" }
+          Write-Host "Installed LinkRead from the freshly built installer"
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+          $application = Start-Process $exe -PassThru
+          try {
+            $base = Join-Path $env:RUNNER_TEMP 'linkread-smoke'
+            $scriptFile = Join-Path $base 'check.mjs'
+            @'
+          import assert from 'node:assert/strict'
+          import { mkdir, writeFile } from 'node:fs/promises'
+          import { join } from 'node:path'
+          import { setTimeout } from 'node:timers/promises'
+          import { chromium } from 'playwright-core'
+
+          const output = process.env.LINKREAD_SCREENSHOTS
+          await mkdir(output, { recursive: true })
+          const endpoint = 'http://127.0.0.1:9222'
+          for (let attempt = 0; attempt < 45; attempt++) {
+            const response = await fetch(endpoint + '/json/version').catch(() => null)
+            if (response?.ok) break
+            if (attempt === 44) throw new Error('The installed WebView2 app did not start its local debugging endpoint')
+            await setTimeout(1000)
+          }
+          const browser = await chromium.connectOverCDP(endpoint)
+          try {
+            const context = browser.contexts()[0]
+            const home = context.pages().find(candidate => candidate.url().includes('tauri.localhost'))
+              ?? context.pages()[0]
+              ?? await context.waitForEvent('page', { timeout: 15000 })
+            home.setDefaultTimeout(25000)
+            await home.getByRole('button', { name: /^(Home|首页)$/ }).waitFor()
+            assert.equal(await home.locator('html').getAttribute('data-platform'), 'windows')
+            const environment = await home.evaluate(() => ({
+              userAgent: navigator.userAgent, width: innerWidth, height: innerHeight,
+            }))
+            await home.screenshot({ path: join(output, 'LinkRead-Windows-Home.png') })
+            console.log('Home rendered with Windows platform:', environment)
+            await home.getByRole('button', { name: /^(Library|书架|资料库)$/ }).click()
+            await home.getByText('Soundwalk', { exact: true }).first().waitFor()
+            await home.screenshot({ path: join(output, 'LinkRead-Windows-Library.png') })
+            await home.getByText('Soundwalk', { exact: true }).first().click()
+            const iframe = home.locator('iframe.desktop-reader-frame')
+            await iframe.waitFor()
+            assert.match(await iframe.getAttribute('src'), /^http:\/\/linkread-reader\.localhost\//)
+            const reader = home.frameLocator('iframe.desktop-reader-frame')
+            await reader.getByText(/Draw a dot in the middle of a blank page/).first().waitFor()
+            await home.screenshot({ path: join(output, 'LinkRead-Windows-Reader.png') })
+            await writeFile(join(output, 'validation.json'), JSON.stringify({
+              windows: environment, home: 'passed', library: 'passed', webview2Reader: 'passed',
+            }, null, 2))
+            console.log('Library and article rendered from the sample VTT archive via the installed sidecar.')
+          } finally {
+            await browser.close()
+          }
+          '@ | Set-Content -Path $scriptFile -Encoding utf8
+            node $scriptFile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Stop-Process -Id $application.Id -ErrorAction SilentlyContinue
+          }
+          $uninstaller = Get-ChildItem $installRoot -Filter 'uninstall.exe'
+          if (!$uninstaller) { throw 'Installed uninstaller was not found' }
+          $result = Start-Process $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or (Test-Path $exe)) { throw 'Uninstallation did not remove the application' }
+          Write-Host 'Silent uninstall removed the application'
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.arch == 'x64'
+        with:
+          name: LinkRead-Windows-Screenshots
+          path: ${{ runner.temp }}\LinkRead-validation-screenshots
+          if-no-files-found: ignore
