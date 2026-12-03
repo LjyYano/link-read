@@ -132,6 +132,8 @@ export type ArticleChatContext = {
   timeLabel?: string | null
 }
 
+export type ArticleChatMode = "web" | "article"
+
 export type ArticleChatMessage = {
   id: string
   role: "user" | "assistant"
@@ -143,6 +145,8 @@ export type ArticleChatMessage = {
   provider: string | null
   model: string | null
   contextMode: "full" | "windowed" | null
+  answerMode?: ArticleChatMode | null
+  usedCliTools?: boolean | null
 }
 
 export type ArticleChatData = {
@@ -162,6 +166,7 @@ export const clearArticleChat = (id: string) => invoke<void>("clear_article_chat
 export const askArticleChat = (params: {
   requestId: string; id: string; question: string; context?: ArticleChatContext
   provider: Provider; executable: string; baseUrl: string; model: string; reasoningEffort?: CliReasoningEffort
+  answerMode?: ArticleChatMode; useCliTools?: boolean
 }) => invokeNative<ArticleChatAnswer>("ask_article_chat", { ...params, uiLanguage: locale() })
 export const cancelArticleChat = (requestId: string) => invoke<void>("cancel_article_chat", { requestId })
 

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import requests
 from requests.adapters import HTTPAdapter
 
-from .provider import ProviderError, schema_system_prompt
+from .provider import ChatCapability, ProviderError, schema_system_prompt
 
 _DEFAULT_POST = requests.post
 _TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
@@ -248,6 +248,35 @@ class OpenAICompatibleProvider:
             if not isinstance(result, dict):
                 raise ProviderError("The API output must be a JSON object", code="model_output_invalid")
             return result
+        finally:
+            _close_response(response)
+
+    def chat(
+        self, prompt: str, *, timeout_seconds: int, capability: ChatCapability = "article",
+        cancel: threading.Event | None = None,
+    ) -> str:
+        try:
+            response = self._post(
+                {"model": self.model, "messages": [{"role": "user", "content": prompt}]},
+                timeout=(15, timeout_seconds), retry_transient=True, cancel=cancel,
+            )
+        except requests.Timeout as exc:
+            raise ProviderError(f"The API request timed out ({timeout_seconds} seconds). Check the network or increase the timeout", code="model_timeout") from exc
+        except requests.RequestException as exc:
+            raise ProviderError("The API network request failed. Check the Base URL and network connection", code="network_error") from exc
+
+        try:
+            if 300 <= response.status_code < 400:
+                raise ProviderError("The API returned a redirect; check the Base URL. It was not followed for security reasons", code="configuration_invalid", retryable=False, action="settings")
+            if response.status_code >= 400:
+                raise _http_failure(response.status_code)
+            try:
+                answer = response.json()["choices"][0]["message"]["content"]
+            except (ValueError, KeyError, IndexError, TypeError):
+                answer = None
+            if not isinstance(answer, str) or not answer.strip():
+                raise ProviderError("The API did not return a text answer. Check the model settings", code="model_output_invalid")
+            return answer.strip()
         finally:
             _close_response(response)
 

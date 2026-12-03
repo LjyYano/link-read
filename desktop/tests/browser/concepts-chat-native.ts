@@ -1,5 +1,5 @@
 // The native boundary is the sole test double; React, iframe messages and rendering are real.
-import type { Article, ArticleChatAnswer, ArticleChatCitation, ArticleChatContext, ArticleChatMessage } from '../../src/api'
+import type { Article, ArticleChatAnswer, ArticleChatCitation, ArticleChatContext, ArticleChatMessage, ArticleChatMode } from '../../src/api'
 
 type ArchivedFixture = {
   article: Article
@@ -7,7 +7,10 @@ type ArchivedFixture = {
   citations: ArticleChatCitation[]
   citationIndex: number
 }
-type Payload = { id: string; requestId: string; question: string; context?: ArticleChatContext }
+type Payload = {
+  id: string; requestId: string; question: string; context?: ArticleChatContext
+  provider: 'codex' | 'api'; answerMode: ArticleChatMode; useCliTools: boolean
+}
 type NativeArguments = Record<string, unknown> & Payload
 type Mode = 'answer' | 'hold' | 'fail'
 type Pending = {
@@ -33,6 +36,7 @@ const history = (id: string): ArticleChatMessage[] => JSON.parse(sessionStorage.
 const fixture = {
   calls, unknown,
   setNextMode(id: string, mode: Mode) { nextMode.set(id, mode) },
+  useApiProvider() { sessionStorage.setItem('concepts-chat-provider', 'api') },
   pendingIds: () => [...pending.keys()],
   history,
   release(requestId: string) {
@@ -50,7 +54,7 @@ function archive(id: string) {
   return item
 }
 
-function answer({ id, question, requestId, context }: Payload): ArticleChatAnswer {
+function answer({ id, question, requestId, context, provider, answerMode, useCliTools }: Payload): ArticleChatAnswer {
   const item = archive(id)
   const messages = history(id)
   const index = (context?.kind === 'selection' ? context.startSegmentIndex : null) ?? item.citationIndex
@@ -63,9 +67,12 @@ function answer({ id, question, requestId, context }: Payload): ArticleChatAnswe
   }
   const userMessage: ArticleChatMessage = { ...fields, id: `${requestId}-user`, role: 'user', content: question,
     context: context ?? null }
+  const webBackground = answerMode === 'web'
+    ? '\n\nSee [River restoration guide](https://example.org/river-guide) and [unsafe reference](javascript:alert(1)).'
+    : ''
   const assistantMessage: ArticleChatMessage = { ...fields, id: `${requestId}-assistant`, role: 'assistant',
-    content: `${item.article.title} · Answer ${ordinal}\n\nThe transcript gives the following evidence [1].`,
-    provider: 'codex', model: 'offline-fixture', contextMode: 'full', citations: [citation],
+    content: `## ${item.article.title} · Answer ${ordinal}\n\nThe transcript gives the following **evidence** [1].${webBackground}`,
+    provider, model: 'offline-fixture', contextMode: 'full', answerMode, usedCliTools: useCliTools, citations: [citation],
     followUps: ordinal === 1 ? ['Which later passage supports this point?'] : [] }
   messages.push(userMessage, assistantMessage)
   sessionStorage.setItem(historyKey(id), JSON.stringify(messages))
@@ -84,7 +91,8 @@ export async function invoke(command: string, args = {} as NativeArguments) {
   switch (command) {
     case 'load_preferences': return {
       version: 1, language: { interfaceLanguage: 'en', pageLanguage: 'original' },
-      preferences: { provider: 'codex', paths: { codex: '/offline/codex' } },
+      preferences: { provider: sessionStorage.getItem('concepts-chat-provider') ?? 'codex', paths: { codex: '/offline/codex' },
+        api: { baseUrl: 'http://localhost:11434/v1', model: 'offline-fixture' } },
       theme: theme === 'dark' ? 'dark' : 'light',
       reading: { theme, defaultTab: 'transcript' }, updates: { autoCheck: false, autoDownload: false },
     }
@@ -99,6 +107,7 @@ export async function invoke(command: string, args = {} as NativeArguments) {
     case 'set_ui_language':
     case 'save_preferences':
     case 'save_task_journal':
+    case 'open_external':
     case 'sync_menu_context': return null
     case 'load_article_chat': {
       const item = archive(args.id)
@@ -107,6 +116,9 @@ export async function invoke(command: string, args = {} as NativeArguments) {
     }
     case 'clear_article_chat': sessionStorage.removeItem(historyKey(args.id)); return null
     case 'ask_article_chat': {
+      if (!['web', 'article'].includes(args.answerMode) || typeof args.useCliTools !== 'boolean') {
+        throw new Error('Expected an explicit answer mode and CLI tools setting')
+      }
       if (args.context?.kind === 'concept' && Object.keys(args.context).sort().join(',') !== 'kind,label,text') {
         throw new Error('A new keyword question should only attach its label and saved explanation')
       }

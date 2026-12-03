@@ -838,6 +838,7 @@ def test_codex_cli_schema_output_contract(monkeypatch):
         assert cmd[:2] == ['codex', 'exec']
         assert ['--sandbox','read-only'] == cmd[2:4]
         assert '--output-schema' in cmd and '--output-last-message' in cmd
+        assert '--search' not in cmd
         assert cmd[-1]=='-'
         assert 'only test prompt' == input
         assert 'LINKREAD_API_TOKEN' not in env and 'LINKREAD_ASR_TOKEN' not in env
@@ -853,6 +854,7 @@ def test_claude_bare_uses_schema_and_disabled_tools(monkeypatch):
         assert cmd[:3]==['claude','--bare','-p']
         assert '--json-schema' in cmd and '--no-session-persistence' in cmd
         assert ['--tools',''] == cmd[cmd.index('--tools'):cmd.index('--tools')+2]
+        assert ['--disallowedTools', 'mcp__*'] == cmd[cmd.index('--disallowedTools'):cmd.index('--disallowedTools')+2]
         assert 'LINKREAD_API_TOKEN' not in env and 'LINKREAD_ASR_TOKEN' not in env
         return subprocess.CompletedProcess(cmd,0,json.dumps({'structured_output':{'summary':'okay'}}),'')
     monkeypatch.setattr('linkread_desktop.ai.provider.subprocess.run',fake_run)
@@ -866,3 +868,106 @@ def test_cli_failure_and_timeout(monkeypatch):
     monkeypatch.setattr('linkread_desktop.ai.provider.subprocess.run',fake_timeout)
     with pytest.raises(ProviderError,match="exceeded 23 seconds"):
         CodexProvider().generate('test',CHUNK_SCHEMA,timeout_seconds=23)
+
+
+@pytest.mark.parametrize("capability", ["article", "web", "cli_tools"])
+def test_codex_chat_search_and_local_tool_controls(monkeypatch, capability):
+    monkeypatch.setattr("linkread_desktop.ai.provider.shutil.which", lambda name: "/mock/" + name)
+    monkeypatch.setenv("LINKREAD_API_TOKEN", "secret")
+    monkeypatch.setenv("LINKREAD_ASR_TOKEN", "secret")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        prefix = ["codex", "exec"] if capability == "article" else ["codex", "--search", "exec"]
+        assert cmd[:len(prefix) + 2] == [*prefix, "--sandbox", "read-only"]
+        assert ("--search" in cmd) == (capability != "article")
+        assert ('web_search="disabled"' in cmd) == (capability == "article")
+        assert "--ignore-user-config" not in cmd
+        assert ("--ignore-rules" in cmd) == (capability != "cli_tools")
+        assert ('approval_policy="never"' in cmd) == (capability != "cli_tools")
+        disabled = {cmd[index + 1] for index, arg in enumerate(cmd) if arg == "--disable"}
+        expected = {"shell_tool", "unified_exec", "apps", "plugins", "hooks", "skill_mcp_dependency_install"}
+        assert disabled == (set() if capability == "cli_tools" else expected)
+        assert {"--output-schema", "--dangerously-bypass-approvals-and-sandbox"}.isdisjoint(cmd)
+        assert cmd[cmd.index("--model") + 1] == "offline-model"
+        assert 'model_reasoning_effort="xhigh"' in cmd and cmd[-1] == "-"
+        assert kwargs["input"] == "Question?" and kwargs["timeout"] == 60
+        assert {"LINKREAD_API_TOKEN", "LINKREAD_ASR_TOKEN", "ANTHROPIC_API_KEY"}.isdisjoint(kwargs["env"])
+        answer = Path(cmd[cmd.index("--output-last-message") + 1])
+        assert answer.parent == Path(kwargs["cwd"]) and not list(answer.parent.iterdir())
+        answer.write_text(" Answer [[cue:0]]. \n", encoding="utf-8")
+        calls.append(answer.parent)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("linkread_desktop.ai.provider.subprocess.run", fake_run)
+    provider = CodexProvider(model="offline-model", reasoning_effort="xhigh")
+    assert provider.chat("Question?", timeout_seconds=60, capability=capability) == "Answer [[cue:0]]."
+    assert len(calls) == 1 and not calls[0].exists()
+
+
+@pytest.mark.parametrize("capability,web_failure,expected_calls", [
+    ("article", None, 1), ("web", None, 1), ("cli_tools", None, 1),
+    ("web", "exit", 2), ("web", "envelope", 2), ("web", "empty", 2), ("web", "malformed", 2),
+])
+def test_claude_chat_tool_controls_and_proxy_fallback(monkeypatch, capability, web_failure, expected_calls):
+    monkeypatch.setattr("linkread_desktop.ai.provider.shutil.which", lambda name: "/mock/" + name)
+    monkeypatch.setenv("LINKREAD_API_TOKEN", "secret")
+    monkeypatch.setenv("LINKREAD_ASR_TOKEN", "secret")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "anthropic-test")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        assert {"--json-schema", "--dangerously-skip-permissions"}.isdisjoint(cmd)
+        assert cmd[cmd.index("--output-format") + 1] == "json" and "--no-session-persistence" in cmd
+        assert cmd[cmd.index("--model") + 1] == "glm-5.3-flash[1m]"
+        assert cmd[cmd.index("--effort") + 1] == "high"
+        assert kwargs["env"]["ANTHROPIC_API_KEY"] == "anthropic-test"
+        assert {"LINKREAD_API_TOKEN", "LINKREAD_ASR_TOKEN"}.isdisjoint(kwargs["env"])
+        assert kwargs["input"] == "Question?" and 0 < kwargs["timeout"] <= 60
+        calls.append(Path(kwargs["cwd"]))
+        if capability == "cli_tools":
+            assert {"--bare", "--tools", "--disallowedTools", "--allowedTools"}.isdisjoint(cmd)
+            assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+        else:
+            assert cmd[:3] == ["claude", "--bare", "-p"]
+            assert cmd[cmd.index("--disallowedTools") + 1] == "mcp__*"
+            if capability == "web" and len(calls) == 1:
+                assert cmd[cmd.index("--tools") + 1] == "WebSearch,WebFetch"
+                assert cmd[cmd.index("--allowedTools") + 1] == "WebSearch,WebFetch"
+                assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+                if web_failure == "exit":
+                    return subprocess.CompletedProcess(cmd, 1, "", "private diagnostic")
+                if web_failure == "envelope":
+                    return subprocess.CompletedProcess(cmd, 0, '{"is_error": true}', "")
+                if web_failure == "empty":
+                    return subprocess.CompletedProcess(cmd, 0, '{"result": " "}', "")
+                if web_failure == "malformed":
+                    return subprocess.CompletedProcess(cmd, 0, "invalid envelope", "")
+            else:
+                assert cmd[cmd.index("--tools") + 1] == ""
+                assert "--allowedTools" not in cmd
+        return subprocess.CompletedProcess(cmd, 0, '{"result": " 一条鞭法。 "}', "")
+
+    monkeypatch.setattr("linkread_desktop.ai.provider.subprocess.run", fake_run)
+    provider = ClaudeProvider(model="glm-5.3-flash[1m]", reasoning_effort="high")
+    assert provider.chat("Question?", timeout_seconds=60, capability=capability) == "一条鞭法。"
+    assert len(calls) == expected_calls and len(set(calls)) == 1 and not calls[0].exists()
+
+
+@pytest.mark.parametrize("failure,code", [
+    (subprocess.TimeoutExpired("claude", 1), "model_timeout"),
+    (FileNotFoundError(), "dependency_missing"),
+])
+def test_claude_web_chat_does_not_retry_timeout_or_missing_binary(monkeypatch, failure, code):
+    monkeypatch.setattr("linkread_desktop.ai.provider.shutil.which", lambda name: "/mock/" + name)
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        raise failure
+
+    monkeypatch.setattr("linkread_desktop.ai.provider.subprocess.run", fake_run)
+    with pytest.raises(ProviderError) as error:
+        ClaudeProvider().chat("Question?", capability="web", timeout_seconds=1)
+    assert error.value.code == code and len(calls) == 1

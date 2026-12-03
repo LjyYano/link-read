@@ -43,7 +43,7 @@
 - ASR 默认关闭；仅在用户显式开启且确认没有可用字幕后转写。网络或权限错误、损坏字幕、受保护音源和任何未确认状态不得触发收费转写；使用独立 Token，不隐式复用聊天密钥。
 - 已提交云任务持久化任务 ID 并优先恢复，不重复提交；取消本地等待不等于取消云任务。
 - 模型调用、重新生成和补取简介仅由用户明确操作触发；阅读、导出和缓存重建使用已保存内容，不调用模型；重启后未完成任务须点击继续才执行。
-- LinkRead 运行时调用的 AI Provider：Codex CLI 使用 read-only sandbox；Claude Code 使用 bare 模式、API Key 并禁用工具。不得放宽限制。此规则不限制开发 LinkRead 的 Coding Agent 按授权修改项目文件。
+- 文章生成始终隔离：Codex CLI 使用 read-only sandbox 且不传入搜索参数，Claude Code 使用 bare 模式和 API Key 并禁用工具及 MCP，Antigravity 与 Copilot 禁用工具并拒绝已执行的工具调用。交互式文章问答默认只开放只读网页工具，仅文章模式禁用工具。用户主动开启后才可使用本机 CLI 配置的能力，且禁止跳过权限确认或沙箱的危险参数。此规则不限制开发 LinkRead 的 Coding Agent 按授权修改项目文件。
 - 模型请求与 ASR 使用各自的全局并发预算，不得在不同阶段重复放大；具体上限见 [生成性能](docs/generation-performance.md) 与 [ASR](docs/preview-and-asr.md)。
 
 ## 协作与许可

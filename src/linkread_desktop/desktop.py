@@ -1165,6 +1165,7 @@ def main() -> int:
                 folder, raw, note, extras, provider, payload.question, context=payload.context,
                 language=args.language, lock_dir=cache_dir, history=history, title=title,
                 credential=api_token if args.provider == "api" else None,
+                answer_mode=payload.answer_mode, use_cli_tools=payload.use_cli_tools,
             ))
         elif args.command == "update-article-details":
             _emit("article", **_update_article_details(library, args.article_id, json.loads(args.values),

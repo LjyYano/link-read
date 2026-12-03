@@ -181,6 +181,9 @@ async function checkIndex(page) {
   assert.deepEqual(await callLog(page, 'ask_article_chat'), [], 'rendering and suggestions make no model calls')
   await chat(page).getByRole('button', { name: archives.raw.suggestedQuestions[0], exact: true }).click()
   const answer = await verifyAnswer(page, 'raw', 1)
+  const [request] = await callLog(page, 'ask_article_chat')
+  assert.equal(request.answerMode, 'web')
+  assert.equal(request.useCliTools, false)
   assert.equal(await answer.locator('.chat-source-quote').textContent(), archives.raw.citations[1].quote)
 }
 
@@ -315,7 +318,7 @@ async function checkCancelRetry(page) {
   await openChat(page, 'rich')
   const pending = await heldRequest(page, 'rich', 'Wait for the storm survey.')
   const waiting = chat(page).locator('.chat-waiting')
-  await waiting.getByRole('status').getByText('Reading article and preparing answer…').waitFor()
+  await waiting.getByRole('status').getByText('Reading article and searching if needed…').waitFor()
   await waiting.getByText(/^\d+s$/).waitFor({ timeout: 5000 })
   assert.equal(await chat(page).getByRole('group', { name: 'AI answer' }).count(), 0)
   await waiting.getByRole('button', { name: 'Stop', exact: true }).click()
@@ -334,6 +337,86 @@ async function checkCancelRetry(page) {
   assert.notEqual(retry.requestId, failedRequest.requestId)
   assert.equal(await chat(page).getByRole('alert').count(), 0)
   assert.equal(await chat(page).getByRole('group', { name: 'Your question' }).count(), 1)
+}
+
+async function checkModesAndLinks(page) {
+  await openArticle(page, 'rich')
+  await openChat(page, 'rich')
+  const panel = chat(page)
+  const web = panel.getByRole('button', { name: 'Article + Web', exact: true })
+  const article = panel.getByRole('button', { name: 'Article only', exact: true })
+  const tools = panel.getByRole('button', { name: 'CLI tools', exact: true })
+  const scopeHint = panel.locator('.chat-composer-hint > :first-child')
+  const waiting = panel.locator('.chat-waiting').getByRole('status')
+  assert.equal(await web.getAttribute('aria-pressed'), 'true')
+  assert.equal(await article.getAttribute('aria-pressed'), 'false')
+  assert.equal(await tools.getAttribute('aria-pressed'), 'false')
+  assert.equal(await scopeHint.textContent(), 'Article + Web')
+  assert.match(await panel.locator('.chat-intro p').textContent(), /broader knowledge or web search/)
+
+  await article.click()
+  assert.equal(await article.getAttribute('aria-pressed'), 'true')
+  assert.equal(await tools.count(), 0)
+  assert.equal(await scopeHint.textContent(), 'Article only')
+  assert.match(await panel.locator('.chat-intro p').textContent(), /strictly from the saved article/)
+  await web.click()
+  await tools.press('Space')
+  assert.equal(await tools.getAttribute('aria-pressed'), 'true')
+  assert.equal(await scopeHint.textContent(), 'Article + Web · Local CLI tools enabled')
+  await tools.click()
+  assert.equal(await tools.getAttribute('aria-pressed'), 'false')
+  await tools.click()
+  assert.deepEqual(await callLog(page, 'ask_article_chat'), [], 'changing preferences does not submit a question')
+
+  const webRequest = await heldRequest(page, 'rich', 'Find background for the storm survey.')
+  await waiting.getByText('Running with local CLI capabilities…', { exact: true }).waitFor()
+  await article.click()
+  assert.equal(await tools.count(), 0)
+  assert.equal(await waiting.textContent(), 'Running with local CLI capabilities…')
+  await page.evaluate(id => window.conceptsChatFixture.release(id), webRequest)
+  const webAnswer = await verifyAnswer(page, 'rich', 1)
+  assert.equal(await webAnswer.locator('.chat-answer-mode').textContent(), 'CLI tools')
+  assert.equal(await webAnswer.getByRole('heading', { name: `${archives.rich.article.title} · Answer 1`, level: 4 }).count(), 1)
+  assert.equal(await webAnswer.locator('.chat-prose strong').textContent(), 'evidence')
+  assert.equal(await webAnswer.locator('button.chat-citation').textContent(), '[1]')
+  assert.equal(await webAnswer.locator('.chat-link').count(), 1)
+  assert.match(await webAnswer.locator('.chat-prose').textContent(), /\[unsafe reference\]\(javascript:alert\(1\)\)/)
+  const link = webAnswer.getByRole('button', { name: 'River restoration guide', exact: true })
+  const target = 'https://example.org/river-guide'
+  assert.equal(await link.getAttribute('title'), target)
+  const urls = page.frames().map(frame => frame.url())
+  await link.click()
+  assert.deepEqual(await callLog(page, 'open_external'), [{ url: target }])
+  assert.deepEqual(page.frames().map(frame => frame.url()), urls, 'the app and reader stay on their current URLs')
+
+  const articleRequest = await heldRequest(page, 'rich', 'Use the article to explain the storm survey.')
+  await waiting.getByText('Reading article and preparing answer…', { exact: true }).waitFor()
+  await page.evaluate(id => window.conceptsChatFixture.release(id), articleRequest)
+  const articleAnswer = await verifyAnswer(page, 'rich', 2)
+  assert.equal(await articleAnswer.locator('.chat-answer-mode').textContent(), 'Article only')
+  const requests = await callLog(page, 'ask_article_chat')
+  assert.deepEqual(requests.map(({ answerMode, useCliTools }) => [answerMode, useCliTools]), [['web', true], ['article', false]])
+
+  await page.reload()
+  await openArticle(page, 'rich')
+  await askButton(page).click()
+  assert.equal(await article.getAttribute('aria-pressed'), 'true')
+  assert.equal(await tools.count(), 0)
+  assert.equal(await (await verifyAnswer(page, 'rich', 1)).locator('.chat-answer-mode').textContent(), 'CLI tools')
+  await web.click()
+  assert.equal(await tools.getAttribute('aria-pressed'), 'true')
+
+  await page.evaluate(() => window.conceptsChatFixture.useApiProvider())
+  await page.reload()
+  await openArticle(page, 'rich')
+  await askButton(page).click()
+  assert.equal(await web.getAttribute('aria-pressed'), 'true')
+  assert.equal(await tools.count(), 0, 'the opted-in preference is unavailable with an API provider')
+  assert.equal(await scopeHint.textContent(), 'Article + Web')
+  await submit(page, 'Can the API answer in web mode?')
+  await verifyAnswer(page, 'rich', 3)
+  const [apiRequest] = await callLog(page, 'ask_article_chat')
+  assert.deepEqual([apiRequest.provider, apiRequest.answerMode, apiRequest.useCliTools], ['api', 'web', false])
 }
 
 async function checkIsolation(page) {
@@ -478,17 +561,38 @@ async function checkMatrix(page, theme, width, height) {
 
   const before = await frame.boundingBox()
   await openChat(page, 'rich')
+  if (width === 1060) {
+    const splitter = page.getByRole('separator', { name: 'Article Q&A width' })
+    await splitter.press('Home')
+    assert.equal(await splitter.getAttribute('aria-valuenow'), '320')
+  }
+  await chat(page).getByRole('button', { name: 'CLI tools', exact: true }).click()
   await chat(page).getByRole('button', { name: archives.rich.suggestedQuestions[0], exact: true }).click()
   const answer = await verifyAnswer(page, 'rich', 1)
   await answer.locator('button.chat-citation').click()
   await verifyJump(reader, 23, archives.rich.citations[23].quote)
   const chatChecks = { '.article-chat-panel': 4.5, '.chat-header': 0, '.chat-thread': 0, '.chat-composer': 0,
-    '.chat-prose': 4.5, '.chat-source-quote': 4.5, '.chat-source .chat-timestamp': 4.5, '.chat-prose .chat-citation': 4.5 }
+    '.chat-prose': 4.5, '.chat-answer-heading': 4.5, '.chat-link': 4.5, '.chat-answer-mode': 4.5,
+    '.chat-source-quote': 4.5, '.chat-source .chat-timestamp': 4.5, '.chat-prose .chat-citation': 4.5,
+    '.chat-input': 0, '.chat-mode-bar': 0, '.chat-scope button:first-child': 4.5, '.chat-scope button:last-child': 4.5,
+    '.chat-cli-tools': 4.5, '.chat-composer-hint > :first-child': 4.5, '.chat-composer-hint > :last-child': 4.5 }
   const layout = await page.evaluate(measureLayout, Object.keys(chatChecks))
   assertLayout(layout, chatChecks)
   // Hanging punctuation can extend past the line box while staying within the reader margins.
   assertLayout(await frameHandle.evaluate(measureLayout, ['.main']), { '.main': 4.5 })
   const panel = layout.elements['.article-chat-panel']
+  const { '.chat-input': input, '.chat-mode-bar': modes, '.chat-scope button:first-child': web,
+    '.chat-scope button:last-child': article, '.chat-cli-tools': tools,
+    '.chat-composer-hint > :first-child': scopeHint, '.chat-composer-hint > :last-child': shortcut } = layout.elements
+  assert.ok(input.bottom <= modes.top + 1 && modes.bottom <= scopeHint.top + 1 && modes.bottom <= shortcut.top + 1,
+    'composer input, mode buttons, and hints have separate space')
+  for (const button of [web, article, tools]) {
+    assert.ok(button.left >= modes.left - 1 && button.right <= modes.right + 1 && button.height === 26,
+      `mode button fits its row: ${JSON.stringify(button)}`)
+  }
+  assert.ok(web.top === article.top && article.top === tools.top
+    && web.right <= article.left + 1 && article.right <= tools.left + 1, 'mode buttons fit on one line')
+  assert.ok(scopeHint.right <= shortcut.left + 1, 'scope and keyboard hints do not overlap')
   const resized = await frame.boundingBox()
   assert.ok(layout.elements['.chat-header'].bottom <= layout.elements['.chat-thread'].top + 1)
   assert.ok(layout.elements['.chat-thread'].bottom <= layout.elements['.chat-composer'].top + 1)
@@ -511,6 +615,7 @@ try {
   await run('Keyword Q&A, follow-up and citation jump', checkConceptAndFollowUp)
   await run('Selection Ask AI, Explain and Escape', checkSelection)
   await run('Honest waiting, cancellation and failure retry', checkCancelRetry)
+  await run('Article scope, opt-in CLI tools, persistence and safe external links', checkModesAndLinks)
   await run('Pending requests and persisted history stay with their article', checkIsolation)
   await run('⌘J, layered Escape and preserved reading position', checkEscape)
   for (const theme of ['light', 'dark', 'sepia']) {

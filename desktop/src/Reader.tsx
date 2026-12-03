@@ -23,7 +23,7 @@ type Menu = "export" | "more"
 type PreparedReader = { status: "loading" } | { status: "ready"; revision: string; readingKey: string; shownotes: boolean }
   | { status: "error"; message: string }
 type ShownotesRefresh = { status: "idle" | "loading" | "empty" } | { status: "error"; message: string }
-type ReaderChat = Omit<ArticleChatPanelProps, "focusRequest" | "onClose" | "onJumpCitation" | "onJumpCue"> & {
+type ReaderChat = Omit<ArticleChatPanelProps, "focusRequest" | "onClose" | "onJumpCitation" | "onJumpCue" | "onOpenExternal"> & {
   open: boolean
   width: number
   onOpenChange: (open: boolean) => void
@@ -149,6 +149,11 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   function onJumpCitation(citation: ArticleChatCitation) {
     jumpToCue(citation.startSegmentIndex, citation.endSegmentIndex)
   }
+
+  const openExternalLink = useCallback((url: string) => {
+    setError("")
+    openExternal(url).catch(error => setError(String(error)))
+  }, [])
 
   function closeMenu() {
     setMenu(undefined)
@@ -355,8 +360,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         openVideo(event.data.linkReadVideo).catch(error => setError(String(error)))
       }
       if (typeof event.data?.linkReadExternal === "string") {
-        setError("")
-        openExternal(event.data.linkReadExternal).catch(error => setError(String(error)))
+        openExternalLink(event.data.linkReadExternal)
       }
       if (event.data?.linkReadRefreshShownotes === true && !isPreview) void prepare(true)
       if (chat && !isPreview && !readerShortcutsBlocked()) {
@@ -398,7 +402,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
     }
     window.addEventListener("message", handleFrameMessage)
     return () => window.removeEventListener("message", handleFrameMessage)
-  }, [onBack, prepare, isPreview, onNavigationStart, onThemeChange, onReadingChange, onOpenReadingSettings, onToggleFocusMode, chat, chatOpen, prepared.status])
+  }, [onBack, prepare, isPreview, onNavigationStart, onThemeChange, onReadingChange, onOpenReadingSettings, onToggleFocusMode, chat, chatOpen, prepared.status, openExternalLink])
 
   useEffect(() => {
     if (!menu) return
@@ -636,7 +640,8 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         {chatOpen && chat && dockedChatWidth && <>
           <button type="button" className="chat-drawer-scrim" tabIndex={-1} aria-label={tr("Close article Q&A")} onClick={closeChat} />
           <LibrarySplitter chat={{ maximum: chatMaximum }} width={dockedChatWidth} onResize={chat.onResize} />
-          <ArticleChatPanel {...chat} focusRequest={chatFocusRequest} onClose={closeChat} onJumpCue={jumpToCue} onJumpCitation={onJumpCitation} />
+          <ArticleChatPanel {...chat} focusRequest={chatFocusRequest} onClose={closeChat} onJumpCue={jumpToCue}
+            onJumpCitation={onJumpCitation} onOpenExternal={openExternalLink} />
         </>}
       </div>
       {confirmDeleteOpen && onDelete && (

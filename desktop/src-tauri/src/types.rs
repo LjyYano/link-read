@@ -207,6 +207,13 @@ pub enum ArticleChatContextMode {
     Windowed,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArticleChatMode {
+    Web,
+    Article,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
 pub struct ArticleChatMessage {
@@ -220,6 +227,10 @@ pub struct ArticleChatMessage {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub context_mode: Option<ArticleChatContextMode>,
+    #[serde(default, alias = "answerMode", skip_serializing_if = "Option::is_none")]
+    pub answer_mode: Option<ArticleChatMode>,
+    #[serde(default, alias = "usedCliTools", skip_serializing_if = "Option::is_none")]
+    pub used_cli_tools: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]

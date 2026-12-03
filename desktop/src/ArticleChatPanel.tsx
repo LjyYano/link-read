@@ -1,6 +1,6 @@
-import { ArrowRight, ArrowUp, Check, CircleAlert, Copy, LoaderCircle, Square, Trash2, X } from "lucide-react"
+import { ArrowRight, ArrowUp, Check, CircleAlert, Copy, FileText, Globe, LoaderCircle, Square, Trash2, Wrench, X } from "lucide-react"
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { providerNames, type ArticleChatCitation, type ArticleChatContext, type ArticleChatMessage } from "./api"
+import { providerNames, type ArticleChatCitation, type ArticleChatContext, type ArticleChatMessage, type ArticleChatMode } from "./api"
 import { isProvider } from "./aiTools"
 import { parseChatAnswer, type AnswerInline, type ArticleChatSession, type PendingArticleChat } from "./articleChatState"
 import { ConfirmDialog } from "./ConfirmDialog"
@@ -11,9 +11,14 @@ import "./article-chat.css"
 export type ArticleChatPanelProps = {
   session: ArticleChatSession
   configuration: ArticleChatConfiguration
+  answerMode: ArticleChatMode
+  useCliTools: boolean
   focusRequest: number
   onClose: () => void
   onOpenAiSettings: () => void
+  onChangeAnswerMode: (mode: ArticleChatMode) => void
+  onToggleUseCliTools: () => void
+  onOpenExternal: (url: string) => void
   onDraft: (text: string) => void
   onAttach: (context: ArticleChatContext | null, draft?: string) => void
   onAsk: (question: string, context: ArticleChatContext | null) => Promise<void>
@@ -62,29 +67,32 @@ function UserQuestion({ question, context, onJumpCue }: {
   </div>
 }
 
-function renderInline(nodes: AnswerInline[], onJumpCitation: ArticleChatPanelProps["onJumpCitation"]): ReactNode {
+type AnswerActions = Pick<ArticleChatPanelProps, "onJumpCitation" | "onOpenExternal">
+
+function renderInline(nodes: AnswerInline[], actions: AnswerActions): ReactNode {
   return nodes.map((node, index) => {
     switch (node.type) {
       case "text": return <Fragment key={index}>{node.text}</Fragment>
       case "code": return <code key={index}>{node.text}</code>
-      case "bold": return <strong key={index}>{renderInline(node.children, onJumpCitation)}</strong>
+      case "bold": return <strong key={index}>{renderInline(node.children, actions)}</strong>
+      case "link": return <button type="button" key={index} className="chat-link" title={node.url}
+        onClick={() => actions.onOpenExternal(node.url)}>{node.label}</button>
       case "citation": {
         const { citation } = node
         const quote = Array.from(citation.quote)
         const excerpt = quote.slice(0, 180).join("") + (quote.length > 180 ? "…" : "")
         return <button type="button" key={index} className="chat-citation" title={`${citation.timeLabel} · ${excerpt}`}
           aria-label={tr("Jump to source {0} at {1}", citation.id, citation.timeLabel)}
-          onClick={() => onJumpCitation(citation)}>[{citation.id}]</button>
+          onClick={() => actions.onJumpCitation(citation)}>[{citation.id}]</button>
       }
     }
   })
 }
 
-function AssistantAnswer({ message, onJumpCitation, followUps, canAsk, onFollowUp }: {
+function AssistantAnswer({ message, followUps, canAsk, onFollowUp, ...actions }: AnswerActions & {
   message: ArticleChatMessage
   followUps: string[]
   canAsk: boolean
-  onJumpCitation: ArticleChatPanelProps["onJumpCitation"]
   onFollowUp: (question: string) => void
 }) {
   const blocks = useMemo(() => parseChatAnswer(message.content, message.citations), [message.content, message.citations])
@@ -93,6 +101,7 @@ function AssistantAnswer({ message, onJumpCitation, followUps, canAsk, onFollowU
   useEffect(() => () => window.clearTimeout(copyTimer.current), [])
   const provider = isProvider(message.provider) ? providerNames[message.provider] : message.provider
   const model = [provider, message.model].filter(Boolean).join(" · ")
+  const modeLabel = message.answerMode === "article" ? tr("Article only") : message.usedCliTools ? tr("CLI tools") : ""
 
   async function copyAnswer() {
     try {
@@ -108,15 +117,16 @@ function AssistantAnswer({ message, onJumpCitation, followUps, canAsk, onFollowU
   return <div className="chat-answer" role="group" aria-label={tr("AI answer")}>
     <div className="chat-prose">
       {blocks.map((block, index) => {
-        if (block.type === "paragraph") return <p key={index}>{renderInline(block.children, onJumpCitation)}</p>
-        const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item, onJumpCitation)}</li>)
+        if (block.type === "paragraph") return <p key={index}>{renderInline(block.children, actions)}</p>
+        if (block.type === "heading") return <h4 key={index} className="chat-answer-heading">{renderInline(block.children, actions)}</h4>
+        const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item, actions)}</li>)
         return block.ordered ? <ol key={index} start={block.start}>{items}</ol> : <ul key={index}>{items}</ul>
       })}
     </div>
     {message.citations.length > 0 && <div className="chat-sources">
       <h3>{tr("Sources")}</h3>
       <ul>{message.citations.map(citation => <li key={citation.id}>
-        <button type="button" className="chat-source" onClick={() => onJumpCitation(citation)}>
+        <button type="button" className="chat-source" onClick={() => actions.onJumpCitation(citation)}>
           <span className="chat-source-meta">
             <span className="chat-citation" aria-hidden="true">[{citation.id}]</span>
             <span className="chat-timestamp">{citation.timeLabel}</span>
@@ -132,6 +142,7 @@ function AssistantAnswer({ message, onJumpCitation, followUps, canAsk, onFollowU
         {copyState === "copied" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
         {copyState === "copied" ? tr("Copied") : tr("Copy answer")}
       </button>
+      {modeLabel && <span className="chat-answer-mode">{modeLabel}</span>}
       {model && <span className="chat-truncate" title={model}>{model}</span>}
     </div>
     {copyState !== "idle" && <p className={copyState === "error" ? "chat-inline-error" : "chat-sr-only"} role="status">
@@ -152,10 +163,14 @@ function Waiting({ pending, stopping, onStop }: { pending: PendingArticleChat; s
     return () => window.clearInterval(timer)
   }, [pending.requestId])
   const seconds = Math.floor((now - pending.startedAt) / 1000)
+  const status = stopping ? tr("Stopping…")
+    : pending.answerMode === "article" ? tr("Reading article and preparing answer…")
+    : pending.usedCliTools ? tr("Running with local CLI capabilities…")
+    : tr("Reading article and searching if needed…")
   return <div className="chat-waiting">
     <LoaderCircle size={16} className="spin" aria-hidden="true" />
     <div className="chat-waiting-copy">
-      <p role="status">{stopping ? tr("Stopping…") : tr("Reading article and preparing answer…")}</p>
+      <p role="status">{status}</p>
       <div className="chat-waiting-meta">
         {pending.toolLabel && <span className="chat-truncate" title={pending.toolLabel}>{pending.toolLabel}</span>}
         {seconds >= 2 && <span className="chat-timestamp">{tr("{0}s", new Intl.NumberFormat(locale()).format(seconds))}</span>}
@@ -165,8 +180,9 @@ function Waiting({ pending, stopping, onStop }: { pending: PendingArticleChat; s
   </div>
 }
 
-export function ArticleChatPanel({ session, configuration, focusRequest, onClose, onOpenAiSettings, onDraft, onAttach,
-  onAsk, onStop, onClear, onReload, onJumpCue, onJumpCitation }: ArticleChatPanelProps) {
+export function ArticleChatPanel({ session, configuration, answerMode, useCliTools, focusRequest, onClose, onOpenAiSettings,
+  onChangeAnswerMode, onToggleUseCliTools, onOpenExternal, onDraft, onAttach, onAsk, onStop, onClear, onReload,
+  onJumpCue, onJumpCitation }: ArticleChatPanelProps) {
   const composer = useRef<HTMLTextAreaElement>(null)
   const thread = useRef<HTMLDivElement>(null)
   const keepLatest = useRef(true)
@@ -177,6 +193,10 @@ export function ArticleChatPanel({ session, configuration, focusRequest, onClose
   const { messages, pending, draft, attachedContext, lastFailed, error, loadError, status } = session
   const { toolWarning, ready } = configuration
   const toolLabel = articleChatToolLabel(configuration)
+  const showCliTools = answerMode === "web" && configuration.provider !== "api"
+  const composerHint = !ready ? tr("Checking AI settings…")
+    : answerMode === "article" ? (locale() === "zh-CN" ? tr("Grounded in this article") : tr("Article only"))
+    : showCliTools && useCliTools ? tr("Article + Web · Local CLI tools enabled") : tr("Article + Web")
   const canAsk = ready && !toolWarning && !pending && !confirmClear
   const questionTooLong = Array.from(draft.trim()).length > 4000
   const canSend = Boolean(canAsk && draft.trim() && !questionTooLong)
@@ -248,7 +268,9 @@ export function ArticleChatPanel({ session, configuration, focusRequest, onClose
     }}>
       {status === "ready" && !messages.length && !pending && !lastFailed && <div className="chat-intro">
         <h3>{tr("Ask anything about this article")}</h3>
-        <p>{tr("Answers draw on the saved article and link to the original transcript.")}</p>
+        <p>{answerMode === "article"
+          ? tr("Answers strictly from the saved article and links back to the original transcript.")
+          : tr("References the saved article with verified citations, and can draw on broader knowledge or web search.")}</p>
       </div>}
       {toolWarning && <div className="chat-alert chat-configuration" role="status">
         <CircleAlert size={15} aria-hidden="true" />
@@ -273,7 +295,7 @@ export function ArticleChatPanel({ session, configuration, focusRequest, onClose
       {messages.map(message => message.role === "user"
         ? <UserQuestion key={message.id} question={message.content} context={message.context} onJumpCue={onJumpCue} />
         : <AssistantAnswer key={message.id} message={message} canAsk={Boolean(canAsk)} onJumpCitation={onJumpCitation}
-          followUps={message === latestAnswer ? message.followUps : []} onFollowUp={ask} />)}
+          onOpenExternal={onOpenExternal} followUps={message === latestAnswer ? message.followUps : []} onFollowUp={ask} />)}
       {pending && <>
         <UserQuestion question={pending.question} context={pending.context} onJumpCue={onJumpCue} />
         <Waiting pending={pending} stopping={stopping} onStop={() => void stop()} />
@@ -319,9 +341,23 @@ export function ArticleChatPanel({ session, configuration, focusRequest, onClose
           : <button type="submit" className="chat-send" aria-label={tr("Send")} title={tr("Send")} disabled={!canSend}>
             <ArrowUp size={17} aria-hidden="true" /></button>}
       </div>
+      <div className="chat-mode-bar">
+        <div className="chat-scope" role="group" aria-label={tr("Answer scope")}>
+          <button type="button" aria-pressed={answerMode === "web"} onClick={() => onChangeAnswerMode("web")}>
+            <Globe size={13} aria-hidden="true" />{tr("Article + Web")}
+          </button>
+          <button type="button" aria-pressed={answerMode === "article"} onClick={() => onChangeAnswerMode("article")}>
+            <FileText size={13} aria-hidden="true" />{tr("Article only")}
+          </button>
+        </div>
+        {showCliTools && <button type="button" className="chat-cli-tools" aria-pressed={useCliTools} onClick={onToggleUseCliTools}
+          title={tr("Allow Q&A to use your locally configured CLI tools and MCP servers (article generation stays sandboxed)")}>
+          <Wrench size={13} aria-hidden="true" />{tr("CLI tools")}
+        </button>}
+      </div>
       {questionTooLong && <p className="chat-inline-error" role="status">{tr("Enter a question with 1 to 4000 characters")}</p>}
       <div className="chat-composer-hint">
-        <span className="chat-truncate">{ready ? tr("Grounded in this article") : !toolWarning ? tr("Checking AI settings…") : null}</span>
+        <span>{composerHint}</span>
         <span title={tr("Shift+Enter for a new line")}>{tr("Enter to send")}</span>
       </div>
     </form>

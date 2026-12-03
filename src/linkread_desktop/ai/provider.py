@@ -6,12 +6,14 @@ tools are wired up by `agent_cli` against the same registry manifest.
 """
 
 import json
+from math import ceil
 import os
 import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Protocol
+import time
+from typing import Literal, Protocol
 
 from ..errors import LinkReadError
 from .tools import tool_ids
@@ -32,6 +34,7 @@ _CLAUDE_SETTINGS_ENV_ALLOWLIST = (
 _MAX_CLAUDE_SETTINGS_BYTES = 4 * 1024 * 1024
 CODEX_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
 CLAUDE_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+ChatCapability = Literal["article", "web", "cli_tools"]
 
 
 def _claude_settings_env() -> dict[str, str]:
@@ -94,7 +97,7 @@ def _subprocess_env(*, keep_anthropic: bool) -> dict[str, str]:
 
 
 class ProviderError(LinkReadError):
-    """A model provider could not return a valid JSON response."""
+    """A model provider could not return a usable response."""
     default_code = "model_failed"
     default_retryable = True
     default_action = "retry"
@@ -104,6 +107,10 @@ class StructuredProvider(Protocol):
     name: str
 
     def generate(self, prompt: str, schema: dict, *, timeout_seconds: int) -> dict: ...
+
+
+class ChatProvider(StructuredProvider, Protocol):
+    def chat(self, prompt: str, *, timeout_seconds: int, capability: ChatCapability = "article") -> str: ...
 
 
 def schema_system_prompt(prompt: str, schema: dict) -> str:
@@ -195,6 +202,41 @@ class CodexProvider:
                 raise ProviderError("Codex did not write the structured result file. Check the CLI version")
             return _json_object(answer_file.read_text(encoding="utf-8"), self.name)
 
+    def chat(self, prompt: str, *, timeout_seconds: int, capability: ChatCapability = "article",
+             reasoning_effort: str | None = None) -> str:
+        if not shutil.which(self.executable):
+            raise ProviderError("Could not find codex. Install the Codex CLI and sign in", code="dependency_missing", retryable=False, action="setup")
+        with TemporaryDirectory(prefix="linkread-codex-") as directory:
+            answer_file = Path(directory) / "answer.txt"
+            cmd = [self.executable]
+            if capability != "article":
+                cmd.append("--search")
+            cmd.extend(["exec", "--sandbox", "read-only", "--skip-git-repo-check",
+                        "--output-last-message", str(answer_file)])
+            if capability != "cli_tools":
+                # Keep the user's model and routing settings while disabling local execution features.
+                cmd.extend(["--ignore-rules", "--disable", "shell_tool",
+                            "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins",
+                            "--disable", "hooks", "--disable", "skill_mcp_dependency_install",
+                            "-c", 'approval_policy="never"'])
+            if capability == "article":
+                cmd.extend(["-c", 'web_search="disabled"'])
+            if self.model:
+                cmd.extend(["--model", self.model])
+            effective_effort = reasoning_effort if reasoning_effort is not None else self.reasoning_effort
+            if effective_effort in CODEX_REASONING_EFFORTS:
+                cmd.extend(["-c", f'model_reasoning_effort="{effective_effort}"'])
+            proc = _process([*cmd, "-"], prompt, cwd=directory, timeout_seconds=timeout_seconds, keep_anthropic=False)
+            if proc.returncode:
+                raise _failure(self.name, proc)
+            try:
+                answer = answer_file.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                answer = ""
+            if not answer:
+                raise ProviderError("Codex did not return a text answer. Check the CLI version", code="model_output_invalid")
+            return answer
+
 
 class ClaudeProvider:
     name = "claude"
@@ -231,10 +273,58 @@ class ClaudeProvider:
                 raise ProviderError("Claude did not return structured_output; a Claude Code version that supports --json-schema is required")
             return result
 
+    def chat(self, prompt: str, *, timeout_seconds: int, capability: ChatCapability = "article",
+             reasoning_effort: str | None = None) -> str:
+        if not shutil.which(self.executable):
+            raise ProviderError("Could not find claude. Install Claude Code and use a compliant API Key configuration", code="dependency_missing", retryable=False, action="setup")
+        options = ["--no-session-persistence"]
+        if self.model:
+            options.extend(["--model", self.model])
+        effective_effort = reasoning_effort if reasoning_effort is not None else self.reasoning_effort
+        if effective_effort in CLAUDE_REASONING_EFFORTS:
+            options.extend(["--effort", effective_effort])
+        bare = [self.executable, "--bare", "-p", "--output-format", "json"]
+        no_tools = [*bare, "--tools", "", "--disallowedTools", "mcp__*"]
+        with TemporaryDirectory(prefix="linkread-claude-") as directory:
+            def run(cmd: list[str], remaining: int) -> str:
+                proc = _process([*cmd, *options], prompt, cwd=directory,
+                                timeout_seconds=remaining, keep_anthropic=True)
+                return self._chat_result(proc)
+
+            if capability == "cli_tools":
+                return run([self.executable, "-p", "--output-format", "json", "--permission-mode", "dontAsk"],
+                           timeout_seconds)
+            if capability == "web":
+                deadline = time.monotonic() + timeout_seconds
+                web_tools = "WebSearch,WebFetch"
+                cmd = [*bare, "--tools", web_tools, "--allowedTools", web_tools,
+                       "--disallowedTools", "mcp__*", "--permission-mode", "dontAsk"]
+                try:
+                    return run(cmd, timeout_seconds)
+                except ProviderError as exc:
+                    if exc.code not in ("provider_exit", "model_output_invalid"):
+                        raise
+                # Some Anthropic-compatible proxies reject built-in tool definitions.
+                timeout_seconds = ceil(deadline - time.monotonic())
+                if timeout_seconds <= 0:
+                    raise ProviderError("The Claude call timed out", code="model_timeout")
+            return run(no_tools, timeout_seconds)
+
+    def _chat_result(self, proc: subprocess.CompletedProcess[str]) -> str:
+        if proc.returncode:
+            raise _failure(self.name, proc)
+        envelope = _json_object(proc.stdout, self.name)
+        if envelope.get("is_error"):
+            raise ProviderError("Claude returned an error and produced no text answer", code="provider_exit")
+        result = envelope.get("result")
+        if not isinstance(result, str) or not result.strip():
+            raise ProviderError("Claude did not return a text answer. Check the CLI version", code="model_output_invalid")
+        return result.strip()
+
 
 def make_provider(name: str, *, model: str | None = None, executable: str | None = None,
                   base_url: str | None = None, token: str | None = None,
-                  reasoning_effort: str | None = None) -> StructuredProvider:
+                  reasoning_effort: str | None = None) -> ChatProvider:
     if name == "codex":
         return CodexProvider(model=model, executable=executable or name, reasoning_effort=reasoning_effort)
     if name == "claude":

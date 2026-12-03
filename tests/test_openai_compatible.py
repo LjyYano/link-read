@@ -53,6 +53,44 @@ def test_api_chat_completions_schema_and_secret_not_logged(monkeypatch):
     assert "private-token" not in repr(result)
 
 
+@pytest.mark.parametrize("capability", ["article", "web", "cli_tools"])
+def test_api_chat_uses_standard_text_completion(monkeypatch, capability):
+    seen = {}
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"choices": [{"message": {"content": "  Water [[cue:1]].  "}}]}
+
+    def fake_post(url, **kwargs):
+        seen.update(url=url, **kwargs)
+        return Response()
+
+    monkeypatch.setattr("linkread_desktop.ai.openai_compatible.requests.post", fake_post)
+    api = OpenAICompatibleProvider(base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                                   model="offline-model", token="private-token")
+    assert api.chat("Question?", timeout_seconds=25, capability=capability) == "Water [[cue:1]]."
+    assert seen["url"].endswith("/v1/chat/completions")
+    assert seen["json"]["messages"] == [{"role": "user", "content": "Question?"}]
+    assert seen["json"]["model"] == "offline-model"
+    assert {"response_format", "tools"}.isdisjoint(seen["json"])
+    assert seen["allow_redirects"] is False and seen["timeout"] == (15, 25)
+
+
+def test_api_text_chat_honors_cancellation_before_sending(monkeypatch):
+    from threading import Event
+
+    cancel = Event()
+    cancel.set()
+    monkeypatch.setattr("linkread_desktop.ai.openai_compatible.requests.post",
+                        lambda *_args, **_kwargs: pytest.fail("Cancelled chat sent an HTTP request"))
+    api = OpenAICompatibleProvider(base_url="http://127.0.0.1:8000/v1", model="offline-model", token="")
+    with pytest.raises(ProviderError) as error:
+        api.chat("Question?", timeout_seconds=5, cancel=cancel)
+    assert error.value.code == "cancelled"
+
+
 @pytest.mark.parametrize("status,expected", [
     (302, "redirect"), (401, "Token"), (403, "permission"), (429, "quota"), (503, "503"),
 ])

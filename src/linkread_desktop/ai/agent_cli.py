@@ -1,4 +1,4 @@
-"""Run local AI CLIs as non-interactive, structured-output providers."""
+"""Run local AI CLIs as non-interactive generation and chat providers."""
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -14,10 +14,11 @@ import subprocess
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Condition, RLock
 import time
+from typing import TypeVar
 from uuid import uuid4
 
 from .provider import (
-    ProviderError, _failure, _subprocess_env, _validated_cli_model, _validated_effort,
+    ChatCapability, ProviderError, _failure, _subprocess_env, _validated_cli_model, _validated_effort,
     schema_system_prompt,
 )
 from .tools import tool
@@ -71,10 +72,11 @@ class CliCall:
     work: Path
     executable: str
     prompt: str
-    schema_file: Path
+    schema_file: Path | None
     model: str | None
     effort: str | None
     timeout_seconds: int
+    capability: ChatCapability = "article"
     stdout: str = ""
     stderr_tail: str = ""
     child_env: dict[str, str] = field(default_factory=dict)
@@ -83,6 +85,7 @@ class CliCall:
 
 
 Failure = tuple[tuple[str, ...], str, str]
+_Result = TypeVar("_Result")
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,7 @@ class CliSpec:
     tool_id: str
     build: Callable[[CliCall], list[str]]
     parse: Callable[[CliCall], dict]
+    parse_chat: Callable[[CliCall], str]
     stdin: Callable[[CliCall], str] = lambda call: call.prompt
     env: Callable[[CliCall], dict[str, str]] = lambda call: {}
     env_remove: tuple[str, ...] = ()
@@ -205,18 +209,30 @@ class AgentCliProvider:
         self.reasoning_effort = _validated_effort(reasoning_effort, frozenset(info.efforts))
 
     def generate(self, prompt: str, schema: dict, *, timeout_seconds: int) -> dict:
+        return self._invoke(prompt, schema, self.spec.parse, timeout_seconds=timeout_seconds, capability="article")
+
+    def chat(self, prompt: str, *, timeout_seconds: int, capability: ChatCapability = "article") -> str:
+        return self._invoke(prompt, None, self.spec.parse_chat, timeout_seconds=timeout_seconds, capability=capability)
+
+    def _invoke(self, prompt: str, schema: dict | None, parse: Callable[[CliCall], _Result], *,
+                timeout_seconds: int, capability: ChatCapability) -> _Result:
         spec = self.spec
         executable = shutil.which(self.executable)
         if not executable:
             raise ProviderError(f"Could not find {spec.label}. Install {spec.label} and sign in",
                                 code="dependency_missing", retryable=False, action="setup")
         with _private_workspace(self.name) as work:
-            schema_file = work / "schema.json"
-            schema_file.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
-            call = CliCall(work, os.path.abspath(executable), f"{schema_system_prompt(prompt, schema)}\n\n{prompt}",
-                           schema_file, self.model, self.reasoning_effort, timeout_seconds)
+            schema_file = None
+            if schema is not None:
+                schema_file = work / "schema.json"
+                schema_file.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+                prompt = f"{schema_system_prompt(prompt, schema)}\n\n{prompt}"
+            call = CliCall(work, os.path.abspath(executable), prompt, schema_file, self.model,
+                           self.reasoning_effort, timeout_seconds, capability)
             env = _subprocess_env(keep_anthropic=False)
             for key in tuple(env):
+                if capability == "cli_tools" and key == "COPILOT_SKILLS_DIRS":
+                    continue
                 if key.startswith("ANTHROPIC_") or key in spec.env_remove:
                     del env[key]
             call.child_env = {**env, **spec.env(call)}
@@ -231,7 +247,7 @@ class AgentCliProvider:
                     if error:
                         raise error
                     raise _failure(spec.label, subprocess.CompletedProcess([], status))
-                return spec.parse(call)
+                return parse(call)
             finally:
                 if spec.cleanup:
                     try:
@@ -251,9 +267,17 @@ def _antigravity_args(call: CliCall) -> list[str]:
         },
     }
     args = ["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
-            "--print-timeout", f"{call.timeout_seconds}s", "--settings", json.dumps(settings, separators=(",", ":")),
-            "--log-file", str(call.work / "agy.log"),
-            "--json-schema", str(call.schema_file)]
+            "--print-timeout", f"{call.timeout_seconds}s"]
+    if call.capability == "cli_tools":
+        args.append("--sandbox")
+    else:
+        if call.capability == "web":
+            settings["toolPermission"] = "request-review"
+            settings["permissions"]["deny"].remove("read_url(*)")
+        args += ["--settings", json.dumps(settings, separators=(",", ":"))]
+    args += ["--log-file", str(call.work / "agy.log")]
+    if call.schema_file is not None:
+        args += ["--json-schema", str(call.schema_file)]
     if call.model:
         args += ["--model", call.model]
     if call.effort:
@@ -261,7 +285,7 @@ def _antigravity_args(call: CliCall) -> list[str]:
     return args
 
 
-def _parse_antigravity(call: CliCall) -> dict:
+def _antigravity_result(call: CliCall) -> dict:
     result = {}
     for event in _events(call, "Antigravity"):
         kind = event.get("event")
@@ -269,7 +293,7 @@ def _parse_antigravity(call: CliCall) -> dict:
             step = event.get("step_update", event)
             if not isinstance(step, dict):
                 raise _invalid("Antigravity")
-            if step.get("step_type") == "tool" and step.get("state") == "DONE":
+            if call.capability == "article" and step.get("step_type") == "tool" and step.get("state") == "DONE":
                 raise _tool_executed("Antigravity")
         elif kind == "result":
             result = event.get("result", event)
@@ -277,6 +301,11 @@ def _parse_antigravity(call: CliCall) -> dict:
         raise _invalid("Antigravity")
     if result.get("status") != "SUCCESS":
         raise _known_failure(ANTIGRAVITY, call.stderr_tail, json.dumps(result)) or ProviderError("The Antigravity model call failed")
+    return result
+
+
+def _parse_antigravity(call: CliCall) -> dict:
+    result = _antigravity_result(call)
     if isinstance(result.get("structured_output"), dict):
         return result["structured_output"]
     response = result.get("response")
@@ -285,8 +314,15 @@ def _parse_antigravity(call: CliCall) -> dict:
     raise _invalid("Antigravity")
 
 
+def _parse_antigravity_chat(call: CliCall) -> str:
+    response = _antigravity_result(call).get("response")
+    if not isinstance(response, str) or not response.strip():
+        raise _invalid("Antigravity")
+    return response.strip()
+
+
 ANTIGRAVITY = CliSpec(
-    "antigravity", _antigravity_args, _parse_antigravity,
+    "antigravity", _antigravity_args, _parse_antigravity, _parse_antigravity_chat,
     stdin=lambda call: json.dumps({"event": "user", "message": {"content": call.prompt}}, ensure_ascii=False) + "\n",
     failures=(
         (("login", "not authenticated", "unauthorized"), "Antigravity is not signed in or the sign-in expired. Run agy in a terminal to sign in", "authentication_missing"),
@@ -298,10 +334,17 @@ ANTIGRAVITY = CliSpec(
 
 def _copilot_args(call: CliCall) -> list[str]:
     call.session_id = str(uuid4())
-    args = ["--output-format", "json", "--stream", "off", "--no-auto-update", "--disallow-temp-dir",
-            "--available-tools", "linkread-no-tools", "--deny-tool", "shell", "write", "read", "memory", "url",
-            "--disable-builtin-mcps", "--no-custom-instructions", "--no-experimental", "--no-ask-user",
-            "--sync-session=off", "--session-id", call.session_id]
+    args = ["--output-format", "json", "--stream", "off", "--no-auto-update"]
+    if call.capability != "cli_tools":
+        args += ["--disallow-temp-dir", "--available-tools"]
+        args += ["linkread-no-tools"] if call.capability == "article" else ["web_fetch", "web_search"]
+        args += ["--deny-tool", "shell", "write", "read", "memory"]
+        if call.capability == "article":
+            args.append("url")
+        else:
+            args += ["--allow-tool", "url"]
+        args += ["--disable-builtin-mcps", "--no-custom-instructions", "--no-experimental"]
+    args += ["--no-ask-user", "--sync-session=off", "--session-id", call.session_id]
     if call.model:
         args += ["--model", call.model]
     if call.effort:
@@ -309,19 +352,31 @@ def _copilot_args(call: CliCall) -> list[str]:
     return args
 
 
-def _parse_copilot(call: CliCall) -> dict:
+def _copilot_response(call: CliCall) -> str:
     result = ""
     for event in _events(call, "GitHub Copilot"):
         data = event.get("data", event)
         if not isinstance(data, dict):
             raise _invalid("GitHub Copilot")
-        if event.get("type") == "tool.execution_complete" and data.get("success") is True:
+        if (call.capability == "article" and event.get("type") == "tool.execution_complete"
+                and (call.schema_file is None or data.get("success") is True)):
             raise _tool_executed("GitHub Copilot")
         if event.get("type") == "result" and data.get("exitCode", 0) != 0:
             raise _known_failure(COPILOT, call.stderr_tail, json.dumps(data)) or ProviderError("The GitHub Copilot model call failed")
         if event.get("type") == "assistant.message" and isinstance(data.get("content"), str) and data["content"].strip():
             result = data["content"]
-    return json_from_text(result, "GitHub Copilot")
+    return result
+
+
+def _parse_copilot(call: CliCall) -> dict:
+    return json_from_text(_copilot_response(call), "GitHub Copilot")
+
+
+def _parse_copilot_chat(call: CliCall) -> str:
+    response = _copilot_response(call).strip()
+    if not response:
+        raise _invalid("GitHub Copilot")
+    return response
 
 
 def _delete_copilot_session(call: CliCall) -> None:
@@ -341,7 +396,7 @@ def _delete_copilot_session(call: CliCall) -> None:
 
 
 COPILOT = CliSpec(
-    "copilot", _copilot_args, _parse_copilot,
+    "copilot", _copilot_args, _parse_copilot, _parse_copilot_chat,
     env=lambda call: {"COPILOT_DISABLE_LOGIN_SHELL_ENV": "1", "COPILOT_AUTO_UPDATE": "false"},
     env_remove=("COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL", "COPILOT_PLAN_THEN_AUTOPILOT",
                 "COPILOT_ENABLE_INTERRUPTED_SESSION_RESTORE", "COPILOT_SKILLS_DIRS"),

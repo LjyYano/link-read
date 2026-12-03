@@ -1,7 +1,9 @@
-import type { ArticleChatAnswer, ArticleChatCitation, ArticleChatContext, ArticleChatData, GenerationFailure } from "./api.ts"
+import type { ArticleChatAnswer, ArticleChatCitation, ArticleChatContext, ArticleChatData, ArticleChatMode, GenerationFailure } from "./api.ts"
 
 type ChatQuestion = { question: string; context: ArticleChatContext | null }
-export type PendingArticleChat = ChatQuestion & { requestId: string; startedAt: number; toolLabel?: string }
+export type PendingArticleChat = ChatQuestion & {
+  requestId: string; startedAt: number; toolLabel?: string; answerMode: ArticleChatMode; usedCliTools: boolean
+}
 export type ArticleChatSession = {
   status: "idle" | "loading" | "ready" | "error"
   messages: ArticleChatData["messages"]
@@ -14,6 +16,29 @@ export type ArticleChatSession = {
   loadError: string
 }
 export type ArticleChatSessions = Record<string, ArticleChatSession>
+
+const chatModeKey = "linkread.articleChat.mode"
+const chatUseCliToolsKey = "linkread.articleChat.useCliTools"
+
+export function loadArticleChatMode(storage?: Pick<Storage, "getItem">): ArticleChatMode {
+  try { return (storage ?? localStorage).getItem(chatModeKey) === "article" ? "article" : "web" }
+  catch { return "web" }
+}
+
+export function saveArticleChatMode(mode: ArticleChatMode, storage?: Pick<Storage, "setItem">): void {
+  try { (storage ?? localStorage).setItem(chatModeKey, mode) }
+  catch { /* Keep the preference in memory when storage is unavailable. */ }
+}
+
+export function loadArticleChatUseCliTools(storage?: Pick<Storage, "getItem">): boolean {
+  try { return (storage ?? localStorage).getItem(chatUseCliToolsKey) === "true" }
+  catch { return false }
+}
+
+export function saveArticleChatUseCliTools(enabled: boolean, storage?: Pick<Storage, "setItem">): void {
+  try { (storage ?? localStorage).setItem(chatUseCliToolsKey, String(enabled)) }
+  catch { /* Keep the preference in memory when storage is unavailable. */ }
+}
 
 export const minChatPanelWidth = 320
 export const defaultChatPanelWidth = 368
@@ -106,24 +131,33 @@ export type AnswerInline =
   | { type: "text"; text: string }
   | { type: "code"; text: string }
   | { type: "bold"; children: AnswerInline[] }
+  | { type: "link"; label: string; url: string }
   | { type: "citation"; citation: ArticleChatCitation }
 
 export type AnswerBlock =
   | { type: "paragraph"; children: AnswerInline[] }
+  | { type: "heading"; level: 1 | 2 | 3 | 4; children: AnswerInline[] }
   | { type: "list"; ordered: boolean; start: number; items: AnswerInline[][] }
+
+function isWebLink(value: string) {
+  try {
+    const { protocol } = new URL(value)
+    return protocol === "https:" || protocol === "http:"
+  } catch { return false }
+}
 
 function parseInline(text: string, citations: ReadonlyMap<number, ArticleChatCitation>, allowBold = true): AnswerInline[] {
   const nodes: AnswerInline[] = []
-  const pattern = allowBold ? /\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*|\[([1-9]\d*)\]/g
-    : /\x60([^\x60\n]+)\x60|\[([1-9]\d*)\]/g
+  const pattern = /\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*|\[([^\[\]\n]+)\]\(((?:[^()\n]|\([^()\n]*\))*)\)|\[([1-9]\d*)\](?!\()/g
   let offset = 0
   for (const match of text.matchAll(pattern)) {
     const index = match.index!
     if (index > offset) nodes.push({ type: "text", text: text.slice(offset, index) })
-    const [literal, code, second, third] = match
-    const citation = citations.get(Number(allowBold ? third : second))
+    const [literal, code, bold, label, url, source] = match
+    const citation = citations.get(Number(source))
     if (code !== undefined) nodes.push({ type: "code", text: code })
-    else if (allowBold && second !== undefined) nodes.push({ type: "bold", children: parseInline(second, citations, false) })
+    else if (allowBold && bold !== undefined) nodes.push({ type: "bold", children: parseInline(bold, citations, false) })
+    else if (url !== undefined && isWebLink(url)) nodes.push({ type: "link", label, url })
     else if (citation) nodes.push({ type: "citation", citation })
     else nodes.push({ type: "text", text: literal })
     offset = index + literal.length
@@ -145,6 +179,13 @@ export function parseChatAnswer(content: string, citations: readonly ArticleChat
   }
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim()
+    const heading = /^(#{1,4})\s+(.+)$/.exec(line)
+    if (heading) {
+      flushParagraph()
+      list = undefined
+      blocks.push({ type: "heading", level: heading[1].length as 1 | 2 | 3 | 4, children: parseInline(heading[2], known) })
+      continue
+    }
     const marker = /^(?:[-*+]|(\d{1,9})[.)])\s+(.+)$/.exec(line)
     if (marker) {
       flushParagraph()

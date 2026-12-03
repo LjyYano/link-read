@@ -1812,6 +1812,37 @@ mod tests {
         assert_eq!(message["context"]["startSegmentIndex"], 1);
         assert_eq!(message["citations"][0]["endSegmentIndex"], 2);
         assert_eq!(message["followUps"][0], "What next?");
+        assert!(message.get("answerMode").is_none());
+        assert!(message.get("usedCliTools").is_none());
+    }
+
+    #[test]
+    fn article_chat_modes_round_trip_with_optional_tool_usage() {
+        use crate::types::{ArticleChatMessage, ArticleChatMode};
+
+        for (mode, name, used_cli_tools) in [
+            (ArticleChatMode::Web, "web", true),
+            (ArticleChatMode::Article, "article", false),
+        ] {
+            for (mode_field, tools_field) in [
+                ("answer_mode", "used_cli_tools"),
+                ("answerMode", "usedCliTools"),
+            ] {
+                let mut response = serde_json::json!({
+                    "id": "local", "role": "assistant", "content": "Water.", "created_at": 1000,
+                    "citations": [], "follow_ups": [],
+                });
+                response[mode_field] = name.into();
+                response[tools_field] = used_cli_tools.into();
+                let message = serde_json::from_value::<ArticleChatMessage>(response).unwrap();
+                assert_eq!(message.answer_mode, Some(mode));
+                assert_eq!(message.used_cli_tools, Some(used_cli_tools));
+                let ipc = serde_json::to_value(message).unwrap();
+                assert_eq!(ipc["answerMode"], name);
+                assert_eq!(ipc["usedCliTools"], used_cli_tools);
+            }
+        }
+        assert!(serde_json::from_value::<ArticleChatMode>("cli_tools".into()).is_err());
     }
 
     fn executable_at(path: &Path) {

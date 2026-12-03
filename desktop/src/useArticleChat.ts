@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react"
 import {
   askArticleChat, cancelArticleChat, clearArticleChat, loadArticleChat, normalizeGenerationFailure,
-  type ArticleChatContext,
+  type ArticleChatContext, type ArticleChatMode,
 } from "./api"
 import {
   articleChatSession, attachContext, beginAsk, beginLoad, cancelAsk, clearContext, failAsk, failLoad,
@@ -61,13 +61,15 @@ export function useArticleChat() {
     return request
   }, [commit])
 
-  async function ask(id: string, question: string, context: ArticleChatContext | null, configuration: ArticleChatConfiguration) {
+  async function ask(id: string, question: string, context: ArticleChatContext | null, configuration: ArticleChatConfiguration,
+    answerMode: ArticleChatMode, useCliTools: boolean) {
     const { provider, executable, baseUrl, model, reasoningEffort, ready, toolWarning } = configuration
     if (!ready || toolWarning || !question.trim() || clears.current.has(id) || articleChatSession(current.current, id).pending) return
 
     const requestId = crypto.getRandomValues(new Uint32Array(4)).join("-")
     const toolLabel = articleChatToolLabel(configuration)
-    commit(beginAsk(current.current, id, { requestId, question, context, toolLabel, startedAt: Date.now() }))
+    const usedCliTools = answerMode === "web" && provider !== "api" && useCliTools
+    commit(beginAsk(current.current, id, { requestId, question, context, toolLabel, answerMode, usedCliTools, startedAt: Date.now() }))
     try {
       await load(id, true)
       const session = articleChatSession(current.current, id)
@@ -78,7 +80,7 @@ export function useArticleChat() {
       }
       if (session.status === "error") throw session.loadError
       const answer = await askArticleChat({ provider, executable, baseUrl, model, reasoningEffort,
-        id, requestId, question: session.pending.question, context: context ?? undefined })
+        id, requestId, question: session.pending.question, context: context ?? undefined, answerMode, useCliTools: usedCliTools })
       if (await stops.current.get(requestId)) commit(cancelAsk(current.current, id, requestId))
       else if (answer.articleId === id) commit(finishAsk(current.current, id, requestId, answer))
       else throw new Error(tr("Could not load this conversation."))

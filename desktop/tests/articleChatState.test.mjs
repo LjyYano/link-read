@@ -3,13 +3,14 @@ import test from "node:test"
 import {
   articleChatSession, attachContext, beginAsk, beginLoad, buildConceptPrompt,
   buildSelectionExplainPrompt, cancelAsk, clampChatPanelWidth, clearContext,
-  failAsk, failLoad, finishAsk, finishLoad, markCleared, parseChatAnswer, setDraft,
+  failAsk, failLoad, finishAsk, finishLoad, loadArticleChatMode, loadArticleChatUseCliTools,
+  markCleared, parseChatAnswer, saveArticleChatMode, saveArticleChatUseCliTools, setDraft,
 } from "../src/articleChatState.ts"
 
 const selection = { kind: "selection", label: "Selected passage", text: "The original wording",
   startSegmentIndex: 1, endSegmentIndex: 2, timeLabel: "00:08" }
 const question = "How does this work?"
-const pending = (requestId, context = selection) => ({ requestId, question, context, startedAt: 42 })
+const pending = (requestId, context = selection) => ({ requestId, question, context, startedAt: 42, answerMode: "web", usedCliTools: false })
 const data = (articleId, messages = []) => ({ articleId, messages, suggestedQuestions: ["What is the main idea?"], hasAnalysis: true })
 const message = (id, role, content) => ({ id, role, content, citations: [], followUps: [] })
 const answer = articleId => {
@@ -90,6 +91,65 @@ test("answer blocks support lists, bold, code and known citations without interp
   ])
   assert.deepEqual(parseChatAnswer("[1]", []), [{ type: "paragraph", children: [text("[1]")] }])
   assert.deepEqual(parseChatAnswer(" \n\n", []), [])
+})
+
+test("headings keep their level and allow formatting beside safe links and verified citations", () => {
+  const citation = { id: 1, startSegmentIndex: 0, endSegmentIndex: 0, timeLabel: "00:00", quote: "Verbatim source" }
+  const content = "First paragraph\n# **Overview**\r\n## Evidence\n- Paragraph [1]\n### Links\n#### Next steps\n"
+    + "**[Guide](https://example.org/topic_(river))** and [Local guide](http://example.org) with `[1]` and [1].\n\n##### Plain heading\n#No space"
+  const text = text => ({ type: "text", text })
+  assert.deepEqual(parseChatAnswer(content, [citation]), [
+    { type: "paragraph", children: [text("First paragraph")] },
+    { type: "heading", level: 1, children: [{ type: "bold", children: [text("Overview")] }] },
+    { type: "heading", level: 2, children: [text("Evidence")] },
+    { type: "list", ordered: false, start: 1, items: [[text("Paragraph "), { type: "citation", citation }]] },
+    { type: "heading", level: 3, children: [text("Links")] },
+    { type: "heading", level: 4, children: [text("Next steps")] },
+    { type: "paragraph", children: [
+      { type: "bold", children: [{ type: "link", label: "Guide", url: "https://example.org/topic_(river)" }] },
+      text(" and "), { type: "link", label: "Local guide", url: "http://example.org" }, text(" with "),
+      { type: "code", text: "[1]" }, text(" and "), { type: "citation", citation }, text("."),
+    ] },
+    { type: "paragraph", children: [text("##### Plain heading #No space")] },
+  ])
+})
+
+test("only valid absolute HTTP and HTTPS Markdown links become clickable", () => {
+  for (const url of ["javascript:alert(1)", "data:text/html,hello", "file:///tmp/article.html",
+    "linkread-reader://localhost/article", "//example.org/article", "https://#fragment", "relative/path"]) {
+    const literal = `[Open](${url})`
+    assert.deepEqual(parseChatAnswer(literal, []), [{ type: "paragraph", children: [{ type: "text", text: literal }] }])
+  }
+})
+
+test("Q&A preferences store explicit options and fall back safely when storage is unavailable", () => {
+  const values = new Map()
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) }
+  assert.equal(loadArticleChatMode(storage), "web")
+  assert.equal(loadArticleChatUseCliTools(storage), false)
+
+  saveArticleChatMode("article", storage)
+  saveArticleChatUseCliTools(true, storage)
+  assert.equal(values.get("linkread.articleChat.mode"), "article")
+  assert.equal(values.get("linkread.articleChat.useCliTools"), "true")
+  assert.equal(loadArticleChatMode(storage), "article")
+  assert.equal(loadArticleChatUseCliTools(storage), true)
+
+  saveArticleChatMode("web", storage)
+  saveArticleChatUseCliTools(false, storage)
+  assert.equal(values.get("linkread.articleChat.mode"), "web")
+  assert.equal(values.get("linkread.articleChat.useCliTools"), "false")
+  values.set("linkread.articleChat.mode", "unknown")
+  values.set("linkread.articleChat.useCliTools", "TRUE")
+  assert.equal(loadArticleChatMode(storage), "web")
+  assert.equal(loadArticleChatUseCliTools(storage), false)
+
+  const unavailable = () => { throw new Error("Storage unavailable") }
+  const denied = { getItem: unavailable, setItem: unavailable }
+  assert.equal(loadArticleChatMode(denied), "web")
+  assert.equal(loadArticleChatUseCliTools(denied), false)
+  assert.doesNotThrow(() => saveArticleChatMode("article", denied))
+  assert.doesNotThrow(() => saveArticleChatUseCliTools(true, denied))
 })
 
 test("keyword and selection prompts follow the UI language", () => {

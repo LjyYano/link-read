@@ -91,28 +91,20 @@ LinkRead 是一款将视频、播客与字幕转化为可沉淀、可阅读文�
 4. **概念 / 关键词提问**：
    - 在关键词面板点击词条或 `Ask AI` 按钮时，通过 `postMessage` 通知桌面宿主打开右侧 AI 面板，附带词名及可用的解释并立即发起问答（若尚未配置 AI 工具，则打开面板并填入草稿与清晰的「前往 AI 设置」引导，不报错崩溃）。
 
+所有提问入口共用输入框下方的回答范围。默认「参考文章与联网」（`web`）优先结合已保存文章，可补充通用知识，并在提供方支持时按需使用只读网页检索。「仅限文章」（`article`）只使用已保存文章，禁用工具。联网模式下的 CLI 提供方会显示「CLI 能力」，默认关闭，用户可主动开启以复用本机 CLI 工具和 MCP。文章自动生成继续使用隔离配置。回答范围和 CLI 开关分别保存在 `linkread.articleChat.mode` 和 `linkread.articleChat.useCliTools`。仅限文章或使用 API 时，发送请求的 `useCliTools` 始终为 `false`。
+
 ### 3.3 原文引用校验与跳转（零虚构）
 
 严格遵守 `AGENTS.md` 原文保真约束：
 
-1. **结构化输出 Schema**：
-   所有 Provider（Codex / Claude / Copilot / Antigravity / 自定义 API）均复用 `StructuredProvider.generate(prompt, schema, timeout_seconds=...)` 返回严格 JSON：
-   ```json
-   {
-     "answer": "回答正文，使用 [1]、[2] 引用对应出处……",
-     "citations": [
-       { "id": 1, "start_index": 24, "end_index": 27 }
-     ],
-     "follow_up_questions": ["最多 2 条简短后续追问建议"]
-   }
-   ```
+1. **Markdown 输出**。提供方输出自然 Markdown，通过 `[[cue:24-27]]` 等标记引用可见的零基字幕索引。可用 `<follow_ups>` 附带最多两条追问。后端也兼容包含 `answer`、`citations` 与 `follow_up_questions` 的旧 JSON 回答。
 2. **后端确定性校验与回填（`src/linkread_desktop/article_chat.py`）**：
-   - 校验每条引用的 `id` 为唯一正整数，`0 <= start_index <= end_index < len(transcript.segments)`，单条引用跨度不超过 15 条字幕（防止整篇粗粒度引用）。
+   - 校验引用范围 `0 <= start_index <= end_index < len(transcript.segments)`，只接受本次上下文的可见字幕，每条引用最多跨 15 条字幕。
    - **时间戳与逐字引文全部由 Python 程序从 `transcript.json` 回填**：生成 `start_ms`、`end_ms`、`time_label`（如 `04:12`）、`quote`（`cue_text(transcript, start_index, end_index)`）与所属 `chapter_title`。
-   - 校验回答中出现的 `[N]` 编号仅指向已通过校验的引用（过滤或剔除非法孤立引用；若模型返回越界索引或非法结构，带无敏感内容的约束提示自动重试 1 次；重试仍非法则明确返回 `ProviderError`，**绝不伪造时间戳或引文**）。
+   - 后端为通过校验的字幕范围分配 `[N]` 编号，过滤无法核实的 cue 标记。
    - 若文章确实未提及用户所问内容，允许 `citations: []` 并要求模型如实说明文章未涵盖。
 3. **前端引用渲染与原文高亮跳转**：
-   - 回答文本采用纯 React 安全解析（支持段落、无序/有序列表、加粗与行内代码，零 `dangerouslySetInnerHTML`），将 `[1]`、`[2]` 渲染为精致的行内可点击引用角标。
+   - 回答支持小标题、段落、无序/有序列表、加粗与行内代码。React 以文本渲染 HTML 字符串，只有通过 URL 解析的 HTTP(S) Markdown 链接可点击，并由系统浏览器打开。已核验的 `[1]`、`[2]` 渲染为行内引用角标。
    - 回答下方展示紧凑的「引用原文」来源列表（编号、等宽时间戳、章节名与 1–2 行真实原文摘录）。
    - 点击任意行内角标或来源项，桌面宿主向 iframe 发送 `{ linkReadCommand: "jump-cue", startCue, endCue }`：
      - `reader.js` 切换至正文 Tab，平滑滚动至覆盖 `startCue` 的 `.reading-paragraph`（避开顶部吸顶 Tab 栏），并施加短暂克制的 `.reader-citation-flash` 高亮动画（遵循 `prefers-reduced-motion`）。
@@ -142,7 +134,7 @@ LinkRead 是一款将视频、播客与字幕转化为可沉淀、可阅读文�
      - 随资料库迁移与 iCloud Drive 自动同步，永久删除文章时随归档目录一并清理。
    - 提供显式「清空对话」按钮，经 `ConfirmDialog` 二次确认后清空 `.article-chat.json`（禁止 `window.confirm`）。
 2. **不伪造流式输出**：
-   - 等待期间展示真实状态（轻微旋转图标 + 「正在结合文章内容思考…」+ 2 秒后显示真实已耗时秒数 + 当前工具/模型名 + 显式「停止」按钮），收到并校验完整 JSON 后一次性呈现回答与引用。
+   - 等待提示根据本轮提交时的回答范围和有效 CLI 开关显示阅读文章、按需联网检索或使用本机 CLI 能力。2 秒后显示实际耗时，并提供「停止」按钮。收到并校验完整回答后一次性呈现 Markdown 与引用。回答底部按本轮保存的设置显示「仅限文章」或「CLI 能力」。旧对话可继续读取。
 3. **进程组取消与失败重试**：
    - Rust 侧新增 `ArticleChatProcesses`（位于 `sidecar.rs`），按 `request_id` 管理问答子进程组（`process_group(0)`），限制每篇文章最多 1 个在途请求、全局并发上限 2 个；通过 `0600` 私有临时文件（`--payload-file`）向 Python 传入问题与上下文，既不把正文/问题暴露到命令行参数，也不破坏 `LINKREAD_WATCH_PARENT=1` 的 stdin 守护管道。
    - 点击「停止」立即调用 `cancel_article_chat(requestId)`，向进程组发 `SIGTERM`（超时升级 `SIGKILL`）；应用退出时调用 `cancel_all_on_exit` 清理全部在途问答进程。

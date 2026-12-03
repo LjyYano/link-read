@@ -101,12 +101,85 @@ def test_cli_generates_from_stdin_in_a_private_workspace(name, output, fake_cli,
         settings = json.loads(args[args.index("--settings") + 1])
         assert settings["agentMode"] == "" and settings["toolPermission"] == "strict"
         assert settings["allowNonWorkspaceAccess"] is False
-        assert set(settings["permissions"]["deny"]) >= {"read_file(*)", "command(*)", "mcp(*)"}
+        assert set(settings["permissions"]["deny"]) == {
+            "read_file(*)", "write_file(*)", "command(*)", "unsandboxed(*)",
+            "read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)",
+        }
+        assert "--json-schema" in args
         assert json.loads(request["stdin"])["event"] == "user"
     else:
         assert args[args.index("--available-tools") + 1] == "linkread-no-tools"
+        assert args[args.index("--deny-tool") + 1:args.index("--deny-tool") + 6] == ["shell", "write", "read", "memory", "url"]
         assert "--sync-session=off" in args
         assert "COPILOT_ALLOW_ALL" not in env
+
+
+@pytest.mark.parametrize("name", ["antigravity", "copilot"])
+@pytest.mark.parametrize("capability", ["article", "web", "cli_tools"])
+def test_cli_chat_text_and_capability_controls(name, capability, fake_cli, monkeypatch):
+    executable, record = fake_cli
+    response = "  Water moves. [[cue:0]]  "
+    if name == "antigravity":
+        tool_event = {"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE"}}
+        result_event = {"event": "result", "result": {"status": "SUCCESS", "response": response}}
+    else:
+        tool_event = {"type": "tool.execution_complete", "data": {"success": True}}
+        result_event = {"type": "assistant.message", "data": {"content": response}}
+    monkeypatch.setenv("LINKREAD_API_TOKEN", "secret")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
+    monkeypatch.setenv("COPILOT_ALLOW_ALL", "1")
+    monkeypatch.setenv("COPILOT_SKILLS_DIRS", "configured-skills")
+    events(monkeypatch, *([tool_event] if capability != "article" else []), result_event)
+    provider = make_provider(name, executable=str(executable), model="offline-model", reasoning_effort="high")
+    assert provider.chat(PROMPT, timeout_seconds=5, capability=capability) == response.strip()
+    [request] = invocations(record)
+    args, env = request["args"], request["env"]
+    assert args[args.index("--model") + 1] == "offline-model"
+    assert {"--json-schema", "--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox"}.isdisjoint(args)
+    assert {"LINKREAD_API_TOKEN", "ANTHROPIC_API_KEY"}.isdisjoint(env)
+    assert "JSON Schema" not in request["stdin"] and not Path(request["cwd"]).exists()
+    if name == "antigravity":
+        assert json.loads(request["stdin"])["message"]["content"] == PROMPT
+        assert args[args.index("--effort") + 1] == "high"
+        assert "--disable-slash-commands" in args and args[args.index("--print-timeout") + 1] == "5s"
+        assert ("--sandbox" in args) == (capability == "cli_tools")
+        assert ("--settings" in args) == (capability != "cli_tools")
+        if capability != "cli_tools":
+            settings = json.loads(args[args.index("--settings") + 1])
+            assert settings["allowNonWorkspaceAccess"] is False
+            assert set(settings["permissions"]["deny"]) >= {
+                "read_file(*)", "write_file(*)", "command(*)", "unsandboxed(*)", "execute_url(*)",
+                "download_url(*)", "mcp(*)",
+            }
+            assert ("read_url(*)" in settings["permissions"]["deny"]) == (capability == "article")
+            if capability == "web":
+                assert settings["toolPermission"] == "request-review"
+                assert "allow" not in settings["permissions"]
+    else:
+        assert request["stdin"] == PROMPT
+        assert args[args.index("--reasoning-effort") + 1] == "high"
+        assert {"--output-format", "--stream", "off", "--no-auto-update", "--no-ask-user",
+                "--sync-session=off", "--session-id"}.issubset(args)
+        assert "COPILOT_ALLOW_ALL" not in env
+        assert ("COPILOT_SKILLS_DIRS" in env) == (capability == "cli_tools")
+        restrictions = {"--available-tools", "--deny-tool", "--disable-builtin-mcps",
+                        "--no-custom-instructions", "--disallow-temp-dir", "--no-experimental"}
+        if capability == "cli_tools":
+            assert restrictions.isdisjoint(args)
+        else:
+            assert restrictions.issubset(args)
+            if capability == "web":
+                assert args[args.index("--available-tools") + 1:args.index("--deny-tool")] == ["web_fetch", "web_search"]
+                assert args[args.index("--deny-tool") + 1:args.index("--allow-tool")] == ["shell", "write", "read", "memory"]
+            else:
+                assert args[args.index("--available-tools") + 1] == "linkread-no-tools"
+                assert "url" in args
+
+    if capability == "article":
+        events(monkeypatch, tool_event, result_event)
+        with pytest.raises(ProviderError, match="made tool calls") as raised:
+            provider.chat(PROMPT, timeout_seconds=5)
+        assert raised.value.code == "model_output_invalid" and not raised.value.retryable
 
 
 @pytest.mark.parametrize(("name", "output"), [

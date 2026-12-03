@@ -15,7 +15,10 @@ import {
 import { AppUpdateDialog } from "./AppUpdateDialog"
 import { menuStatusForUpdate, type UpdateInstallBlocker } from "./appUpdateState"
 import { ArticleDetailsDialog } from "./ArticleDetailsDialog"
-import { articleChatSession, clampChatPanelWidth, defaultChatPanelWidth } from "./articleChatState"
+import {
+  articleChatSession, clampChatPanelWidth, defaultChatPanelWidth, loadArticleChatMode, loadArticleChatUseCliTools,
+  saveArticleChatMode, saveArticleChatUseCliTools,
+} from "./articleChatState"
 import { Bookshelf, LibraryNavigation } from "./BookshelfSection"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { mergeArticleMetadata } from "./coverSource"
@@ -408,6 +411,8 @@ function App() {
   const [shelfFilters, setShelfFilters] = useState<ShelfFilters>(defaultShelfFilters)
   const [article, setArticle] = useState<Article>()
   const articleChat = useArticleChat()
+  const [chatAnswerMode, setChatAnswerMode] = useState(loadArticleChatMode)
+  const [chatUseCliTools, setChatUseCliTools] = useState(loadArticleChatUseCliTools)
   const [chatOpen, setChatOpen] = useState(false)
   const [chatPanelWidth, setChatPanelWidth] = useState(() => {
     try { return clampChatPanelWidth(Number(localStorage.getItem(chatPanelWidthKey)) || defaultChatPanelWidth) }
@@ -1811,10 +1816,20 @@ function App() {
     chat={!article.previewId ? {
       open: chatOpen, width: chatPanelWidth, configuration: chatConfiguration,
       session: articleChatSession(articleChat.articleChats, article.id),
+      answerMode: chatAnswerMode, useCliTools: chatUseCliTools,
+      onChangeAnswerMode: mode => {
+        setChatAnswerMode(mode)
+        saveArticleChatMode(mode)
+      },
+      onToggleUseCliTools: () => {
+        const enabled = !chatUseCliTools
+        setChatUseCliTools(enabled)
+        saveArticleChatUseCliTools(enabled)
+      },
       onOpenChange: changeChatOpen, onResize: resizeChatPanel,
       onDraft: text => articleChat.draft(article.id, text),
       onAttach: (context, text) => articleChat.attach(article.id, context, text),
-      onAsk: (question, context) => articleChat.ask(article.id, question, context, chatConfiguration),
+      onAsk: (question, context) => articleChat.ask(article.id, question, context, chatConfiguration, chatAnswerMode, chatUseCliTools),
       onStop: requestId => articleChat.stop(article.id, requestId),
       onClear: () => articleChat.clear(article.id),
       onReload: () => { void loadArticleChat(article.id, true) },

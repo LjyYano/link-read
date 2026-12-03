@@ -703,6 +703,8 @@ async fn ask_article_chat(
     id: String,
     question: String,
     context: Option<ArticleChatContextInput>,
+    answer_mode: Option<ArticleChatMode>,
+    use_cli_tools: Option<bool>,
     provider: Provider,
     executable: String,
     base_url: String,
@@ -753,9 +755,15 @@ async fn ask_article_chat(
     fs::create_dir_all(&cache).map_err(payload_error)?;
     // NamedTempFile's Unix default is 0600. Keep it alive until the child exits.
     let mut payload = tempfile::NamedTempFile::new_in(&cache).map_err(payload_error)?;
+    let answer_mode = answer_mode.unwrap_or(ArticleChatMode::Web);
+    let use_cli_tools =
+        answer_mode == ArticleChatMode::Web && !provider.is_api() && use_cli_tools.unwrap_or(false);
     serde_json::to_writer(
         &mut payload,
-        &serde_json::json!({"question": question, "context": context}),
+        &serde_json::json!({
+            "question": question, "context": context,
+            "answerMode": answer_mode, "useCliTools": use_cli_tools,
+        }),
     )
     .map_err(|_| GenerationFailure::core("Could not encode the article question".into()))?;
     payload.flush().map_err(payload_error)?;
