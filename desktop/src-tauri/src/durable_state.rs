@@ -4,18 +4,25 @@ use crate::platform::{
     lock_file, open_regular_read, replace_file, set_private_file_permissions, sync_directory,
 };
 use crate::tools::{Registry, ToolKind};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    thread,
+    time::UNIX_EPOCH,
 };
 
 type Result<T> = std::result::Result<T, String>;
 const JOURNAL_LIMIT: usize = 1024 * 1024;
 const POSITION_LIMIT: usize = 256 * 1024;
+const POSITION_INDEX_NAME: &str = ".reading-positions-index.json";
+const POSITION_INDEX_VERSION: u8 = 1;
+const POSITION_INDEX_LIMIT: usize = 4 * 1024 * 1024;
+const POSITION_INDEX_MAX_ENTRIES: usize = 4096;
 const PREFERENCES_LIMIT: usize = 64 * 1024;
 const REMOVED_AI_TOOLS: &[&str] = &["opencode", "gemini", "qwen"];
 const TABS: &[&str] = &["summary", "mindmap", "transcript", "keywords", "highlights", "shownotes"];
@@ -941,6 +948,90 @@ fn collect_positions_from_dir(dir: &Path, out: &mut std::collections::HashMap<St
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct PositionStamp {
+    size: u64,
+    modified_unix_nanos: i64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PositionSummary {
+    reading_key: String,
+    active_tab: Option<String>,
+    updated_at: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PositionIndexEntry {
+    stamp: PositionStamp,
+    summary: PositionSummary,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PositionIndex {
+    version: u8,
+    entries: BTreeMap<String, PositionIndexEntry>,
+}
+
+struct PositionFile {
+    path: PathBuf,
+    cache_key: String,
+    stamp: Option<PositionStamp>,
+}
+
+fn position_stamp(meta: &fs::Metadata) -> Option<PositionStamp> {
+    if !meta.is_file() || is_reparse_metadata(meta) || meta.len() > (POSITION_LIMIT + 8192) as u64 {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    let nanos = match modified.duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
+    };
+    Some(PositionStamp {
+        size: meta.len(),
+        modified_unix_nanos: i64::try_from(nanos).ok()?,
+    })
+}
+
+fn position_files(dir: &Path, tag: &'static str) -> impl Iterator<Item = PositionFile> {
+    let entries = if is_symlink_or_reparse(dir) { None } else { fs::read_dir(dir).ok() };
+    entries.into_iter().flatten().filter_map(move |entry| {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        if name.starts_with('.') || !name.ends_with(".json") {
+            return None;
+        }
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || is_reparse_metadata(&meta) || meta.len() > (POSITION_LIMIT + 8192) as u64 {
+            return None;
+        }
+        Some(PositionFile {
+            path,
+            cache_key: format!("{tag}/{name}"),
+            stamp: position_stamp(&meta),
+        })
+    })
+}
+
+fn summarize_position(file: &PositionFile) -> Option<(PositionSummary, Option<PositionStamp>)> {
+    let (reading_key, pos) = read_validated_position_record(&file.path, None).ok()??;
+    let tab = pos["activeTab"].as_str()?;
+    // Retain timestamps for positions without an anchor so the newest
+    // position still wins across the synced and legacy directories.
+    let active_tab = pos["tabs"][tab].is_object().then(|| tab.to_owned());
+    let summary = PositionSummary {
+        reading_key,
+        active_tab,
+        updated_at: pos["updatedAt"].as_u64()?,
+    };
+    let after = fs::symlink_metadata(&file.path).ok().and_then(|meta| position_stamp(&meta));
+    Some((summary, after.filter(|_| after == file.stamp)))
+}
+
 pub fn list_synced_positions(
     library: &Path,
     data: &Path,
@@ -948,28 +1039,76 @@ pub fn list_synced_positions(
     is_default: bool,
     limit: usize,
 ) -> Result<Vec<Value>> {
-    let _lock = lock_named(cache_dir, ".reading-positions.lock")?;
-    let mut records = std::collections::HashMap::new();
-    collect_positions_from_dir(&library.join(".reading-positions"), &mut records);
+    let cache_path = cache_dir.join(POSITION_INDEX_NAME);
+    let cache_safe = !is_symlink_or_reparse(cache_dir) && !is_symlink_or_reparse(&cache_path);
+    let cached = if cache_safe {
+        read(&cache_path, POSITION_INDEX_LIMIT)
+            .ok()
+            .flatten()
+            .and_then(|value| serde_json::from_value::<PositionIndex>(value).ok())
+            .filter(|index| index.version == POSITION_INDEX_VERSION && index.entries.len() <= POSITION_INDEX_MAX_ENTRIES)
+    } else {
+        None
+    };
+
+    let mut files: Vec<_> = position_files(&library.join(".reading-positions"), "synced").collect();
     if is_default {
-        collect_positions_from_dir(&data.join("reading-positions"), &mut records);
+        files.extend(position_files(&data.join("reading-positions"), "legacy"));
     }
-    let mut rows: Vec<(u64, String, String)> = records
-        .into_iter()
-        .filter_map(|(key, pos)| {
-            let tab = pos["activeTab"].as_str()?.to_owned();
-            let updated_at = pos["updatedAt"].as_u64()?;
-            if updated_at == 0 {
-                return None;
+    let mut summaries = Vec::with_capacity(files.len());
+    let mut misses = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let hit = cached.as_ref().and_then(|cache| cache.entries.get(&file.cache_key)).filter(|entry| {
+            Some(entry.stamp) == file.stamp
+                && reading_key(&entry.summary.reading_key).is_ok()
+                && entry.summary.updated_at <= 1_000_000_000_000_000
+                && entry.summary.active_tab.as_deref().is_none_or(|tab| TABS.contains(&tab))
+        });
+        summaries.push(hit.map(|entry| (entry.summary.clone(), Some(entry.stamp))));
+        if hit.is_none() {
+            misses.push((index, file, None));
+        }
+    }
+    let chunk_size = misses.len().div_ceil(6).max(1);
+    thread::scope(|scope| {
+        for chunk in misses.chunks_mut(chunk_size) {
+            scope.spawn(|| {
+                for (_, file, parsed) in chunk {
+                    *parsed = summarize_position(file);
+                }
+            });
+        }
+    });
+    for (index, _, parsed) in misses {
+        summaries[index] = parsed;
+    }
+
+    let mut index = PositionIndex { version: POSITION_INDEX_VERSION, entries: BTreeMap::new() };
+    let mut newest = HashMap::<String, (u64, Option<String>)>::new();
+    for (file, parsed) in files.into_iter().zip(summaries) {
+        let Some((summary, stamp)) = parsed else {
+            continue;
+        };
+        if let Some(stamp) = stamp.filter(|_| index.entries.len() < POSITION_INDEX_MAX_ENTRIES) {
+            index.entries.insert(file.cache_key, PositionIndexEntry { stamp, summary: summary.clone() });
+        }
+        let record = newest.entry(summary.reading_key).or_default();
+        if summary.updated_at > record.0 {
+            *record = (summary.updated_at, summary.active_tab);
+        }
+    }
+    if cache_safe && cached.as_ref().map(|cache| &cache.entries) != Some(&index.entries) {
+        if let Ok(Some(value)) = serde_json::to_value(&index).map(|value| {
+            (value.to_string().len() <= POSITION_INDEX_LIMIT).then_some(value)
+        }) {
+            if ensure_folder(cache_dir).is_ok() {
+                let _ = write(&cache_path, &value);
             }
-            // Ensure the active tab has a valid saved anchor entry.
-            let tab_entry = pos.get("tabs")?.as_object()?.get(&tab)?;
-            if !tab_entry.is_object() {
-                return None;
-            }
-            Some((updated_at, key, tab))
-        })
-        .collect();
+        }
+    }
+    let mut rows: Vec<_> = newest.into_iter().filter_map(|(key, (updated_at, tab))| {
+        tab.map(|tab| (updated_at, key, tab))
+    }).collect();
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     rows.truncate(limit);
     Ok(rows
@@ -1275,6 +1414,99 @@ mod tests {
             Value::Null
         );
     }
+
+    #[test]
+    fn position_index_matches_stamps_and_rebuilds_after_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        let cache = dir.path().join("cache");
+        let folder = library.join(".reading-positions");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("position.json");
+        let key = "local:cache-test";
+        let mut pos = position();
+        pos["updatedAt"] = json!(100);
+        let original = json!({"key": key, "position": pos}).to_string();
+        fs::write(&path, original.as_bytes()).unwrap();
+        let list = || list_synced_positions(&library, dir.path(), &cache, false, 10).unwrap();
+        assert_eq!(list()[0]["updatedAt"], 100);
+        assert!(!cache.join(".reading-positions.lock").exists());
+
+        let index_path = cache.join(POSITION_INDEX_NAME);
+        let saved_index = fs::read(&index_path).unwrap();
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let times = fs::FileTimes::new().set_modified(mtime);
+        let set_times = |times| fs::OpenOptions::new().write(true).open(&path).unwrap().set_times(times).unwrap();
+        fs::write(&path, "x".repeat(original.len())).unwrap();
+        set_times(times);
+        assert_eq!(list()[0]["updatedAt"], 100, "a matching stamp reuses the cached summary");
+        assert_eq!(fs::read(&index_path).unwrap(), saved_index);
+
+        fs::write(&path, "x".repeat(original.len() + 1)).unwrap();
+        set_times(times);
+        assert!(list().is_empty(), "a changed size invalidates the cache");
+        let updated = original.replace("\"updatedAt\":100", "\"updatedAt\":200");
+        fs::write(&path, &updated).unwrap();
+        set_times(times);
+        assert_eq!(list()[0]["updatedAt"], 200);
+
+        fs::write(&path, original).unwrap();
+        set_times(fs::FileTimes::new().set_modified(mtime + std::time::Duration::from_secs(1)));
+        assert_eq!(list()[0]["updatedAt"], 100, "a changed mtime invalidates the cache");
+        fs::write(&index_path, "incomplete JSON").unwrap();
+        assert_eq!(list()[0]["updatedAt"], 100);
+        assert_eq!(read(&index_path, POSITION_INDEX_LIMIT).unwrap().unwrap()["version"], POSITION_INDEX_VERSION);
+
+        fs::remove_file(&path).unwrap();
+        assert!(list().is_empty());
+        assert_eq!(read(&index_path, POSITION_INDEX_LIMIT).unwrap().unwrap()["entries"], json!({}));
+    }
+
+    #[test]
+    fn cached_positions_keep_dedup_order_and_filter_after_choosing_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        let cache = dir.path().join("cache");
+        let mut pos = position();
+        pos["updatedAt"] = json!(200);
+        for key in ["local:two", "local:one", "local:hidden"] {
+            save_position(dir.path(), key, &pos).unwrap();
+        }
+        pos["updatedAt"] = json!(300);
+        pos["tabs"] = json!({});
+        save_synced_position(&library, &cache, "local:hidden", &pos).unwrap();
+
+        let list = |limit| list_synced_positions(&library, dir.path(), &cache, true, limit).unwrap();
+        let first = list(10);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0]["readingKey"], "local:one");
+        assert_eq!(first[1]["readingKey"], "local:two");
+        assert_eq!(list(1), first[..1]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn position_index_ignores_symlinked_cache_and_source_files() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        let cache = dir.path().join("cache");
+        let key = "local:symlink-test";
+        save_synced_position(&library, &cache, key, &position()).unwrap();
+        let external = dir.path().join("external.json");
+        fs::write(&external, b"leave this alone").unwrap();
+        symlink(&external, cache.join(POSITION_INDEX_NAME)).unwrap();
+        let list = || list_synced_positions(&library, dir.path(), &cache, false, 10).unwrap();
+        assert_eq!(list().len(), 1);
+        let source = library.join(".reading-positions").join(format!("{}.json", reading_key(key).unwrap()));
+        let outside_position = dir.path().join("outside-position.json");
+        fs::rename(&source, &outside_position).unwrap();
+        symlink(&outside_position, &source).unwrap();
+        assert!(list().is_empty());
+        assert_eq!(fs::read(&external).unwrap(), b"leave this alone");
+    }
+
     const EXTRA_TOOLS: &str = r#"{"version":1,"tools":[
         {"id":"codex","kind":"cli","name":"Codex","executables":["codex"]},
         {"id":"claude","kind":"cli","name":"Claude Code","executables":["claude"]},

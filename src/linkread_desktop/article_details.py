@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .covers import thumbnail_url
 from .errors import LinkReadError
 from .fs_safe import read_regular_file
 from .links import SHORT_HOSTS, canonical_link
@@ -29,8 +30,6 @@ def detail_value(value: object, field: str) -> str | None:
 
 def linked_source_value(value: object) -> dict[str, str]:
     """Validate saved presentation metadata without contacting the source."""
-    from .metadata import thumbnail_url
-
     if not isinstance(value, dict):
         raise LinkReadError("The linked source information is invalid")
     url, cover = value.get("url"), value.get("thumbnailUrl")

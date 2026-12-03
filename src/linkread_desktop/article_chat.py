@@ -16,7 +16,7 @@ from pydantic.alias_generators import to_camel
 
 from .ai.models import NoteDocument
 from .ai.provider import ChatCapability, ProviderError, StructuredProvider
-from .article_state import archive_mutation
+from .article_state import CHAT_FILENAME, archive_mutation
 from .errors import LinkReadError
 from .fs_safe import is_regular_file, read_regular_file
 from .models import TranscriptDocument
@@ -26,7 +26,6 @@ from .renderers.formatting import display_title, time_label
 from .renderers.site import load_transcript
 from .storage import write_text
 
-CHAT_FILENAME = ".article-chat.json"
 MAX_CHAT_BYTES = 2 * 1024 * 1024
 MAX_PAYLOAD_BYTES = 64 * 1024
 MAX_CHAT_MESSAGES = 200

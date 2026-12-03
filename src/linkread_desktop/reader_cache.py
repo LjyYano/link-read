@@ -1,5 +1,6 @@
 """Disposable offline caches; archived documents remain the source of truth."""
 
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from hashlib import sha256
 from importlib.resources import files
@@ -9,19 +10,30 @@ from pathlib import Path
 import sys
 
 from . import __version__
-from .covers import COVER_FILENAMES
+from .archive_manifest import LEGACY_ARTICLE_FILENAME, MANIFEST_FILENAME
+from .article_details import DETAILS_FILENAME
+from .article_state import CHAT_FILENAME, STATE_FILENAME, USER_HIGHLIGHTS_FILENAME
+from .covers import COVER_FILENAMES, MAX_EMBEDDED_COVER_BYTES
 from .errors import LinkReadError
 from .fs_safe import is_regular_file, open_regular_fd, read_regular_file
 from .storage import write_text
-from .user_highlights import USER_HIGHLIGHTS_FILENAME
 
 
-# Bump when a packaged metadata/renderer algorithm changes without asset changes.
+# Bump when a packaged renderer algorithm changes without asset changes.
 CACHE_VERSION = 29
 READER_MANIFEST = ".reader-cache.json"
 LIBRARY_INDEX = ".library-index.json"
-INDEX_VERSION = 29
+INDEX_VERSION = 31
 _DERIVED = {".reader.html", READER_MANIFEST}
+_LIBRARY_INPUTS = COVER_FILENAMES | {
+    MANIFEST_FILENAME, LEGACY_ARTICLE_FILENAME, "transcript.json", "note.json", "note-polished.json",
+    "catalog.json", "article.json", DETAILS_FILENAME, STATE_FILENAME,
+}
+_LIBRARY_MODULES = (
+    "archive_manifest.py", "article_details.py", "article_state.py", "covers.py", "links.py", "models.py",
+    "reader_cache.py", "renderers/catalog.py", "renderers/formatting.py", "renderers/reading_state.py",
+    "renderers/site.py",
+)
 # macOS <sys/stat.h> SF_DATALESS: iCloud Drive File Provider placeholder file.
 _MACOS_SF_DATALESS = 0x40000000
 _RENDER_RELEVANT_MODULES = frozenset({
@@ -54,7 +66,7 @@ def library_tags(value: object) -> list[str]:
 def _is_archive_input_name(name: str, *, reader: bool = False) -> bool:
     if name == USER_HIGHLIGHTS_FILENAME:
         return reader
-    if name in _DERIVED or name == ".article-chat.json" or name.startswith(".linkread-"):
+    if name in _DERIVED or name in (CHAT_FILENAME, ".performance.json") or name.startswith(".linkread-"):
         return False
     if name == "mindmap-links.json" or name.endswith(".mindmap-links.json"):
         return False
@@ -62,20 +74,15 @@ def _is_archive_input_name(name: str, *, reader: bool = False) -> bool:
 
 
 def materialize_dataless_archive(folder: Path) -> bool:
-    """Trigger on-demand download of macOS iCloud Drive dataless archive files.
-
-    On modern macOS (File Provider iCloud Drive), synced files appear under their
-    real names with SF_DATALESS set until first read; reading them materializes
-    the data and updates st_ctime_ns/st_ino. Materializing before capturing the
-    pre-render archive signature avoids false concurrent-update errors on first open.
-    """
+    """Hydrate reader inputs concurrently before loading the archive."""
     if sys.platform != "darwin" or folder.is_symlink() or not folder.is_dir():
         return False
-    materialized = False
+    targets = []
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
-                if not _is_archive_input_name(entry.name, reader=True):
+                if (entry.name in (MANIFEST_FILENAME, LEGACY_ARTICLE_FILENAME)
+                        or not _is_archive_input_name(entry.name, reader=True)):
                     continue
                 try:
                     info = entry.stat(follow_symlinks=False)
@@ -85,42 +92,93 @@ def materialize_dataless_archive(folder: Path) -> bool:
                     continue
                 if not (getattr(info, "st_flags", 0) & _MACOS_SF_DATALESS):
                     continue
-                try:
-                    fd = open_regular_fd(Path(entry.path))
-                    try:
-                        os.read(fd, 1)
-                        materialized = True
-                    finally:
-                        os.close(fd)
-                except OSError:
+                if entry.name in COVER_FILENAMES and info.st_size > MAX_EMBEDDED_COVER_BYTES:
                     continue
+                targets.append(Path(entry.path))
     except OSError:
-        return materialized
-    return materialized
+        pass
+    if not targets:
+        return False
+
+    def materialize(path: Path) -> bool:
+        try:
+            with os.fdopen(open_regular_fd(path), "rb", buffering=0) as stream:
+                os.read(stream.fileno(), 1)
+            return True
+        except OSError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=min(6, len(targets))) as executor:
+        return any(list(executor.map(materialize, targets)))
+
+
+def is_icloud_drive_path(folder: Path) -> bool:
+    if sys.platform != "darwin":
+        return False
+    root = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+    return root in Path(os.path.normpath(folder)).parents
 
 
 def archive_signature(folder: Path, *, reader: bool = False) -> str:
-    """Detect changed content, atomic replacement and new/deleted sidecars cheaply.
+    """Fingerprint archive inputs with metadata that survives iCloud hydration."""
+    return _input_signature(folder, reader=reader)
 
-    ctime/inode accompany mtime and size: an editor preserving mtime or replacing
-    a same-sized file must still invalidate cached metadata. No symlink is read.
-    """
+
+def library_entry_signature(folder: Path) -> str:
+    """Fingerprint the files that affect one bookshelf entry."""
+    return _input_signature(folder, library_entry=True)
+
+
+def _input_signature(folder: Path, *, reader: bool = False, library_entry: bool = False) -> str:
     if folder.is_symlink() or not folder.is_dir():
         raise LinkReadError("The article archive folder is unavailable")
     rows = []
-    info = folder.stat()
-    rows.append(["/", info.st_dev, info.st_ino])
+    icloud = is_icloud_drive_path(folder)
+    if not icloud:
+        info = folder.stat()
+        rows.append(["/", info.st_dev, info.st_ino])
+    has_manifest = False
+    if reader or library_entry:
+        try:
+            has_manifest = is_regular_file((folder / MANIFEST_FILENAME).lstat())
+        except FileNotFoundError:
+            pass
     with os.scandir(folder) as entries:
         for entry in entries:
-            if not _is_archive_input_name(entry.name, reader=reader):
+            name = entry.name
+            if has_manifest and name == LEGACY_ARTICLE_FILENAME:
+                continue
+            if library_entry:
+                if name not in _LIBRARY_INPUTS and not name.endswith((".catalog.json", ".article.json")):
+                    continue
+            elif not _is_archive_input_name(name, reader=reader):
                 continue
             # On Windows, DirEntry.stat does not fill in the volume or file ID.
             info = os.lstat(entry.path) if os.name == "nt" else entry.stat(follow_symlinks=False)
             if not is_regular_file(info):
                 raise LinkReadError("The article data file is unavailable")
-            rows.append([entry.name, info.st_dev, info.st_ino, info.st_size,
-                         info.st_mtime_ns, info.st_ctime_ns, info.st_mode])
+            if icloud or (library_entry and name in COVER_FILENAMES):
+                rows.append([name, info.st_size, info.st_mtime_ns, info.st_mode])
+            else:
+                rows.append([name, info.st_dev, info.st_ino, info.st_size,
+                             info.st_mtime_ns, info.st_ctime_ns, info.st_mode])
     return sha256(json.dumps(sorted(rows), separators=(",", ":")).encode()).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def library_index_signature() -> str:
+    """Invalidate bookshelf metadata independently of the reading page."""
+    digest = sha256(f"linkread-library-index:{INDEX_VERSION}".encode())
+    root = files(__package__)
+    for name in _LIBRARY_MODULES:
+        module = root.joinpath(*name.split("/"))
+        if module.is_file():
+            source = module.read_bytes()
+            if name == "reader_cache.py":
+                source = b"\n".join(line for line in source.splitlines() if not line.startswith(b"CACHE_VERSION ="))
+            digest.update(name.encode())
+            digest.update(source)
+    return digest.hexdigest()
 
 
 @lru_cache(maxsize=1)

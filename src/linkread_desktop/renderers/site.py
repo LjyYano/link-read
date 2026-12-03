@@ -1,28 +1,30 @@
 """Render an offline bookshelf using the html-library homepage template."""
 
+from __future__ import annotations
+
 from hashlib import sha256
 from html import escape
 import json
 from pathlib import Path
 import re
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
 from ..errors import ExtractionError
 from ..covers import cover_source, display_thumbnail
 from ..models import SourceInfo, TranscriptDocument
-from ..ai.models import NoteDocument
 from ..storage import write_text
 from ..article_state import reading_state
 from ..article_details import read_article_details
-from ..source_notes import with_source_notes
 from .catalog import load_catalog, load_user_metadata, source_date
-from .extras import ReadingOverview, is_extra_json, load_extras
 from .formatting import display_title
-from .html import render_html
-from ..translation import EDITION_FILE
 from .reading_state import reading_state_key
 from .templates import fill_template, json_data
+
+if TYPE_CHECKING:
+    from ..ai.models import NoteDocument
+    from .extras import ReadingOverview
 
 
 PLATFORMS = {"bilibili": "Bilibili", "youtube": "YouTube", "apple_podcasts": "Apple Podcasts", "local": "本地文件"}
@@ -42,6 +44,8 @@ def load_document(path: Path) -> TranscriptDocument | NoteDocument:
         if not isinstance(value, dict):
             raise ValueError("JSON root must be an object")
         if value.get("document_type") == "linkread_note":
+            from ..ai.models import NoteDocument
+
             return NoteDocument.model_validate(value)
         return TranscriptDocument.model_validate(value)
     except (OSError, UnicodeError, ValidationError, ValueError) as exc:
@@ -60,7 +64,8 @@ def article_metadata(
     document: TranscriptDocument | NoteDocument, source_file: Path, *, overview: ReadingOverview | None = None,
     details: dict | None | object = ...,
 ) -> dict:
-    transcript = document.transcript if isinstance(document, NoteDocument) else document
+    is_note = not isinstance(document, TranscriptDocument)
+    transcript = document.transcript if is_note else document
     info = transcript.source
     resolved_details = read_article_details(source_file.parent) if details is ... else details
     linked = resolved_details.get("linkedSource") if resolved_details and info.platform == "local" else None
@@ -78,7 +83,7 @@ def article_metadata(
     if extra.get("date"):
         # load_catalog validates explicit dates even with incomplete category/tags.
         normalized_date, date_source = extra["date"], "custom"
-    description = document.analysis.summary[:155] if isinstance(document, NoteDocument) else default_title
+    description = document.analysis.summary[:155] if is_note else default_title
     if overview:
         description = overview.lead
     category_override = extra.get("category")
@@ -118,6 +123,9 @@ def _slug(relative: Path) -> str:
 
 
 def _document_files(source: Path) -> list[Path]:
+    from ..translation import EDITION_FILE
+    from .extras import is_extra_json
+
     if source.is_file():
         if source.suffix.lower() != ".json":
             raise ExtractionError("The site input must be transcript.json or a folder containing it")
@@ -179,7 +187,11 @@ def render_home(records: list[dict], *, language: str = "legacy") -> str:
 
 def build_site(source: Path, output_dir: Path, *, language: str = "legacy") -> int:
     """Validate every document before writing, then create home + article pages."""
+    from ..ai.models import NoteDocument
+    from ..source_notes import with_source_notes
     from ..translation import load_edition
+    from .extras import load_extras
+    from .html import render_html
 
     paths = _document_files(source)
     root = source.parent if source.is_file() else source

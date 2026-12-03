@@ -482,6 +482,8 @@ function App({ platform }: { platform: Platform }) {
   const shelfRevealArticle = useRef<string | undefined>(undefined)
   const shelfReturnFocus = useRef<string | undefined>(undefined)
   const loadingVersion = useRef(0)
+  const libraryRefreshInFlight = useRef<Promise<void> | null>(null)
+  const libraryRefreshQueued = useRef(false)
   const articleStateChanges = useRef(new ArticleStateChanges())
   const articleStateWrites = useRef(new ArticleStateWrites())
   const requestId = useRef<string | null>(null)
@@ -756,7 +758,7 @@ function App({ platform }: { platform: Platform }) {
     beginNavigation()
     setTaskCenterOpen(false)
     setQuickOpen(true)
-    void refreshLibrary()
+    void refreshLibrary({ force: false })
   }
 
   function showTasks() {
@@ -842,18 +844,36 @@ function App({ platform }: { platform: Platform }) {
     else void restoreJournal()
   }
 
-  async function refreshLibrary() {
-    const version = ++loadingVersion.current
-    const stateVersion = articleStateChanges.current.version
-    setLibraryError("")
-    try {
-      const result = await listArticles()
-      if (version === loadingVersion.current) setLibrary({
-        ...result, articles: articleStateChanges.current.reconcile(result.articles, stateVersion),
-      })
-    } catch (error) {
-      if (version === loadingVersion.current) setLibraryError(String(error))
+  function refreshLibrary({ force = true }: { force?: boolean } = {}): Promise<void> {
+    if (libraryRefreshInFlight.current) {
+      if (force) {
+        loadingVersion.current++
+        libraryRefreshQueued.current = true
+      }
+      return libraryRefreshInFlight.current
     }
+    const refresh = Promise.resolve().then(async () => {
+      try {
+        do {
+          libraryRefreshQueued.current = false
+          const version = ++loadingVersion.current
+          const stateVersion = articleStateChanges.current.version
+          setLibraryError("")
+          try {
+            const result = await listArticles()
+            if (version === loadingVersion.current) setLibrary({
+              ...result, articles: articleStateChanges.current.reconcile(result.articles, stateVersion),
+            })
+          } catch (error) {
+            if (version === loadingVersion.current) setLibraryError(String(error))
+          }
+        } while (libraryRefreshQueued.current)
+      } finally {
+        libraryRefreshInFlight.current = null
+      }
+    })
+    libraryRefreshInFlight.current = refresh
+    return refresh
   }
 
   function chooseLocal(paths: string[]) {
@@ -875,7 +895,7 @@ function App({ platform }: { platform: Platform }) {
     setScreen("create")
   }
 
-  useEffect(() => { void refreshLibrary() }, [])
+  useEffect(() => { void refreshLibrary({ force: false }) }, [])
   useEffect(() => {
     const refreshOnResume = () => {
       if (document.visibilityState === "hidden") return
@@ -884,7 +904,7 @@ function App({ platform }: { platform: Platform }) {
       const now = Date.now()
       if (now - lastFocusRefresh.current < 3000) return
       lastFocusRefresh.current = now
-      void refreshLibrary()
+      void refreshLibrary({ force: false })
       if (screen === "create") setStorageVersion(current => current + 1)
     }
     window.addEventListener("focus", refreshOnResume)
@@ -1121,7 +1141,7 @@ function App({ platform }: { platform: Platform }) {
         }
         setDragging(false)
         setScreen("library")
-        void refreshLibrary()
+        void refreshLibrary({ force: false })
       }
       if (screen === "reader") {
         rememberShelfScroll()
@@ -1610,7 +1630,7 @@ function App({ platform }: { platform: Platform }) {
       setTaskCenterCompletedId(origin.completedArticleId)
       setTaskCenterOpen(true)
     }
-    if (origin.screen === "library") void refreshLibrary()
+    if (origin.screen === "library") void refreshLibrary({ force: false })
   }
 
   async function removeShelfArticle(id: string) {

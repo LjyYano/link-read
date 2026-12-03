@@ -1,9 +1,10 @@
 """Lightweight metadata previews. No AI, subtitle checks or media downloads."""
-from urllib.parse import urlsplit, urljoin, urlunsplit
+from urllib.parse import urlsplit, urljoin
 
 import requests
 from pydantic import BaseModel, ConfigDict
 
+from .covers import thumbnail_url
 from .errors import ExtractionError, UnsupportedSourceError
 from .extractors.bilibili import (
     BILIBILI_SHORT_HOSTS, BILIBILI_VIDEO_HOSTS, _fetch_json, _HEADERS, bilibili_video_part,
@@ -24,26 +25,6 @@ class VideoMetadata(BaseModel):
         return {"title": s.title, "platform": s.platform, "sourceUrl": s.url,
                 "author": s.author, "publishedAt": s.published_at,
                 "durationMs": s.duration_ms, "thumbnailUrl": self.thumbnail_url}
-
-
-def thumbnail_url(value: str | None) -> str | None:
-    """Normalize only known public image CDNs; Bilibili often returns HTTP pic URLs."""
-    if not isinstance(value, str) or not value:
-        return None
-    value = value.strip()
-    if any(ord(c) < 32 for c in value) or "\\" in value:
-        return None
-    value = "https:" + value if value.startswith("//") else value
-    try:
-        parsed = urlsplit(value)
-        host = (parsed.hostname or "").lower()
-        if (parsed.scheme not in {"http", "https"} or parsed.username is not None
-                or parsed.password is not None or parsed.port is not None
-                or not (host == "i.ytimg.com" or host.endswith(".hdslb.com") or host.endswith(".mzstatic.com"))):
-            return None
-        return urlunsplit(("https", host, parsed.path, parsed.query, ""))
-    except ValueError:
-        return None
 
 
 def canonical_video_url(source: str, session=None) -> str:

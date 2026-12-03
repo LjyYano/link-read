@@ -1,19 +1,20 @@
 """Offline local cover image cache inside each article archive folder."""
 
+from __future__ import annotations
+
 import base64
 from pathlib import Path
 import re
 from threading import Event
 import time
-from urllib.parse import parse_qs, quote, urljoin, urlsplit
-
-import requests
+from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, quote, urljoin, urlsplit, urlunsplit
 
 from .fs_safe import is_regular_file, read_regular_file
-from .metadata import thumbnail_url
-from .models import SourceInfo
-from .renderers.formatting import source_info_link
 from .storage import write_bytes
+
+if TYPE_CHECKING:
+    from .models import SourceInfo
 
 
 COVER_EXTENSIONS = (".jpg", ".png", ".webp", ".gif")
@@ -180,8 +181,30 @@ def valid_cover_source(value: object) -> str | None:
     return value if len(value) <= MAX_COVER_URL_CHARS and thumbnail_url(value) == value else None
 
 
+def thumbnail_url(value: str | None) -> str | None:
+    """Normalize only known public image CDNs; Bilibili often returns HTTP pic URLs."""
+    if not isinstance(value, str) or not value:
+        return None
+    value = value.strip()
+    if any(ord(c) < 32 for c in value) or "\\" in value:
+        return None
+    value = "https:" + value if value.startswith("//") else value
+    try:
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").lower()
+        if (parsed.scheme not in {"http", "https"} or parsed.username is not None
+                or parsed.password is not None or parsed.port is not None
+                or not (host == "i.ytimg.com" or host.endswith(".hdslb.com") or host.endswith(".mzstatic.com"))):
+            return None
+        return urlunsplit(("https", host, parsed.path, parsed.query, ""))
+    except ValueError:
+        return None
+
+
 def display_thumbnail(source: SourceInfo) -> str | None:
     """The cover the library shows: a stable YouTube frame, else the saved cover URL."""
+    from .renderers.formatting import source_info_link
+
     link = source_info_link(source)
     if source.platform == "youtube" and link:
         video_id = parse_qs(urlsplit(link).query).get("v")
@@ -192,6 +215,8 @@ def display_thumbnail(source: SourceInfo) -> str | None:
 
 def cover_candidates(source: SourceInfo) -> list[str]:
     """Return ordered, allowlisted HTTPS cover URLs for a media source."""
+    from .renderers.formatting import source_info_link
+
     urls: list[str] = []
     primary = thumbnail_url(source.thumbnail_url)
     if primary:
@@ -240,6 +265,8 @@ def _fetch_cover_bytes(
     current = thumbnail_url(url)
     if not current or (cancel is not None and cancel.is_set()):
         return None
+    import requests
+
     client = session or requests
     try:
         for _ in range(MAX_COVER_REDIRECTS + 1):

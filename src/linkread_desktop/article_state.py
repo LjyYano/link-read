@@ -11,6 +11,8 @@ from .storage import write_text
 
 
 STATE_FILENAME = ".reading-state.json"
+USER_HIGHLIGHTS_FILENAME = ".user-highlights.json"
+CHAT_FILENAME = ".article-chat.json"
 
 
 def reading_state(folder: Path) -> dict[str, bool]:

@@ -1,7 +1,10 @@
 """JSON Lines interface between the desktop app and its bundled backend."""
 
+from __future__ import annotations
+
 import argparse
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 from dataclasses import asdict
 from hashlib import sha256
 import json
@@ -13,69 +16,82 @@ from pathlib import Path
 import stat
 from threading import Lock, Thread
 import time
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from .ai.agent_cli import SPECS as AGENT_CLI_SPECS, stop_agent_processes
-from .ai.provider import make_provider, ProviderError
-from .ai.checkpoints import provider_identity
-from .asr.config import AsrConfig
-from .asr.bailian import BailianAsr
-from .metadata import canonical_video_url, video_metadata, shownotes_metadata
 from .archive_manifest import (
     LEGACY_ARTICLE_FILENAME, MANIFEST_FILENAME, PUBLISHED_MARKER_NAMES, published_article_marker,
 )
-from .article_chat import (
-    CHAT_FILENAME, ask_article_chat, clear_article_chat, load_article_chat,
-    preserve_article_chat, read_chat_payload, suggested_questions,
+from .article_state import (
+    CHAT_FILENAME, USER_HIGHLIGHTS_FILENAME, archive_mutation, patch_reading_state, reading_state, save_reading_state,
 )
-from .article_state import archive_mutation, patch_reading_state, reading_state, save_reading_state
 from .article_details import DETAILS_FILENAME, detail_value, linked_source_value, read_article_details, save_article_details
-from .ai.models import NoteDocument
-from .ai.openai_compatible import OpenAICompatibleProvider
-from .ai.tools import tool_ids
 from .covers import (
-    copy_local_cover, cover_source, display_thumbnail, fetch_cover_bytes, find_local_cover, local_cover_url,
+    copy_local_cover, cover_source, display_thumbnail, find_local_cover, local_cover_url,
     remove_local_cover, save_cover_bytes,
 )
-from .generation import _run_note, generate_article
 
-_DEFAULT_GENERATE_ARTICLE = generate_article
 from .errors import LinkReadError, error_context, error_details
-from .fs_safe import file_lock
-from .links import canonical_link
-from .library_search import search_library
-from .extractors.bilibili import BILIBILI_SHORT_HOSTS
-from .extractors.local import extract_local
-from .models import SourceInfo, TranscriptDocument
-from .pipeline import extract as extract_source, video_source_key
-from .progress import ProgressCallback, ProgressEvent, report
-from .renderers.extras import load_extras, load_reading_overview
-from .renderers.formatting import display_title, source_link, source_info_link
-from .renderers.catalog import load_catalog, load_user_metadata
-from .renderers.markdown import render_markdown
-from .renderers.subtitles import SubtitleFormat, render_subtitles
-from .renderers.html import render_html
-from .renderers.reading_state import reading_state_key
-from .renderers.shownotes import description_html
-from .renderers.site import article_metadata, load_transcript, load_document
+from .fs_safe import file_lock, is_regular_file
+from .links import SHORT_HOSTS, canonical_link
 from .storage import write_bytes, write_text
-from .source_notes import MAX_SOURCE_NOTES_BYTES, with_source_notes
-from .workspace import find_workspace, _source_key
-from .transcript_previews import (
-    cleanup_stale_previews, load_preview, save_preview, prepare_preview, resume_preview, preview_folder, snapshot_id,
-)
-from .translation import PageLanguage, load_edition
-from .user_highlights import (
-    USER_HIGHLIGHTS_FILENAME, _add_locked as _add_highlight_locked, delete_user_highlight,
-    load_user_highlights, preserve_user_highlights, read_highlight_payload, update_user_highlight,
-)
 from .reading_preferences import (
     normalize_reading_preferences, parse_reading_preferences_json, reading_preferences_signature,
 )
-from .reader_cache import (INDEX_VERSION, LIBRARY_INDEX, archive_signature, implementation_signature, library_tags,
-                           cached_reader, materialize_dataless_archive, reader_cache_paths,
-                           remember_reader, read_cache, save_cache)
+from .reader_cache import (
+    INDEX_VERSION, LIBRARY_INDEX, archive_signature, cached_reader, implementation_signature,
+    library_entry_signature, library_index_signature, library_tags, materialize_dataless_archive,
+    read_cache, reader_cache_paths, remember_reader, save_cache,
+)
+
+if TYPE_CHECKING:
+    from .ai.models import NoteDocument
+    from .models import SourceInfo, TranscriptDocument
+    from .progress import ProgressCallback, ProgressEvent
+    from .renderers.subtitles import SubtitleFormat
+    from .translation import PageLanguage
+
+# Resolve command-only dependencies on demand, including when callers patch them.
+_desktop = sys.modules[__name__]
+
+
+def __getattr__(name: str):
+    if name == "make_provider":
+        from .ai.provider import make_provider
+        return make_provider
+    if name in ("generate_article", "_DEFAULT_GENERATE_ARTICLE", "_run_note"):
+        from . import generation
+        return getattr(generation, "generate_article" if name == "_DEFAULT_GENERATE_ARTICLE" else name)
+    if name in ("video_metadata", "shownotes_metadata"):
+        from . import metadata
+        return getattr(metadata, name)
+    if name == "render_html":
+        from .renderers.html import render_html
+        return render_html
+    if name == "fetch_cover_bytes":
+        from .covers import fetch_cover_bytes
+        return fetch_cover_bytes
+    if name == "load_transcript":
+        from .renderers.site import load_transcript
+        return load_transcript
+    if name in ("load_extras", "load_reading_overview"):
+        from .renderers import extras
+        return getattr(extras, name)
+    if name == "cleanup_stale_previews":
+        from .transcript_previews import cleanup_stale_previews
+        return cleanup_stale_previews
+    if name == "NoteDocument":
+        from .ai.models import NoteDocument
+        return NoteDocument
+    if name in ("SourceInfo", "TranscriptDocument"):
+        from . import models
+        return getattr(models, name)
+    if name == "load_user_highlights":
+        from .user_highlights import load_user_highlights
+        return load_user_highlights
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 _STAGING_ONLY_NAMES = frozenset({
     CHAT_FILENAME,
@@ -112,18 +128,22 @@ def _article_source(article: Path) -> tuple[Path, TranscriptDocument | NoteDocum
     transcript = article.with_name("transcript.json")
     if transcript.is_symlink():
         raise LinkReadError("The original subtitle path is unavailable")
-    raw = load_transcript(transcript)
-    note_path, note = _run_note(article.parent, raw)
+    raw = _desktop.load_transcript(transcript)
+    note_path, note = _desktop._run_note(article.parent, raw)
     return (note_path, note, raw) if note is not None else (transcript, raw, raw)
 
 
 def _article_chat_inputs(library: Path, article_id: str, cache_dir: Path | None):
+    from .ai.models import NoteDocument
+    from .article_chat import load_article_chat
+    from .renderers.site import article_metadata
+
     with _library_lock(library, cache_dir):
         article = _article_path(library, article_id)
         history = load_article_chat(article.parent)
         try:
             source, document, raw = _article_source(article)
-            extras = load_extras(source)
+            extras = _desktop.load_extras(source)
             title = article_metadata(document, source, overview=extras.reading)["title"]
         except LinkReadError as exc:
             # Archive validation messages can include a field's raw input.
@@ -138,20 +158,39 @@ def _source_metadata(raw: TranscriptDocument) -> dict:
 
 def _user_highlights_command(args: argparse.Namespace, library: Path, cache_dir: Path | None) -> None:
     action = args.command.removeprefix("user-highlights-")
+    if action == "load":
+        article = _article_path(library, args.article_id)
+        try:
+            article.with_name(USER_HIGHLIGHTS_FILENAME).lstat()
+        except FileNotFoundError:
+            _emit("user_highlights", articleId=args.article_id, highlights=[])
+            return
+
+    from .user_highlights import (
+        _add_locked as _add_highlight_locked,
+        delete_user_highlight,
+        read_highlight_payload,
+        update_user_highlight,
+    )
+
     payload = (read_highlight_payload(args.payload_file, update=action == "update")
                if action in ("add", "update") else {})
     highlight = None
-    with _library_lock(library, cache_dir):
-        article = _article_path(library, args.article_id)
+    with (nullcontext() if action == "load" else _library_lock(library, cache_dir)):
         if action == "load":
-            document = load_user_highlights(article.parent)
+            document = _desktop.load_user_highlights(article.parent)
             if not document.highlights:
                 _emit("user_highlights", articleId=args.article_id, highlights=[])
                 return
-        archive_signature(article.parent)
+        else:
+            article = _article_path(library, args.article_id)
+            archive_signature(article.parent)
         try:
-            raw = load_transcript(article.with_name("transcript.json"))
-        except LinkReadError as exc:
+            transcript = article.with_name("transcript.json")
+            if not is_regular_file(transcript.lstat()):
+                raise LinkReadError("The original subtitle path is unavailable")
+            raw = _desktop.load_transcript(transcript)
+        except (LinkReadError, OSError) as exc:
             raise LinkReadError("Could not read the saved article materials. Check the article and try again") from exc
         if action == "add":
             highlight, document = _add_highlight_locked(article.parent, raw, **payload)
@@ -165,6 +204,8 @@ def _user_highlights_command(args: argparse.Namespace, library: Path, cache_dir:
 
 
 def _source_info_metadata(source: SourceInfo) -> dict:
+    from .renderers.formatting import source_info_link
+
     return {
         "title": source.title,
         "platform": source.platform,
@@ -184,9 +225,33 @@ def _linked_source(folder: Path, source: SourceInfo) -> dict | None:
 
 
 def _article_record(article: Path, *, archived: tuple[Path, TranscriptDocument | NoteDocument, TranscriptDocument] | None = None) -> dict:
-    source, document, raw = archived if archived is not None else _article_source(article)
+    from .renderers.reading_state import reading_state_key
+    from .renderers.site import article_metadata
+
+    transcript = article.with_name("transcript.json")
+    if archived is None:
+        if not is_regular_file(transcript.lstat()):
+            raise LinkReadError("The original subtitle path is unavailable")
+        raw = _desktop.load_transcript(transcript)
+        source = transcript
+        for name in ("note-polished.json", "note.json"):
+            path = article.with_name(name)
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if not is_regular_file(info):
+                raise LinkReadError(f"The notes path is unavailable: {path}")
+            if source == transcript and info.st_size > 0:
+                source = path
+        has_analysis = source != transcript
+    else:
+        from .ai.models import NoteDocument
+
+        source, document, raw = archived
+        has_analysis = isinstance(document, NoteDocument)
     details = read_article_details(article.parent)
-    metadata = article_metadata(document, source, overview=load_reading_overview(source), details=details)
+    metadata = article_metadata(raw, source, overview=None, details=details)
     appearance = _source_metadata(raw)
     linked = details.get("linkedSource") if details and raw.source.platform == "local" else None
     if linked:
@@ -197,7 +262,7 @@ def _article_record(article: Path, *, archived: tuple[Path, TranscriptDocument |
         "title": metadata["title"],
         "category": metadata["category"],
         "tags": library_tags(metadata["tags"]),
-        "hasAnalysis": isinstance(document, NoteDocument),
+        "hasAnalysis": has_analysis,
         "updatedAt": int(article.stat().st_mtime * 1000),
         "readingKey": reading_state_key(raw),
         "localCover": local_cover_url(article.parent),
@@ -206,8 +271,12 @@ def _article_record(article: Path, *, archived: tuple[Path, TranscriptDocument |
 
 
 def _article_details_record(article: Path) -> dict:
+    from .renderers.catalog import load_catalog, load_user_metadata
+    from .renderers.formatting import display_title
+    from .renderers.site import article_metadata
+
     source, document, raw = _article_source(article)
-    metadata = article_metadata(document, source, overview=load_extras(source).reading)
+    metadata = article_metadata(document, source, overview=_desktop.load_extras(source).reading)
     generated = load_catalog(source, include_user=False)
     user = load_user_metadata(source)
     details = read_article_details(article.parent)
@@ -240,13 +309,16 @@ def _get_article_details(library: Path, article_id: str, *, cache_dir: Path | No
 
 
 def _linked_appearance(url: str) -> dict[str, str]:
+    from .pipeline import video_source_key
+    from .renderers.formatting import source_info_link
+
     try:
-        preview = video_metadata(url)
+        preview = _desktop.video_metadata(url)
         resolved = source_info_link(preview.source)
         key = video_source_key(url)
         if not resolved or (key and key != video_source_key(resolved)):
             raise LinkReadError("The source link does not match the returned video information")
-        if urlsplit(url).hostname in BILIBILI_SHORT_HOSTS and preview.source.platform != "bilibili":
+        if urlsplit(url).hostname in SHORT_HOSTS and preview.source.platform != "bilibili":
             raise LinkReadError("The Bilibili short link returned a different platform")
         if preview.source.title == preview.source.video_id:
             raise LinkReadError("The source returned no usable title")
@@ -263,6 +335,9 @@ def _linked_appearance(url: str) -> dict[str, str]:
 
 def _update_article_details(library: Path, article_id: str, values: object, *,
                             cache_dir: Path | None = None) -> dict:
+    from .renderers.catalog import load_catalog
+    from .renderers.formatting import display_title
+
     if (not isinstance(values, dict) or not {"title", "category"} <= values.keys()
             or values.keys() - {"title", "category", "sourceUrl"}):
         raise LinkReadError("Provide both title and category; use null to restore the original value")
@@ -286,7 +361,7 @@ def _update_article_details(library: Path, article_id: str, values: object, *,
                     raise LinkReadError("Only local subtitle articles can link a source")
                 signature = archive_signature(article.parent)
             linked = _linked_appearance(source_url)
-            fetched_cover = fetch_cover_bytes(linked.get("thumbnailUrl")) if linked else None
+            fetched_cover = _desktop.fetch_cover_bytes(linked.get("thumbnailUrl")) if linked else None
 
     with _library_lock(library, cache_dir):
         article = _article_path(library, article_id)
@@ -324,16 +399,20 @@ def _update_article_details(library: Path, article_id: str, values: object, *,
 
 def _article_markdown(library: Path, article_id: str, *, content: str = "full",
                       include_timestamped: bool = True, cache_dir: Path | None = None) -> str:
+    from .renderers.markdown import render_markdown
+    from .renderers.site import article_metadata
+    from .translation import load_edition
+
     _article_path(library, article_id)
     with _library_lock(library, cache_dir):
         article = _article_path(library, article_id)
         archive_signature(article.parent)
         source, document, raw = _reader_source(article)
-        metadata = article_metadata(document, source, overview=load_extras(source).reading)
+        metadata = article_metadata(document, source, overview=_desktop.load_extras(source).reading)
         return render_markdown(document, content=content, include_timestamped=include_timestamped,
                                title=metadata["title"], category=metadata["category"],
                                edition=load_edition(article.parent, raw),
-                               user_highlights=load_user_highlights(article.parent).highlights)
+                               user_highlights=_desktop.load_user_highlights(article.parent).highlights)
 
 
 def _valid_cached_record(record: object, article_id: str) -> bool:
@@ -379,78 +458,94 @@ def _library_records(library: Path, *, cache_dir: Path | None = None) -> dict:
         return {"articles": [], "unavailable": 0}
     if library.is_symlink() or not library.is_dir():
         raise LinkReadError("The library folder is unavailable")
+    if cache_dir is not None and cache_dir.is_symlink():
+        raise LinkReadError("The local cache folder is unavailable")
+    path = (cache_dir if cache_dir is not None else library) / LIBRARY_INDEX
+    implementation = library_index_signature()
+    cached = read_cache(path, limit=32 * 1024 * 1024)
+    entries = (cached.get("entries") if cached and cached.get("version") == INDEX_VERSION
+               and cached.get("implementation") == implementation else None)
+    if not isinstance(entries, dict):
+        entries = {}
+    updated = {}
+    unavailable = 0
+    misses = []
+    for folder in sorted(library.iterdir(), key=lambda item: item.name):
+        article_id = folder.name
+        if article_id.startswith("."):
+            continue
+        if folder.is_symlink():
+            if any((folder / name).exists() or (folder / name).is_symlink()
+                   for name in PUBLISHED_MARKER_NAMES):
+                unavailable += 1
+            continue
+        if not folder.is_dir():
+            continue
+        if not any((folder / name).exists() or (folder / name).is_symlink()
+                   for name in PUBLISHED_MARKER_NAMES):
+            continue
+        try:
+            article = _article_path(library, article_id)
+            signature = library_entry_signature(folder)
+            previous = entries.get(article_id)
+            record = previous.get("record") if isinstance(previous, dict) else None
+            if (isinstance(previous, dict) and previous.get("inputs") == signature
+                    and _valid_cached_record(record, article_id)
+                    and previous.get("digest") == _record_digest(record)):
+                updated[article_id] = previous
+            else:
+                misses.append((article, signature))
+        except (LinkReadError, OSError, ValueError):
+            unavailable += 1
+
+    def parse_miss(miss: tuple[Path, str]) -> tuple[str, dict | None]:
+        article, signature = miss
+        article_id = article.parent.name
+        try:
+            for attempt in range(3):
+                record = _article_record(article)
+                after = library_entry_signature(article.parent)
+                if after == signature:
+                    return article_id, {"inputs": after, "record": record, "digest": _record_digest(record)}
+                if attempt == 1:
+                    time.sleep(0.15)
+                signature = after
+                article = _article_path(library, article_id)
+        except (LinkReadError, OSError, ValueError):
+            pass
+        return article_id, None
+
+    if len(misses) > 1:
+        with ThreadPoolExecutor(max_workers=min(6, len(misses))) as executor:
+            parsed = list(executor.map(parse_miss, misses))
+    else:
+        parsed = [parse_miss(miss) for miss in misses]
+    for article_id, entry in parsed:
+        if entry is None:
+            unavailable += 1
+        else:
+            updated[article_id] = entry
+
+    index = {"version": INDEX_VERSION, "implementation": implementation, "entries": updated}
     with ExitStack() as stack:
-        writable = True
         try:
             stack.enter_context(_library_lock(library, cache_dir))
         except OSError:
-            # Read-only archives remain browsable; skip writing acceleration
-            # metadata when the shared mutation lock cannot be acquired.
-            writable = False
-        index_root = cache_dir if cache_dir is not None else library
-        path = index_root / LIBRARY_INDEX
-        implementation = implementation_signature()
-        cached = read_cache(path, limit=32 * 1024 * 1024)
-        entries = (cached.get("entries") if cached and cached.get("version") == INDEX_VERSION
-                   and cached.get("implementation") == implementation else None)
-        if not isinstance(entries, dict):
-            entries = {}
-        updated = {}
-        articles = []
-        unavailable = 0
-        for folder in sorted(library.iterdir(), key=lambda item: item.name):
-            article_id = folder.name
-            if article_id.startswith("."):
-                continue
-            if folder.is_symlink():
-                if any((folder / name).exists() or (folder / name).is_symlink()
-                       for name in PUBLISHED_MARKER_NAMES):
-                    unavailable += 1
-                continue
-            if not folder.is_dir():
-                continue
-            if not any((folder / name).exists() or (folder / name).is_symlink()
-                       for name in PUBLISHED_MARKER_NAMES):
-                continue
-            try:
-                article = _article_path(library, article_id)
-                signature = archive_signature(article.parent)
-                previous = entries.get(article_id)
-                record = previous.get("record") if isinstance(previous, dict) else None
-                if (isinstance(previous, dict) and previous.get("inputs") == signature
-                        and _valid_cached_record(record, article_id)
-                        and previous.get("digest") == _record_digest(record)):
-                    entry = previous
-                else:
-                    for attempt in range(3):
-                        record = _article_record(article)
-                        # Other tools or iCloud Drive dataless materialization may
-                        # update file metadata while reading. Never attach a cache
-                        # entry to a signature captured earlier.
-                        after = archive_signature(article.parent)
-                        if after == signature:
-                            break
-                        signature = after
-                        if attempt == 1:
-                            time.sleep(0.15)
-                    else:
-                        raise LinkReadError("The article is being updated. Refresh later")
-                    entry = {"inputs": signature, "record": record, "digest": _record_digest(record)}
-                updated[article_id] = entry
-                articles.append(record)
-            except (LinkReadError, OSError, ValueError):
-                unavailable += 1
-        index = {"version": INDEX_VERSION, "implementation": implementation, "entries": updated}
-        if writable and index != cached:
-            save_cache(path, index)
-        if writable:
-            cleanup_stale_previews(library, cache_dir=cache_dir)
-        articles.sort(key=lambda item: (item["updatedAt"], item["title"]), reverse=True)
-        return {"articles": articles, "unavailable": unavailable}
+            # Read-only archives remain browsable without acceleration metadata.
+            pass
+        else:
+            if index != cached:
+                save_cache(path, index)
+            _desktop.cleanup_stale_previews(library, cache_dir=cache_dir)
+    articles = [updated[key]["record"] for key in sorted(updated)]
+    articles.sort(key=lambda item: (item["updatedAt"], item["title"]), reverse=True)
+    return {"articles": articles, "unavailable": unavailable}
 
 
 def _reader_source(article: Path):
     """Use separately refreshed source notes without changing archived transcripts."""
+    from .source_notes import with_source_notes
+
     source, document, raw = _article_source(article)
     document = with_source_notes(document, article.parent)
     raw = with_source_notes(raw, article.parent)
@@ -459,6 +554,8 @@ def _reader_source(article: Path):
 
 def _preview_record(library: Path, preview_id: str, raw: TranscriptDocument, *,
                     cache_dir: Path | None = None) -> dict:
+    from .transcript_previews import preview_folder
+
     folder = preview_folder(library, preview_id, cache_dir=cache_dir)
     return {**_source_metadata(raw), "id": "preview-" + preview_id, "previewId": preview_id,
             "category": "", "hasAnalysis": False,
@@ -475,29 +572,48 @@ def _prepared_reader(article: Path, *, reading: dict | None = None,
     previous = cached_reader(article, signature, reading_signature=reading_sig, cache_dir=cache_dir)
     if previous is not None:
         return previous
-    if materialize_dataless_archive(article.parent):
-        signature = archive_signature(article.parent, reader=True)
-        previous = cached_reader(article, signature, reading_signature=reading_sig, cache_dir=cache_dir)
-        if previous is not None:
-            return previous
     cached, _ = reader_cache_paths(article, cache_dir)
-    if cached.is_symlink():
-        raise LinkReadError("The reading cache path is unavailable")
-    if cache_dir is not None:
-        cached.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with ExitStack() as stack:
+        if cache_dir is not None:
+            cached.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if cached.parent.is_symlink():
+                raise LinkReadError("The reading cache path is unavailable")
+            try:
+                stack.enter_context(file_lock(cached.parent / ".reader.lock"))
+            except OSError:
+                # An unavailable lock must not prevent reusing an existing cache.
+                pass
+            signature = archive_signature(article.parent, reader=True)
+            previous = cached_reader(article, signature, reading_signature=reading_sig, cache_dir=cache_dir)
+            if previous is not None:
+                return previous
+        if materialize_dataless_archive(article.parent):
+            signature = archive_signature(article.parent, reader=True)
+            previous = cached_reader(article, signature, reading_signature=reading_sig, cache_dir=cache_dir)
+            if previous is not None:
+                return previous
+        return _render_reader(article, cached, signature, normalized_reading, reading_sig, cache_dir=cache_dir)
+
+
+def _render_reader(article: Path, cached: Path, signature: str, normalized_reading: dict, reading_sig: str, *,
+                   cache_dir: Path | None) -> dict:
+    from .renderers.reading_state import reading_state_key
+    from .renderers.site import article_metadata
+    from .translation import load_edition
+
     for attempt in range(3):
         source, document, raw = _reader_source(article)
-        extras = load_extras(source)
+        extras = _desktop.load_extras(source)
         metadata = article_metadata(document, source, overview=extras.reading)
         # Only saved covers and saved cover URLs are read here; opening stays offline.
         linked = _linked_source(article.parent, raw.source)
         cover = cover_source(article.parent, linked["thumbnailUrl"] if linked else _source_metadata(raw)["thumbnailUrl"])
-        html = render_html(document, title=metadata["title"], category=metadata["category"],
+        html = _desktop.render_html(document, title=metadata["title"], category=metadata["category"],
                            description=metadata["description"], extras=extras,
                            reading_state=reading_state(article.parent), edition=load_edition(article.parent, raw),
                            cover_url=cover, cover_platform=linked.get("platform") if linked else None,
                            reading_preferences=normalized_reading,
-                           user_highlights=load_user_highlights(article.parent).highlights)
+                           user_highlights=_desktop.load_user_highlights(article.parent).highlights)
         after = archive_signature(article.parent, reader=True)
         if after == signature:
             write_text(cached, html)
@@ -516,6 +632,12 @@ def _refresh_shownotes(
     article: Path, *, cookies_from_browser: str | None = None, cookies_file: Path | None = None,
     reading: dict | None = None, cache_dir: Path | None = None,
 ) -> dict:
+    from .pipeline import video_source_key
+    from .renderers.formatting import source_info_link
+    from .renderers.shownotes import description_html
+    from .source_notes import MAX_SOURCE_NOTES_BYTES
+    from .workspace import _source_key
+
     _, _, raw = _article_source(article)
     url = source_info_link(raw.source)
     key = video_source_key(url) if url else None
@@ -523,7 +645,7 @@ def _refresh_shownotes(
         raise LinkReadError("This article has no source from which to fetch Shownotes.", code="shownotes_source_missing")
     auth = _youtube_auth_options(url, local_file=False, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
     with error_context("shownotes"):
-        source = shownotes_metadata(url, **auth) if auth else shownotes_metadata(url)
+        source = _desktop.shownotes_metadata(url, **auth) if auth else _desktop.shownotes_metadata(url)
     refreshed_url = source_info_link(source)
     if (source.platform != raw.source.platform or not refreshed_url
             or key != video_source_key(refreshed_url)):
@@ -542,7 +664,7 @@ def _refresh_shownotes(
     with _library_lock(article.parent.parent, cache_dir):
         _article_path(article.parent.parent, article.parent.name)
         archive_signature(article.parent)
-        if _source_key(load_transcript(article.with_name("transcript.json"))) != key:
+        if _source_key(_desktop.load_transcript(article.with_name("transcript.json"))) != key:
             raise LinkReadError("The description did not match this article's source. Existing Shownotes were kept.", code="shownotes_source_mismatch")
         write_text(overlay, content)
         return {"status": "updated", **_prepared_reader(article, reading=reading, cache_dir=cache_dir)}
@@ -551,6 +673,11 @@ def _refresh_shownotes(
 
 def _resolve_duplicate_source(source: str, *, local_file: bool, session=None) -> tuple[str, str]:
     """Resolve source key and canonical URL (only contacting network for short URLs)."""
+    from .extractors.local import extract_local
+    from .metadata import canonical_video_url
+    from .pipeline import video_source_key
+    from .workspace import _source_key
+
     if local_file:
         path = Path(source)
         if not path.is_absolute() or not path.is_file():
@@ -559,7 +686,7 @@ def _resolve_duplicate_source(source: str, *, local_file: bool, session=None) ->
         key = _source_key(document)
         return key, source
     url = _video_url(source)
-    if urlsplit(url).hostname in BILIBILI_SHORT_HOSTS:
+    if urlsplit(url).hostname in SHORT_HOSTS:
         url = canonical_video_url(url, session=session)
     key = video_source_key(url)
     if key is None:
@@ -569,6 +696,8 @@ def _resolve_duplicate_source(source: str, *, local_file: bool, session=None) ->
 
 def _duplicate(source: str, library: Path, *, local_file: bool, session=None) -> dict:
     """Look up an existing completed article using the canonical source key."""
+    from .workspace import find_workspace
+
     key, _ = _resolve_duplicate_source(source, local_file=local_file, session=session)
     folder = find_workspace(library, key) if key else None
     article = None
@@ -627,11 +756,15 @@ def _publish_replacement(generated: Path, library: Path, *, cache_dir: Path | No
 
 
 def _publish_replacement_locked(generated: Path, library: Path, *, separate_cache: bool = False) -> Path:
+    from .article_chat import preserve_article_chat
+    from .user_highlights import preserve_user_highlights
+    from .workspace import _source_key, find_workspace
+
     if generated.name not in PUBLISHED_MARKER_NAMES:
         raise LinkReadError("The generated article file is unavailable")
     _article_path(generated.parent.parent, generated.parent.name)
     archive_signature(generated.parent)
-    raw = load_transcript(generated.parent / "transcript.json")
+    raw = _desktop.load_transcript(generated.parent / "transcript.json")
     key = _source_key(raw)
     previous = find_workspace(library, key)
     destination = previous or library / generated.parent.name
@@ -669,7 +802,7 @@ def _publish_replacement_locked(generated: Path, library: Path, *, separate_cach
             old_transcript_path = destination / "transcript.json"
             if old_transcript_path.is_symlink():
                 raise LinkReadError("The original subtitle path is unavailable")
-            old_raw = load_transcript(old_transcript_path)
+            old_raw = _desktop.load_transcript(old_transcript_path)
             if _source_key(old_raw) != key:
                 raise LinkReadError("The article archive does not match the original subtitles. The existing article was kept")
             try:
@@ -748,6 +881,8 @@ def _publish_replacement_locked(generated: Path, library: Path, *, separate_cach
 def _youtube_auth_options(
     source: str, *, local_file: bool, cookies_from_browser: str | None = None, cookies_file: Path | None = None,
 ) -> dict:
+    from .pipeline import video_source_key
+
     if local_file or not (video_source_key(source) or "").startswith("youtube-"):
         return {}
     options: dict = {}
@@ -762,6 +897,11 @@ def _download_subtitles(
     source: str, library: Path, *, cookies_from_browser: str | None = None, cookies_file: Path | None = None,
     cache_dir: Path | None = None,
 ) -> dict:
+    from .pipeline import extract as extract_source
+    from .renderers.reading_state import reading_state_key
+    from .transcript_previews import save_preview
+    from .workspace import _source_key
+
     url = _video_url(source.strip())
     auth = _youtube_auth_options(url, local_file=False, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
     with error_context("extract"):
@@ -781,6 +921,10 @@ def _download_subtitles(
 
 def _export_subtitles(library: Path, target_id: str, *, fmt: SubtitleFormat, preview: bool,
                       cache_dir: Path | None = None) -> dict:
+    from .renderers.formatting import display_title
+    from .renderers.subtitles import render_subtitles
+    from .transcript_previews import load_preview
+
     if preview:
         _, raw = load_preview(library, target_id, cache_dir=cache_dir)
     else:
@@ -803,6 +947,13 @@ def _generate_with_replacement(
 ) -> Path:
     # Files and videos share the same enrichment, polish and publication pipeline.
     # ASR is irrelevant to subtitle files and must never be invoked for them.
+    from .ai.checkpoints import provider_identity
+    from .ai.models import NoteDocument
+    from .extractors.local import extract_local
+    from .progress import report
+    from .renderers.site import load_document
+    from .workspace import find_workspace
+
     stage_base = cache_dir if cache_dir is not None else library
     options: dict = {"asr": asr, "asr_cache_dir": stage_base / ".asr"} if asr and not local_file else {}
     options.update(_youtube_auth_options(
@@ -850,7 +1001,7 @@ def _generate_with_replacement(
             if local_file and (old_workspace / "transcript.json").is_file():
                 if (old_workspace / "transcript.json").is_symlink():
                     raise LinkReadError("The original transcript cache is unavailable", code="cache_invalid")
-                if load_transcript(old_workspace / "transcript.json") != extract_local(Path(source)):
+                if _desktop.load_transcript(old_workspace / "transcript.json") != extract_local(Path(source)):
                     replace = True
 
     def persisted_progress(event):
@@ -862,7 +1013,7 @@ def _generate_with_replacement(
         progress(event)
 
     if not replace and cache_dir is None:
-        return generate_article(effective_source, provider, library=library, progress=persisted_progress, **options)
+        return _desktop.generate_article(effective_source, provider, library=library, progress=persisted_progress, **options)
 
     library.mkdir(parents=True, exist_ok=True)
     if cache_dir is not None:
@@ -883,9 +1034,9 @@ def _generate_with_replacement(
         if replace:
             report(progress, "replace", "Generating a separate version, reusing verified stages for the same source and model. The existing article remains available until completion")
         generate_kwargs = {**options}
-        if generate_article is _DEFAULT_GENERATE_ARTICLE:
+        if _desktop.generate_article is _desktop._DEFAULT_GENERATE_ARTICLE:
             generate_kwargs["allow_corrupt_replace"] = True
-        generated = generate_article(
+        generated = _desktop.generate_article(
             effective_source, provider, library=stage_root, progress=persisted_progress,
             **generate_kwargs,
         )
@@ -911,6 +1062,9 @@ def _stage_hash(value: dict) -> str:
 def _resolve_generation_stage(
     stages: Path, source_key: str, identity: dict, expected: TranscriptDocument | None,
 ) -> tuple[str, dict]:
+    from .transcript_previews import snapshot_id
+    from .workspace import find_workspace
+
     value = {"version": 1, "sourceKey": source_key, "provider": identity}
     key = _stage_hash(value)
     if expected is not None:
@@ -923,7 +1077,7 @@ def _resolve_generation_stage(
                 if existing and (existing / "transcript.json").is_file():
                     if (existing / "transcript.json").is_symlink():
                         raise LinkReadError("The original transcript cache for the separate version is unavailable", code="cache_invalid")
-                    if load_transcript(existing / "transcript.json") != expected:
+                    if _desktop.load_transcript(existing / "transcript.json") != expected:
                         value = {**value, "transcriptId": snapshot_id(expected)}
                         key = _stage_hash(value)
     return key, value
@@ -979,6 +1133,8 @@ def _start_parent_watcher() -> None:
                 pass
         except OSError:
             pass
+        from .ai.agent_cli import stop_agent_processes
+
         stop_agent_processes(wait_timeout=3)
         os._exit(1)
 
@@ -992,8 +1148,17 @@ def _register_shutdown_handler(handler) -> None:
 
 
 def _stop_article_chat(signum: int, _frame: object) -> None:
+    from .ai.agent_cli import stop_agent_processes
+
     stop_agent_processes()
     raise SystemExit(128 + signum)
+
+
+class _ProviderChoices:
+    def __iter__(self):
+        from .ai.tools import tool_ids
+
+        return iter(tool_ids())
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1002,7 +1167,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cache-dir", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     generate = commands.add_parser("generate")
-    generate.add_argument("--provider", choices=tool_ids(), default="codex")
+    generate.add_argument("--provider", choices=_ProviderChoices(), default="codex", metavar="PROVIDER")
     generate.add_argument("--base-url")
     generate.add_argument("--model")
     generate.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high", "xhigh", "max", "ultra"))
@@ -1070,7 +1235,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat_load.add_argument("article_id")
     commands.add_parser("article-chat-clear").add_argument("article_id")
     chat_ask = commands.add_parser("article-chat-ask")
-    chat_ask.add_argument("--provider", choices=tool_ids(), default="codex")
+    chat_ask.add_argument("--provider", choices=_ProviderChoices(), default="codex", metavar="PROVIDER")
     chat_ask.add_argument("--base-url")
     chat_ask.add_argument("--model")
     chat_ask.add_argument("--executable")
@@ -1120,6 +1285,10 @@ def main() -> int:
         if args.command in {"generate", "library"}:
             _recover_backups(library, cache_dir=cache_dir)
         if args.command == "generate":
+            from .ai.agent_cli import SPECS as AGENT_CLI_SPECS, stop_agent_processes
+            from .asr.config import AsrConfig
+            from .transcript_previews import resume_preview, save_preview
+
             if args.provider in AGENT_CLI_SPECS:
                 _register_shutdown_handler(stop_agent_processes)
             lock = Lock()
@@ -1131,7 +1300,7 @@ def main() -> int:
                     if event.source is not None:
                         fields["metadata"] = _source_info_metadata(event.source)
                     if event.stage == "saved_transcript" and event.work_dir is not None:
-                        raw = load_transcript(Path(event.work_dir) / "transcript.json")
+                        raw = _desktop.load_transcript(Path(event.work_dir) / "transcript.json")
                         fields["metadata"] = _source_metadata(raw)
                         fields["previewId"] = save_preview(library, raw, source=requested_source,
                                                            local_file=args.local_file, render_preview=False,
@@ -1152,7 +1321,7 @@ def main() -> int:
                     provider_kwargs["reasoning_effort"] = args.reasoning_effort
                 if args.provider == "api" and api_token is not None:
                     provider_kwargs["token"] = api_token
-                provider = make_provider(args.provider, **provider_kwargs)
+                provider = _desktop.make_provider(args.provider, **provider_kwargs)
             article = _generate_with_replacement(
                 source, library, send_progress, local_file=local_input,
                 replace=args.replace, provider=provider, page_language=args.page_language,
@@ -1161,9 +1330,9 @@ def main() -> int:
                 asr=(AsrConfig(base_url=args.asr_base_url, model=args.asr_model,
                                max_minutes=args.asr_max_minutes, chunk_minutes=args.asr_chunk_minutes,
                                token=asr_token, ffmpeg_path=args.ffmpeg_path) if args.asr else None))
-            _emit("completed", output=article.name, article=_article_record(article))
+            _emit("completed", output=article.name, article=_article_record(article, archived=_article_source(article)))
         elif args.command == "preview":
-            _emit("preview", **video_metadata(args.source).public())
+            _emit("preview", **_desktop.video_metadata(args.source).public())
         elif args.command == "check-source":
             from .source_readiness import check_source
             _emit("source_check", **check_source(
@@ -1179,6 +1348,9 @@ def main() -> int:
                 library, args.target_id, fmt=args.format, preview=args.preview, cache_dir=cache_dir,
             ))
         elif args.command == "test-asr":
+            from .asr.bailian import BailianAsr
+            from .asr.config import AsrConfig
+
             client = BailianAsr(AsrConfig(base_url=args.base_url, model=args.model, token=asr_token))
             segments = client.test_connection()
             _emit("connection", ok=True, message="Connected", sentences=len(segments))
@@ -1188,16 +1360,22 @@ def main() -> int:
                 cookies_from_browser=args.cookies_from_browser, cookies_file=args.cookies,
             ))
         elif args.command == "test-api":
+            from .ai.openai_compatible import OpenAICompatibleProvider
+
             api = OpenAICompatibleProvider(base_url=args.base_url, model=args.model, token=api_token)
             api.test_connection()
             _emit("connection", ok=True, message="Connected. The model and Token are available")
         elif args.command == "duplicate":
+            from .transcript_previews import resume_preview
+
             source = args.source
             if args.resume_preview:
                 source = str(resume_preview(library, args.resume_preview, source=source, local_file=args.local_file,
                                             cache_dir=cache_dir))
             _emit("duplicate", **_duplicate(source, library, local_file=args.local_file or bool(args.resume_preview)))
         elif args.command == "validate-subtitle":
+            from .extractors.local import extract_local
+
             try:
                 extract_local(Path(args.source))
             except (LinkReadError, ValueError, OverflowError) as exc:
@@ -1206,6 +1384,8 @@ def main() -> int:
         elif args.command == "library":
             _emit("library", **_library_records(library, cache_dir=cache_dir))
         elif args.command == "search-library":
+            from .library_search import search_library
+
             query = args.query.strip()[:200]
             _emit("library_search", query=query, hits=search_library(library, query, limit=args.limit, cache_dir=cache_dir))
         elif args.command == "article-details":
@@ -1213,21 +1393,28 @@ def main() -> int:
         elif args.command.startswith("user-highlights-"):
             _user_highlights_command(args, library, cache_dir)
         elif args.command == "article-chat-load":
+            from .article_chat import suggested_questions
+
             _, raw, note, extras, history, title = _article_chat_inputs(library, args.article_id, cache_dir)
             _emit("article_chat", articleId=args.article_id,
                   messages=[message.model_dump(mode="json") for message in history.messages],
                   suggestedQuestions=suggested_questions(raw, note, extras, language=args.language, title=title),
                   hasAnalysis=note is not None)
         elif args.command == "article-chat-clear":
+            from .article_chat import clear_article_chat
+
             article = _article_path(library, args.article_id)
             clear_article_chat(article.parent, lock_dir=cache_dir)
             _emit("article_chat_cleared", articleId=args.article_id)
         elif args.command == "article-chat-ask":
+            from .ai.agent_cli import SPECS as AGENT_CLI_SPECS
+            from .article_chat import ask_article_chat, read_chat_payload
+
             if args.provider in AGENT_CLI_SPECS or args.stream and args.provider in ("codex", "claude"):
                 _register_shutdown_handler(_stop_article_chat)
             payload = read_chat_payload(args.payload_file)
             folder, raw, note, extras, history, title = _article_chat_inputs(library, args.article_id, cache_dir)
-            provider = make_provider(args.provider, executable=args.executable, model=args.model,
+            provider = _desktop.make_provider(args.provider, executable=args.executable, model=args.model,
                                      base_url=args.base_url, reasoning_effort=args.reasoning_effort,
                                      token=api_token if args.provider == "api" else None)
             _emit("article_chat_answer", **ask_article_chat(
@@ -1250,10 +1437,13 @@ def main() -> int:
         elif args.command == "reader":
             article = _article_path(library, args.article_id)
             reading = parse_reading_preferences_json(args.reading_preferences)
-            with _library_lock(library, cache_dir):
-                prepared = _prepared_reader(article, reading=reading, cache_dir=cache_dir)
+            prepared = _prepared_reader(article, reading=reading, cache_dir=cache_dir)
             _emit("reader", **prepared)
         elif args.command == "preview-reader":
+            from .renderers.reading_state import reading_state_key
+            from .transcript_previews import prepare_preview
+            from .workspace import _source_key
+
             reading = parse_reading_preferences_json(args.reading_preferences)
             raw, revision = prepare_preview(library, args.preview_id, reading=reading, cache_dir=cache_dir)
             _emit("reader", previewId=args.preview_id, revision=revision, readingKey=reading_state_key(raw),
@@ -1273,6 +1463,8 @@ def main() -> int:
         if args.command.startswith("user-highlights-") and not isinstance(exc, LinkReadError):
             error.update(message="Could not read or save the article highlights. Try again.", retryable=True, action="retry")
         if args.command.startswith("article-chat-"):
+            from .ai.provider import ProviderError
+
             if isinstance(exc, ProviderError) and exc.code != "model_output_invalid":
                 safe_messages = {
                     "authentication_failed": "The AI tool could not authenticate. Check its credentials",

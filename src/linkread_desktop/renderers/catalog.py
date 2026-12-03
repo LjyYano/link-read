@@ -1,18 +1,22 @@
 """Persist bookshelf topics separately from raw transcripts and user overrides."""
 
+from __future__ import annotations
+
 from datetime import date, datetime
 import json
 from pathlib import Path
 import re
-from typing import Literal
+from typing import Literal, TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ..ai.models import NoteDocument
 from ..article_details import read_article_details
 from ..errors import ExtractionError, LinkReadError
 from ..models import TranscriptDocument
 from ..storage import write_text
+
+if TYPE_CHECKING:
+    from ..ai.models import NoteDocument
 
 
 class CatalogMetadata(BaseModel):
@@ -120,7 +124,7 @@ def _file_date(path: Path) -> str:
 
 def source_date(document: TranscriptDocument | NoteDocument, source: Path) -> tuple[str, str]:
     """Resolve a real publication date or the same transcript's archive date."""
-    transcript = document.transcript if isinstance(document, NoteDocument) else document
+    transcript = document if isinstance(document, TranscriptDocument) else document.transcript
     published = _iso_date((transcript.source.published_at or "")[:10])
     if published:
         return published, "published"

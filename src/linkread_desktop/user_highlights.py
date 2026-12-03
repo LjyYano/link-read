@@ -11,14 +11,13 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
-from .article_state import archive_mutation
+from .article_state import USER_HIGHLIGHTS_FILENAME, archive_mutation
 from .errors import LinkReadError
 from .fs_safe import is_regular_file, read_regular_file
 from .models import TranscriptDocument
 from .renderers.formatting import time_label
 from .storage import write_text
 
-USER_HIGHLIGHTS_FILENAME = ".user-highlights.json"
 MAX_HIGHLIGHTS_BYTES = 1024 * 1024
 MAX_HIGHLIGHTS = 500
 HighlightColor = Literal["amber", "blue", "green", "rose"]

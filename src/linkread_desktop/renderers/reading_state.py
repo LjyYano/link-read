@@ -1,12 +1,17 @@
 """Stable browser reading identities, independent of mutable metadata."""
 
+from __future__ import annotations
+
 from hashlib import sha256
 import json
 from struct import iter_unpack
+from typing import TYPE_CHECKING
 
-from ..ai.models import NoteDocument
 from ..models import TranscriptDocument
 from .formatting import source_link
+
+if TYPE_CHECKING:
+    from ..ai.models import NoteDocument
 
 
 def position_fingerprint(text: str) -> str:
@@ -20,7 +25,7 @@ def position_fingerprint(text: str) -> str:
 
 
 def reading_state_key(document: TranscriptDocument | NoteDocument) -> str:
-    transcript = document.transcript if isinstance(document, NoteDocument) else document
+    transcript = document if isinstance(document, TranscriptDocument) else document.transcript
     canonical = source_link(transcript)
     if canonical:
         if transcript.source.platform == "apple_podcasts":

@@ -4,13 +4,39 @@ use crate::platform::open_regular_read;
 
 const MAX_NOTE_BYTES: u64 = 32 * 1024 * 1024;
 
+#[cfg(any(target_os = "macos", test))]
+fn is_dataless(flags: u32) -> bool {
+    flags & 0x4000_0000 != 0 // macOS SF_DATALESS
+}
+
 /// Add only the stored note's actual takeaways to the desktop preview.
 /// The source HTML and JSON files remain untouched.
-pub fn with_takeaways(mut html: String, article_path: &Path) -> String {
+pub fn with_takeaways(html: String, article_path: &Path) -> String {
+    with_available_takeaways(html, article_path, |_note_path| {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::macos::fs::MetadataExt;
+            std::fs::symlink_metadata(_note_path).is_ok_and(|meta| is_dataless(meta.st_flags()))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    })
+}
+
+fn with_available_takeaways(
+    mut html: String,
+    article_path: &Path,
+    note_is_dataless: impl FnOnce(&Path) -> bool,
+) -> String {
     let Some(folder) = article_path.parent() else {
         return html;
     };
     let note_path = folder.join("note.json");
+    if note_is_dataless(&note_path) {
+        return html;
+    }
     let note = open_regular_read(&note_path).ok().and_then(|file| {
         let meta = file.metadata().ok()?;
         if !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
@@ -63,7 +89,7 @@ fn escape_html(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::with_takeaways;
+    use super::{is_dataless, with_available_takeaways, with_takeaways};
     use std::fs;
 
     #[test]
@@ -100,5 +126,23 @@ mod tests {
             fs::write(directory.path().join("note.json"), note).unwrap();
             assert_eq!(with_takeaways(html.to_owned(), &article), html);
         }
+    }
+
+    #[test]
+    fn dataless_note_is_skipped_before_loading_takeaways() {
+        let directory = tempfile::tempdir().unwrap();
+        let article = directory.path().join("article.html");
+        let note = directory.path().join("note.json");
+        let html = "<body>正文</body>";
+        fs::write(&note, r#"{"document_type":"linkread_note","analysis":{"takeaways":["saved"]}}"#).unwrap();
+        assert_eq!(
+            with_available_takeaways(html.to_owned(), &article, |path| {
+                assert_eq!(path, note);
+                is_dataless(0x4000_0001)
+            }),
+            html
+        );
+        assert!(!is_dataless(1));
+        assert!(with_takeaways(html.to_owned(), &article).contains("<li>saved</li>"));
     }
 }

@@ -1,24 +1,22 @@
 """Immutable, offline transcript snapshots, separate from published articles."""
 
+from __future__ import annotations
+
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import shutil
 import time
+from typing import TYPE_CHECKING
 
 from .article_state import archive_mutation
 from .errors import LinkReadError
-from .extractors.local import extract_local
 from .links import canonical_link
-from .models import TranscriptDocument
-from .pipeline import video_source_key
-from .renderers.html import render_html
-from .translation import page_locale
-from .renderers.site import load_transcript
 from .storage import write_text
-from .source_notes import with_source_notes
-from .workspace import _source_key, find_workspace
+
+if TYPE_CHECKING:
+    from .models import TranscriptDocument
 
 
 PREVIEW_DIRECTORY = ".transcript-previews"
@@ -64,6 +62,11 @@ def _unavailable() -> LinkReadError:
 
 
 def _render_preview(library: Path, document: TranscriptDocument, *, reading: dict | None = None) -> str:
+    from .renderers.html import render_html
+    from .source_notes import with_source_notes
+    from .translation import page_locale
+    from .workspace import _source_key, find_workspace
+
     # An explicitly refreshed publisher description can be shown without
     # changing the immutable transcript or any model checkpoint identity.
     archive = find_workspace(library, _source_key(document))
@@ -106,6 +109,8 @@ def _binding(source: str, local_file: bool) -> dict:
 
 
 def _read_manifest(folder: Path, document: TranscriptDocument) -> dict:
+    from .workspace import _source_key
+
     path = folder / "request.json"
     try:
         if path.stat().st_size > 1024 * 1024:
@@ -122,6 +127,8 @@ def _read_manifest(folder: Path, document: TranscriptDocument) -> dict:
 
 
 def load_preview(library: Path, preview_id: str, *, cache_dir: Path | None = None) -> tuple[Path, TranscriptDocument]:
+    from .renderers.site import load_transcript
+
     folder = preview_folder(library, preview_id, cache_dir=cache_dir)
     path = folder / "transcript.json"
     if not path.is_file():
@@ -137,6 +144,9 @@ def save_preview(library: Path, document: TranscriptDocument, *, source: str,
                  local_file: bool, render_preview: bool = True,
                  cache_dir: Path | None = None) -> str:
     """Publish a complete immutable transcript snapshot for resume or preview."""
+    from .renderers.site import load_transcript
+    from .workspace import _source_key
+
     preview_id = snapshot_id(document)
     binding = _binding(source, local_file)
     base = cache_dir if cache_dir is not None else library
@@ -179,6 +189,9 @@ def prepare_preview(library: Path, preview_id: str, *, reading: dict | None = No
 
 def resume_preview(library: Path, preview_id: str, *, source: str,
                    local_file: bool, cache_dir: Path | None = None) -> Path:
+    from .extractors.local import extract_local
+    from .pipeline import video_source_key
+
     folder, document = load_preview(library, preview_id, cache_dir=cache_dir)
     manifest = _read_manifest(folder, document)
     binding = _binding(source, local_file)
