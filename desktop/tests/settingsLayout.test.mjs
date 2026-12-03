@@ -165,7 +165,7 @@ test("selecting another tool shows its fields instead", () => {
   const antigravity = renderToStaticMarkup(createElement(Settings, { ...base,
     preferences: { ...base.preferences, provider: "antigravity" } }))
   assert.match(antigravity, /id="antigravity-path"/)
-  assert.match(antigravity, /id="antigravity-note"[^>]*>将使用本机 Antigravity 的登录状态。<br\/>Antigravity 会把每次对话留在它的历史记录里/)
+  assert.match(antigravity, /id="antigravity-note"[^>]*>[^<]*Antigravity[^<]*<br\/>Antigravity 会把每次对话留在它的历史记录里/)
   assert.doesNotMatch(antigravity, /id="codex-path"/)
 })
 

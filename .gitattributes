@@ -1,0 +1,2 @@
+# The desktop license inventory verifies these upstream files byte for byte.
+/src/linkread_desktop/renderers/vendor/* -text
