@@ -261,7 +261,7 @@ async def verify_prose_typography(page):
       const family = selector => getComputedStyle(document.querySelector(selector)).fontFamily;
       const title = family('.hero h1');
       const prose = ['.article-body', '.shownotes-copy', '.summary-lead', '.summary-line p', '.anki-front', '.anki-back'];
-      const ui = ['.tab', '.reader-search-field', '#reader-toc button', '.summary-line strong', '.anki-card-head', '.cloud-word'];
+      const ui = ['.tab', '.reader-search-field', '#reader-toc button', '.summary-line strong', '.anki-card-head', '.concept-term-action'];
       return { title, allProse: prose.every(selector => family(selector) === title),
         allUi: ui.every(selector => family(selector) === family('body')) };
     }""")
@@ -588,24 +588,21 @@ async def run():
             await expect(page.get_by_role("tab", name="Summary")).to_have_attribute("aria-selected", "true")
             await expect(page.get_by_role("button", name="Scroll tabs left")).to_be_disabled()
             CHECKS.append("visible tab arrows expose Shownotes and keyboard navigation brings Summary back into view")
-            keyword_tab = page.get_by_role("tab", name="Keywords")
+            keyword_tab = page.get_by_role("tab", name="Key Concepts")
             await keyword_tab.click()
-            await expect(page.locator(".keyword-atlas")).to_have_css("background-image", "none")
-            await expect(page.locator(".keyword-cloud.is-positioned")).to_be_visible()
+            await expect(page.locator(".concept-item").first).to_be_visible()
+            await expect(page.locator(".concept-ask-btn").first).to_be_hidden()
             word = page.get_by_role("button", name="reading", exact=True)
-            await word.hover()
-            assert await word.locator(".cloud-label").evaluate("element => getComputedStyle(element).transform") == "none"
-            await page.emulate_media(reduced_motion="no-preference")
-            await page.wait_for_function("""() => {
-              const label = document.querySelector('.cloud-word:hover .cloud-label');
-              return label && new DOMMatrix(getComputedStyle(label).transform).a > 1.08;
-            }""")
             await word.focus()
             await expect(word).to_be_focused()
             await word.press("Enter")
-            await expect(page.locator("#text-search")).to_have_value("reading")
             await expect(page.get_by_role("tab", name="Transcript")).to_have_attribute("aria-selected", "true")
-            CHECKS.append("keyword cloud animates on hover, respects reduced motion and opens search from the keyboard")
+            await expect(page.locator('.reading-paragraph[data-cue-start="0"]')).to_have_class(re.compile("reader-citation-flash"))
+            await keyword_tab.click()
+            await page.get_by_role("button", name="context", exact=True).press("Enter")
+            await expect(page.locator("#text-search")).to_have_value("context")
+            await expect(page.get_by_role("tab", name="Shownotes")).to_have_attribute("aria-selected", "true")
+            CHECKS.append("offline concepts support keyboard navigation to source and local search")
 
             await open_article(page, "article")
             await page.locator('.reading-paragraph[data-cue-start="13"]').evaluate("""p=>{

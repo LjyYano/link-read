@@ -1,0 +1,176 @@
+import type { ArticleChatAnswer, ArticleChatCitation, ArticleChatContext, ArticleChatData, GenerationFailure } from "./api.ts"
+
+type ChatQuestion = { question: string; context: ArticleChatContext | null }
+export type PendingArticleChat = ChatQuestion & { requestId: string; startedAt: number; toolLabel?: string }
+export type ArticleChatSession = {
+  status: "idle" | "loading" | "ready" | "error"
+  messages: ArticleChatData["messages"]
+  suggestedQuestions: string[]
+  draft: string
+  attachedContext: ArticleChatContext | null
+  pending: PendingArticleChat | null
+  error: GenerationFailure | null
+  lastFailed: ChatQuestion | null
+  loadError: string
+}
+export type ArticleChatSessions = Record<string, ArticleChatSession>
+
+export const minChatPanelWidth = 320
+export const defaultChatPanelWidth = 368
+export const maxChatPanelWidth = 480
+
+export function clampChatPanelWidth(width: number, maximum = maxChatPanelWidth) {
+  return Math.round(Math.max(minChatPanelWidth, Math.min(maximum, maxChatPanelWidth, width)))
+}
+
+const emptySession: ArticleChatSession = {
+  status: "idle", messages: [], suggestedQuestions: [], draft: "", attachedContext: null,
+  pending: null, error: null, lastFailed: null, loadError: "",
+}
+
+export function articleChatSession(sessions: ArticleChatSessions, articleId: string): ArticleChatSession {
+  return Object.prototype.hasOwnProperty.call(sessions, articleId) ? sessions[articleId] : emptySession
+}
+
+function updateSession(sessions: ArticleChatSessions, articleId: string, update: (session: ArticleChatSession) => ArticleChatSession) {
+  const previous = articleChatSession(sessions, articleId)
+  const next = update(previous)
+  return previous === next ? sessions : { ...sessions, [articleId]: next }
+}
+
+export function beginLoad(sessions: ArticleChatSessions, articleId: string, refresh = false) {
+  return updateSession(sessions, articleId, session => session.status === "idle" || session.status === "error" || (refresh && session.status === "ready")
+    ? { ...session, status: "loading", loadError: "" } : session)
+}
+
+export function finishLoad(sessions: ArticleChatSessions, articleId: string, data: ArticleChatData) {
+  if (data.articleId !== articleId) return sessions
+  return updateSession(sessions, articleId, session => session.status === "loading"
+    ? { ...session, status: "ready", messages: data.messages, suggestedQuestions: data.suggestedQuestions } : session)
+}
+
+export function failLoad(sessions: ArticleChatSessions, articleId: string, loadError: string) {
+  return updateSession(sessions, articleId, session => session.status === "loading"
+    ? { ...session, status: "error", loadError } : session)
+}
+
+export function setDraft(sessions: ArticleChatSessions, articleId: string, draft: string) {
+  return updateSession(sessions, articleId, session => ({ ...session, draft }))
+}
+
+export function attachContext(sessions: ArticleChatSessions, articleId: string, attachedContext: ArticleChatContext, draft?: string) {
+  return updateSession(sessions, articleId, session => ({ ...session, attachedContext, draft: draft ?? session.draft }))
+}
+
+export function clearContext(sessions: ArticleChatSessions, articleId: string) {
+  return updateSession(sessions, articleId, session => session.attachedContext ? { ...session, attachedContext: null } : session)
+}
+
+export function beginAsk(sessions: ArticleChatSessions, articleId: string, pending: PendingArticleChat) {
+  return updateSession(sessions, articleId, session => {
+    const question = pending.question.trim()
+    if (session.pending || !question) return session
+    const sentDraft = question === session.draft.trim() && pending.context === session.attachedContext
+    return { ...session, pending: { ...pending, question }, error: null, lastFailed: null,
+      draft: sentDraft ? "" : session.draft, attachedContext: sentDraft ? null : session.attachedContext }
+  })
+}
+
+export function finishAsk(sessions: ArticleChatSessions, articleId: string, requestId: string, answer: ArticleChatAnswer) {
+  if (answer.articleId !== articleId) return sessions
+  return updateSession(sessions, articleId, session => session.pending?.requestId === requestId
+    ? { ...session, status: "ready", loadError: "", pending: null, messages: answer.messages,
+      suggestedQuestions: answer.suggestedQuestions, error: null, lastFailed: null } : session)
+}
+
+export function failAsk(sessions: ArticleChatSessions, articleId: string, requestId: string, error: GenerationFailure) {
+  return updateSession(sessions, articleId, session => {
+    if (session.pending?.requestId !== requestId) return session
+    const { question, context } = session.pending
+    return { ...session, pending: null, error, lastFailed: { question, context } }
+  })
+}
+
+export function cancelAsk(sessions: ArticleChatSessions, articleId: string, requestId: string) {
+  return failAsk(sessions, articleId, requestId, {
+    message: "Article question cancelled.", code: "cancelled", retryable: true, action: "retry",
+  })
+}
+
+export function markCleared(sessions: ArticleChatSessions, articleId: string) {
+  return updateSession(sessions, articleId, session => session.status === "ready" && !session.pending
+    ? { ...session, messages: [], error: null, lastFailed: null } : session)
+}
+
+export type AnswerInline =
+  | { type: "text"; text: string }
+  | { type: "code"; text: string }
+  | { type: "bold"; children: AnswerInline[] }
+  | { type: "citation"; citation: ArticleChatCitation }
+
+export type AnswerBlock =
+  | { type: "paragraph"; children: AnswerInline[] }
+  | { type: "list"; ordered: boolean; start: number; items: AnswerInline[][] }
+
+function parseInline(text: string, citations: ReadonlyMap<number, ArticleChatCitation>, allowBold = true): AnswerInline[] {
+  const nodes: AnswerInline[] = []
+  const pattern = allowBold ? /\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*|\[([1-9]\d*)\]/g
+    : /\x60([^\x60\n]+)\x60|\[([1-9]\d*)\]/g
+  let offset = 0
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index!
+    if (index > offset) nodes.push({ type: "text", text: text.slice(offset, index) })
+    const [literal, code, second, third] = match
+    const citation = citations.get(Number(allowBold ? third : second))
+    if (code !== undefined) nodes.push({ type: "code", text: code })
+    else if (allowBold && second !== undefined) nodes.push({ type: "bold", children: parseInline(second, citations, false) })
+    else if (citation) nodes.push({ type: "citation", citation })
+    else nodes.push({ type: "text", text: literal })
+    offset = index + literal.length
+  }
+  if (offset < text.length) nodes.push({ type: "text", text: text.slice(offset) })
+  return nodes
+}
+
+/** Text in this tree is always rendered as React text, including HTML-looking input. */
+export function parseChatAnswer(content: string, citations: readonly ArticleChatCitation[]): AnswerBlock[] {
+  const known = new Map(citations.map(citation => [citation.id, citation]))
+  const blocks: AnswerBlock[] = []
+  let paragraph: string[] = []
+  let list: Extract<AnswerBlock, { type: "list" }> | undefined
+  function flushParagraph() {
+    if (!paragraph.length) return
+    blocks.push({ type: "paragraph", children: parseInline(paragraph.join(" "), known) })
+    paragraph = []
+  }
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    const marker = /^(?:[-*+]|(\d{1,9})[.)])\s+(.+)$/.exec(line)
+    if (marker) {
+      flushParagraph()
+      const ordered = marker[1] !== undefined
+      if (!list || list.ordered !== ordered) {
+        list = { type: "list", ordered, start: ordered ? Number(marker[1]) : 1, items: [] }
+        blocks.push(list)
+      }
+      list.items.push(parseInline(marker[2], known))
+    } else {
+      list = undefined
+      if (line) paragraph.push(line)
+      else flushParagraph()
+    }
+  }
+  flushParagraph()
+  return blocks
+}
+
+export function buildConceptPrompt(concept: { term: string }, lang: string) {
+  return lang === "zh-CN"
+    ? "请结合文章解释「" + concept.term + "」，并指出原文中的相关段落。"
+    : "Explain “" + concept.term + "” in the context of this article and point me to the relevant passages."
+}
+
+export function buildSelectionExplainPrompt(lang: string) {
+  return lang === "zh-CN" ? "请结合上下文，简要解释选中的这段话。"
+    : "Briefly explain the selected passage in the context of this article."
+}

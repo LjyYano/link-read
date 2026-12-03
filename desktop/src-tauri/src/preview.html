@@ -50,6 +50,7 @@
       applyTheme();
       return;
     }
+    // Transcript navigation commands are handled by reader.js on this same window.
     if (event.data?.linkReadCommand !== "toggle-theme") return;
     theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     applyTheme();
@@ -72,11 +73,13 @@
   });
   document.addEventListener("keydown", event => {
     const key = event.key.toLowerCase();
+    const chatShortcut = key === "j" && !event.shiftKey && !location.pathname.startsWith("/preview/");
     if (!event.isTrusted || event.defaultPrevented ||
         event.isComposing || event.keyCode === 229 || event.altKey || (key === "escape" && event.repeat) ||
         !(key === "escape" || ((event.metaKey || event.ctrlKey)
-          && (key === "o" || key === "," || key === "k" || key === "\\" || (key === "t" && event.shiftKey))))) return;
+          && (key === "o" || key === "," || key === "k" || key === "\\" || chatShortcut || (key === "t" && event.shiftKey))))) return;
     event.preventDefault();
+    if (chatShortcut && event.repeat) return;
     window.parent.postMessage({ linkReadShortcut: key === "escape" ? "Escape" : key, metaKey: event.metaKey }, "*");
   });
 })();

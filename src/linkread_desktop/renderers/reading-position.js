@@ -111,7 +111,7 @@
       shownotes: '.shownotes-copy.shownotes-plain,.shownotes-copy > div,.shownotes-copy p,.shownotes-copy li,.shownotes-copy h2,.shownotes-copy h3,.shownotes-copy h4,.shownotes-copy h5,.shownotes-copy h6,.shownotes-copy pre,.shownotes-copy blockquote',
       summary: '.summary-lead,.summary-line,.source-caveat',
       highlights: '.anki-card,.quote',
-      keywords: '.keyword-atlas',
+      keywords: '.concept-item,.concept-section,.concept-index',
       mindmap: '.mindmap-wrap',
     };
     function content(name) {

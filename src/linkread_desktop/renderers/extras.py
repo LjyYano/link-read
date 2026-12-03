@@ -10,6 +10,7 @@ from ..errors import ConstraintError, LinkReadError
 from ..quotes import QuoteCards
 from ..storage import write_text
 from .catalog import CatalogMetadata, load_catalog
+from .concepts import ConceptsDocument
 
 
 _HEADING = re.compile(r"(#{1,6})\s+(.+)")
@@ -45,6 +46,7 @@ class ArticleExtras:
     quotes: QuoteCards | None = None
     reading: ReadingOverview | None = None
     catalog: CatalogMetadata | None = None
+    concepts: ConceptsDocument | None = None
 
 
 def validate_mindmap(markdown: str) -> None:
@@ -75,7 +77,7 @@ def validate_mindmap(markdown: str) -> None:
 
 def is_extra_json(path: Path) -> bool:
     # Keep archived navigation sidecars out of article discovery.
-    sidecars = ("anki.json", "reading.json", "quotes.json", "catalog.json", "mindmap-links.json", "manifest.json")
+    sidecars = ("anki.json", "reading.json", "quotes.json", "catalog.json", "concepts.json", "mindmap-links.json", "manifest.json")
     return path.name in sidecars or path.name.endswith(tuple(f".{name}" for name in sidecars))
 
 
@@ -100,9 +102,11 @@ def load_extras(source: Path) -> ArticleExtras:
     mindmap_path = _sidecar(source, "mindmap.md")
     quotes_path = _sidecar(source, "quotes.json")
     reading_path = _sidecar(source, "reading.json")
+    concepts_path = _sidecar(source, "concepts.json")
     mindmap = None
     quotes = None
     reading = None
+    concepts = None
     if mindmap_path:
         try:
             mindmap = mindmap_path.read_text(encoding="utf-8-sig")
@@ -119,12 +123,18 @@ def load_extras(source: Path) -> ArticleExtras:
             reading = ReadingOverview.model_validate_json(reading_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
             raise LinkReadError(f"The article summary and contents file is invalid: {reading_path.name}") from exc
-    return ArticleExtras(mindmap=mindmap, quotes=quotes, reading=reading, catalog=load_catalog(source))
+    if concepts_path:
+        try:
+            concepts = ConceptsDocument.model_validate_json(concepts_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise LinkReadError(f"The concepts file is invalid: {concepts_path.name}") from exc
+    return ArticleExtras(mindmap=mindmap, quotes=quotes, reading=reading, catalog=load_catalog(source), concepts=concepts)
 
 
 def save_missing_extras(source: Path, previous: ArticleExtras, completed: ArticleExtras) -> None:
     """Keep existing sidecars and publish each new file only after validation."""
-    for field, filename in (("reading", "reading.json"), ("mindmap", "mindmap.md"), ("quotes", "quotes.json")):
+    for field, filename in (("reading", "reading.json"), ("mindmap", "mindmap.md"), ("quotes", "quotes.json"),
+                            ("concepts", "concepts.json")):
         value = getattr(completed, field)
         if value is None or getattr(previous, field) is not None:
             continue

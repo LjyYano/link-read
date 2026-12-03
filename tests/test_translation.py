@@ -341,6 +341,8 @@ def test_english_original_uses_english_prompts_and_arabic_section_numbers(tmp_pa
                 "mindmap": {"root": "High-Trust Agents", "nodes": [{"level": 1, "text": "Deterministic Checks"}]},
                 "quotes": [],
                 "catalog": {"category": "Technology & AI", "tags": ["AI Agents", "Code Quality"]},
+                "concepts": [{"term": "Verification", "tier": "core",
+                              "explanation": "Deterministic checks build trust in generated code.", "section_index": 0}],
             }
 
     provider = EnglishPromptCheckProvider()
@@ -348,6 +350,7 @@ def test_english_original_uses_english_prompts_and_arabic_section_numbers(tmp_pa
     _prepared_reader(article)
     html = (article.parent / ".reader.html").read_text(encoding="utf-8")
     assert "<h2>1. Building High Trust</h2>" in html
+    assert "Deterministic checks build trust in generated code." in html
     assert "一、" not in html
     assert section_title(1, "Chapter 1: Building High Trust", language="en") == "1. Building High Trust"
     assert section_title(1, "玩法与创新", language="zh-CN") == "一、玩法与创新"

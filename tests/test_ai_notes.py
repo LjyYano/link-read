@@ -51,6 +51,11 @@ class FakeProvider:
                 material["quotes"] = [{
                     "index": 0, "title": "开篇观点", "bold": ["用于学习"], "red": ["原始字幕"],
                 }]
+            if "concepts" in fields:
+                material["concepts"] = [{
+                    "term": "视频阅读", "tier": "core", "explanation": "从字幕中提取可阅读的内容。",
+                    "section_index": inputs["section_candidates"][-1]["index"],
+                }]
             assert set(fields) <= material.keys()
             if "reading" in fields and len(inputs["section_candidates"]) > 1:
                 material["reading"]["sections"].append({
@@ -404,7 +409,7 @@ def test_run_keeps_transcript_for_retry_and_loads_video_sidecars(tmp_path, monke
     assert '平台更新的字幕' not in article
     assert extracted == ['https://youtu.be/1-Fo8McCD9w']
     # Publication and polishing can run concurrently; completion order is not deterministic.
-    assert ['reading', 'quotes', 'catalog'] in provider.calls
+    assert ['reading', 'quotes', 'catalog', 'concepts'] in provider.calls
     assert (folder / 'mindmap.md').read_text(encoding='utf-8') == outline
 
 
@@ -424,7 +429,7 @@ def test_run_publishes_all_files_and_refreshes_bookshelf_without_repeating_ai(tm
     folder = tmp_path / 'library' / '重要内容 [youtube-1-Fo8McCD9w]'
     from linkread_desktop import desktop
     assert {path.name for path in folder.iterdir() if not path.name.startswith('.')} == {
-        'transcript.json', 'note.json', 'reading.json', 'mindmap.md', 'quotes.json', 'catalog.json', 'manifest.json',
+        'transcript.json', 'note.json', 'reading.json', 'mindmap.md', 'quotes.json', 'catalog.json', 'concepts.json', 'manifest.json',
     }
     desktop._prepared_reader(folder / 'manifest.json')
     article = (folder / '.reader.html').read_text(encoding='utf-8')
@@ -440,13 +445,14 @@ def test_run_publishes_all_files_and_refreshes_bookshelf_without_repeating_ai(tm
     assert [s.start_segment_index for s in extras.reading.sections] == [
         0, note.analysis.reading_paragraphs[-1].start_segment_index,
     ]
+    assert extras.concepts.concepts[0].segment_index == note.analysis.reading_paragraphs[-1].start_segment_index
     card = extras.quotes.cards[0]
     assert card.front == ' '.join(item.text for item in doc.segments[:2])
     assert card.back == ' '.join(item.text for item in doc.segments[:4])
     assert '00:00–00:01' in article
     body = article.split('<article class="article-body">', 1)[1].split('</article>', 1)[0]
     assert '<strong>用于学习</strong>' in body and '<strong class="red">原始字幕</strong>' in body
-    assert provider.calls.count(['reading', 'mindmap', 'quotes', 'catalog']) == 1
+    assert provider.calls.count(['reading', 'mindmap', 'quotes', 'catalog', 'concepts']) == 1
     ai_count = len(provider.calls)
     saved = {path.name: path.stat().st_mtime_ns for path in folder.iterdir() if path.name != 'manifest.json' and not path.name.startswith('.')}
 
@@ -484,7 +490,7 @@ def test_invalid_article_data_preserves_note_and_retry_only_generates_extras(tmp
     working = FakeProvider()
     generate_article(str(raw_path), working, library=tmp_path/'library', site=tmp_path/'site')
     assert (folder / 'note.json').read_bytes() == saved_note
-    assert working.calls == [['reading', 'mindmap', 'quotes', 'catalog']]
+    assert working.calls == [['reading', 'mindmap', 'quotes', 'catalog', 'concepts']]
     assert (tmp_path / 'site' / 'index.html').is_file()
 
 
@@ -527,7 +533,7 @@ def test_manual_catalog_avoids_extra_ai_and_is_never_overwritten(tmp_path, monke
     manual.write_text(original)
     provider = FakeProvider()
     generate_article(str(source), provider, library=tmp_path/'library', output=folder)
-    assert ['reading', 'mindmap', 'quotes'] in provider.calls
+    assert ['reading', 'mindmap', 'quotes', 'concepts'] in provider.calls
     assert not any('catalog' in fields for fields in provider.calls)
     assert manual.read_text() == original
     assert '用户分类' in (folder / 'index.html').read_text()
@@ -569,7 +575,7 @@ def test_publication_keeps_top_four_valid_catalog_tags_without_retry():
     provider = ExcessTags()
     extras = complete_extras(note, ArticleExtras(), provider, timeout_seconds=30)
     assert extras.catalog.tags == ["首选", "第二", "第三", "第四"]
-    assert provider.calls == [["reading", "mindmap", "quotes", "catalog"]]
+    assert provider.calls == [["reading", "mindmap", "quotes", "catalog", "concepts"]]
 
 
 def test_generate_quote_without_existing_highlights_for_one_cue():
@@ -606,27 +612,33 @@ def test_quote_cards_render_original_wording_and_context_from_indexes():
     assert not any(event.stage == 'quote_warning' for event in events)
 
 
-def test_publication_reuses_legacy_quote_and_catalog_checkpoint(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy_schema", [False, True])
+def test_publication_reuses_legacy_quote_and_catalog_checkpoint(tmp_path, monkeypatch, legacy_schema):
     from linkread_desktop.ai import publication
     from linkread_desktop.ai.checkpoints import RunProvider
 
     class LegacyProvider(FakeProvider):
         def generate(self, prompt, schema, *, timeout_seconds):
-            assert 'front' in schema['properties']['quotes']['items']['required']
+            assert schema['required'] == ['reading', 'mindmap', 'quotes', 'catalog']
+            assert ('front' in schema['properties']['quotes']['items']['required']) == legacy_schema
             result = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
-            result['quotes'][0].update(front='原始字幕。', back='上下文。')
+            if legacy_schema:
+                result['quotes'][0].update(front='原始字幕。', back='上下文。')
             return result
 
     note = enrich(make_transcript(), FakeProvider())
     with monkeypatch.context() as patch:
-        patch.setattr(publication, '_FIELDS', publication._FIELDS | publication._LEGACY_FIELDS)
-        patch.setattr(publication, '_UPDATED_INSTRUCTIONS', {})
+        old_fields = {key: schema for key, schema in publication._FIELDS.items() if key != "concepts"}
+        patch.setattr(publication, '_FIELDS', old_fields | publication._LEGACY_FIELDS if legacy_schema else old_fields)
+        if legacy_schema:
+            patch.setattr(publication, '_UPDATED_INSTRUCTIONS', {})
         complete_extras(note, ArticleExtras(), LegacyProvider(), timeout_seconds=30, cache_dir=tmp_path)
 
     resumed = RunProvider(FakeProvider())
     extras = complete_extras(note, ArticleExtras(), resumed, timeout_seconds=30, cache_dir=tmp_path)
     assert extras.quotes.cards[0].front == ' '.join(cue.text for cue in note.transcript.segments[:2])
     assert extras.catalog.tags == ['字幕阅读', '知识整理']
+    assert extras.concepts is None
     assert resumed.calls == 0 and resumed.cache_hits == 1
 
 
@@ -667,7 +679,7 @@ def test_publication_accepts_english_lengths_and_retries_only_failed_fields(tmp_
     events = []
     extras = complete_extras(note, ArticleExtras(), provider, timeout_seconds=30, cache_dir=tmp_path, progress=events.append)
     assert len(provider.pub_prompts) == 2
-    # Retry only regenerates the failed field, preserving valid mindmap/quotes/catalog from attempt 1.
+    # Retry only regenerates the failed field, preserving every valid result from attempt 1.
     assert provider.pub_schemas[1] == ['reading']
     assert '【格式修正重试】' in provider.pub_prompts[1]
     assert '目录索引超出候选范围' in provider.pub_prompts[1]
@@ -684,6 +696,23 @@ def test_publication_accepts_english_lengths_and_retries_only_failed_fields(tmp_
     assert resumed.cache_hits == 1
     assert resumed.calls == 0
     assert extras2.reading == extras.reading
+    assert extras2.concepts == extras.concepts
+
+
+@pytest.mark.parametrize("bad_index", [999, True, "0", -1])
+def test_publication_rejects_invalid_concept_candidate_and_retries_only_concepts(bad_index):
+    class InvalidConceptProvider(FakeProvider):
+        def generate(self, prompt, schema, *, timeout_seconds):
+            result = super().generate(prompt, schema, timeout_seconds=timeout_seconds)
+            if len(self.calls) == 1:
+                result['concepts'][0]['section_index'] = bad_index
+            return result
+
+    note = enrich(make_transcript(), FakeProvider())
+    provider = InvalidConceptProvider()
+    extras = complete_extras(note, ArticleExtras(), provider, timeout_seconds=30)
+    assert provider.calls == [['reading', 'mindmap', 'quotes', 'catalog', 'concepts'], ['concepts']]
+    assert extras.concepts.concepts[0].segment_index == extras.reading.sections[-1].start_segment_index
 
 
 def test_publication_accepts_grounded_sections_skipping_intro_candidate():

@@ -275,3 +275,22 @@
   .library-workspace .shelf-filters,
   .library-workspace .shelf-filters .shelf-star-filter { display: none; }
 }
+
+@media (min-width: 860px) and (max-width: 1239px) {
+  .library-workspace[data-chat-open="true"][data-reading="true"][data-panes-hidden="false"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .library-workspace[data-chat-open="true"][data-reading="true"][data-panes-hidden="false"]
+    > :is(.library-navigation, .bookshelf-page, .library-splitter) { display: none; }
+}
+
+@media (min-width: 1240px) and (max-width: 1519px) {
+  .library-workspace[data-chat-open="true"][data-reading="true"][data-panes-hidden="false"] {
+    grid-template-columns: var(--library-list-width) 1px minmax(0, 1fr);
+  }
+  .library-workspace[data-chat-open="true"] > .library-navigation { display: none; }
+}
+
+@media (min-width: 1180px) and (max-width: 1519px) {
+  .app-shell[data-chat-open="true"] .titlebar[data-focus-mode="false"] .titlebar-personal-trigger { display: inline-flex; }
+}

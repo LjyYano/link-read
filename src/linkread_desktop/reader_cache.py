@@ -16,7 +16,7 @@ from .storage import write_text
 
 
 # Bump when a packaged metadata/renderer algorithm changes without asset changes.
-CACHE_VERSION = 25
+CACHE_VERSION = 26
 READER_MANIFEST = ".reader-cache.json"
 LIBRARY_INDEX = ".library-index.json"
 _DERIVED = {".reader.html", READER_MANIFEST}
@@ -42,7 +42,7 @@ _RENDER_RELEVANT_MODULES = frozenset({
 
 
 def _is_archive_input_name(name: str) -> bool:
-    if name in _DERIVED or name.startswith(".linkread-"):
+    if name in _DERIVED or name == ".article-chat.json" or name.startswith(".linkread-"):
         return False
     if name == "mindmap-links.json" or name.endswith(".mindmap-links.json"):
         return False

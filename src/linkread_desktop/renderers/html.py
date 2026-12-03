@@ -10,10 +10,11 @@ from ..models import TranscriptDocument
 from ..quotes import QuoteCard, context_bounds
 from ..reading_preferences import normalize_reading_preferences
 from ..translation import ReadingEdition, page_locale, source_language
+from .concepts import build_concept_index, concepts_panel
 from .emphasis import render_emphasis
 from .extras import ArticleExtras, ReadingSection
-from .formatting import display_title, duration_label, group_paragraphs, source_link, video_link
-from .notes import highlights_panel, note_fragments, note_quotes, overview_panel
+from .formatting import display_title, duration_label, group_paragraphs, source_link, time_label, video_link
+from .notes import highlights_panel, note_quotes, overview_panel
 from .icons import icon
 from .labels import ZH, page_label
 from .overview import note_overview, section_title
@@ -85,6 +86,7 @@ def _article(
     marked = [(context_bounds(document, card.start_segment_index, card.end_segment_index), card)
               for card in cards if card.bold or card.red]
     for index, (start, end, text, subheading, fallback, bold, red, translation) in enumerate(blocks, 1):
+        cue_time = time_label(document.segments[start].start_ms)
         # A stored paragraph is indivisible. Put a heading before the first
         # paragraph that reaches its source index, even for older notes.
         while next_chapter < len(chapters) and chapters[next_chapter].start_segment_index <= end:
@@ -104,7 +106,7 @@ def _article(
             source_paragraphs.append(original)
             rendered = "<br><br>".join(escape(part) for part in translation.split("\n\n"))
             sections.append(
-                f'<p class="reading-paragraph" id="para-{index}" data-cue-start="{start}" data-cue-end="{end}" '
+                f'<p class="reading-paragraph" id="para-{index}" data-cue-start="{start}" data-cue-end="{end}" data-cue-time="{cue_time}" '
                 f'lang="{edition.language}" data-reading-token="{position_fingerprint(original)}">'
                 f'{rendered}</p>'
             )
@@ -120,7 +122,7 @@ def _article(
         for number, chunk in enumerate(chunks, 1):
             paragraph_id = f"para-{index}" if number == 1 else f"para-{index}-{number}"
             sections.append(
-                f'<p class="{css}" id="{paragraph_id}" data-cue-start="{start}" data-cue-end="{end}"{original_lang}>'
+                f'<p class="{css}" id="{paragraph_id}" data-cue-start="{start}" data-cue-end="{end}" data-cue-time="{cue_time}"{original_lang}>'
                 f"{render_emphasis(chunk, bold, red, match_lexical=True)}</p>"
             )
     sections.append("</section>")
@@ -184,7 +186,13 @@ def render_html(
     else:
         cards = note_quotes(note, language=language) if note else []
     article, toc, signature = _article(transcript, note, chapters, cards, edition, language=language)
-    panels = note_fragments(note, language=language) if note else {}
+    panels = {}
+    try:
+        concepts = build_concept_index(transcript, note, extras, edition=edition, language=language)
+    except ValueError as exc:
+        raise LinkReadError("The concepts file has an invalid subtitle reference") from exc
+    if concepts:
+        panels["keywords"] = concepts_panel(concepts, language=language)
     initial_tab = "summary" if (reading["defaultTab"] == "summary" and overview is not None) else "transcript"
     if overview:
         panels["summary"] = overview_panel(overview, language=language, active=(initial_tab == "summary"))
@@ -214,7 +222,7 @@ def render_html(
     if shownotes:
         panels["shownotes"] = shownotes
     tabs = {
-        "summary": "Summary", "mindmap": "Mindmap", "transcript": "Transcript", "keywords": "Keywords",
+        "summary": "Summary", "mindmap": "Mindmap", "transcript": "Transcript", "keywords": "Key Concepts",
         "highlights": "Highlights", "shownotes": "Shownotes",
     }
     tabs_html = "".join(_tab(name, label(text), active=(name == initial_tab)) for name, text in tabs.items()
@@ -285,6 +293,5 @@ def render_html(
         "SHOWNOTES_PANEL": panels.get("shownotes", ""),
         "READER_LABELS": strings,
         "READER_SCRIPT": (resources.joinpath("reading-position.js").read_text(encoding="utf-8")
-                          + "\n" + resources.joinpath("keyword-layout.js").read_text(encoding="utf-8")
                           + "\n" + resources.joinpath("reader.js").read_text(encoding="utf-8")),
     }, language=language)

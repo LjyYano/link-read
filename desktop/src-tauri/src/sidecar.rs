@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     env,
     ffi::OsString,
     fs,
@@ -28,8 +28,8 @@ use crate::{
     tools::{ToolKind, ToolSpec},
     types::{
         details, preview_id, subtitle_file, validated_api_base_url, video_url,
-        youtube_cookie_args, AppResult, Article, AsrOptions, GenerationFailure, GenerationResult,
-        Progress, Provider, SidecarEvent, YoutubeCookieOptions,
+        youtube_cookie_args, AppResult, Article, ArticleChatAnswer, AsrOptions, GenerationFailure,
+        GenerationResult, Progress, Provider, SidecarEvent, YoutubeCookieOptions,
     },
 };
 
@@ -135,6 +135,322 @@ impl ActiveQueries {
         for &pgid in &pgids {
             let _ = signal_process_group(pgid, libc::SIGKILL);
         }
+    }
+}
+
+#[derive(Default)]
+pub struct ArticleChatProcesses(Mutex<ArticleChatProcessState>);
+
+#[derive(Default)]
+struct ArticleChatProcessState {
+    active: HashMap<String, ActiveChatProcess>,
+    mutating_articles: HashSet<String>,
+    switching_library: bool,
+    cancelled_requests: VecDeque<String>,
+    finished_requests: VecDeque<String>,
+    exiting: bool,
+}
+
+impl ArticleChatProcessState {
+    fn has_active_for_article(&self, article_id: &str) -> bool {
+        self.active
+            .values()
+            .any(|process| process.article_id == article_id)
+    }
+}
+
+struct ActiveChatProcess {
+    article_id: String,
+    pid: Option<i32>,
+    cancel_deadline: Option<Instant>,
+    cancel_notice: Option<oneshot::Sender<Instant>>,
+}
+
+pub struct ArticleChatRequest<'a> {
+    processes: &'a ArticleChatProcesses,
+    request_id: &'a str,
+}
+
+impl Drop for ArticleChatRequest<'_> {
+    fn drop(&mut self) {
+        let mut state = lock_unpoisoned(&self.processes.0);
+        state.active.remove(self.request_id);
+        remember_request(&mut state.finished_requests, self.request_id);
+    }
+}
+
+pub struct ArticleChatMutation<'a> {
+    processes: &'a ArticleChatProcesses,
+    article_id: Option<String>,
+}
+
+impl Drop for ArticleChatMutation<'_> {
+    fn drop(&mut self) {
+        let mut state = lock_unpoisoned(&self.processes.0);
+        if let Some(article_id) = self.article_id.as_deref() {
+            state.mutating_articles.remove(article_id);
+        } else {
+            state.switching_library = false;
+        }
+    }
+}
+
+struct ArticleChatChild<'a> {
+    request: &'a ArticleChatRequest<'a>,
+    child: Child,
+    // Hold the parent's watchdog pipe until the process is reaped or killed.
+    _stdin: Option<ChildStdin>,
+}
+
+impl Drop for ArticleChatChild<'_> {
+    fn drop(&mut self) {
+        self.request.kill_group();
+    }
+}
+
+fn chat_cancelled() -> GenerationFailure {
+    GenerationFailure::context(
+        "Article question cancelled".into(),
+        "cancelled",
+        "cancelled",
+    )
+}
+
+impl ArticleChatProcesses {
+    pub fn begin<'a>(
+        &'a self,
+        request_id: &'a str,
+        article_id: &str,
+    ) -> GenerationResult<ArticleChatRequest<'a>> {
+        if request_id.is_empty() || request_id.len() > 128 {
+            return Err(GenerationFailure::core(
+                "Invalid article question request ID".into(),
+            ));
+        }
+        let mut state = lock_unpoisoned(&self.0);
+        if state.exiting || state.cancelled_requests.iter().any(|id| id == request_id) {
+            return Err(chat_cancelled());
+        }
+        if state.active.contains_key(request_id)
+            || state.finished_requests.iter().any(|id| id == request_id)
+        {
+            return Err(GenerationFailure::context(
+                "This article question request ID is already in use".into(),
+                "article_chat_request_duplicate",
+                "retry",
+            ));
+        }
+        let busy = if state.switching_library || state.mutating_articles.contains(article_id) {
+            Some("The article is being updated. Try asking again shortly")
+        } else if state.has_active_for_article(article_id) {
+            Some("This article already has a question in progress")
+        } else if state.active.len() >= 2 {
+            Some("Two article questions are already in progress. Try again when one finishes")
+        } else {
+            None
+        };
+        if let Some(message) = busy {
+            return Err(GenerationFailure::context(
+                message.into(),
+                "article_chat_busy",
+                "retry",
+            ));
+        }
+        state.active.insert(
+            request_id.to_owned(),
+            ActiveChatProcess {
+                article_id: article_id.to_owned(),
+                pid: None,
+                cancel_deadline: None,
+                cancel_notice: None,
+            },
+        );
+        Ok(ArticleChatRequest {
+            processes: self,
+            request_id,
+        })
+    }
+
+    pub fn has_active_for_article(&self, article_id: &str) -> bool {
+        lock_unpoisoned(&self.0).has_active_for_article(article_id)
+    }
+
+    pub fn begin_mutation(&self, article_id: &str) -> AppResult<ArticleChatMutation<'_>> {
+        {
+            let mut state = lock_unpoisoned(&self.0);
+            if state.switching_library || !state.mutating_articles.insert(article_id.to_owned()) {
+                return Err("The article is being updated. Try again shortly.".into());
+            }
+        }
+        let guard = ArticleChatMutation {
+            processes: self,
+            article_id: Some(article_id.to_owned()),
+        };
+        // Check once the reservation prevents a new question from starting.
+        if self.has_active_for_article(article_id) {
+            return Err(
+                "An article question is in progress. Wait for it to finish or stop it first."
+                    .into(),
+            );
+        }
+        Ok(guard)
+    }
+
+    pub fn begin_library_change(&self) -> AppResult<ArticleChatMutation<'_>> {
+        let mut state = lock_unpoisoned(&self.0);
+        if state.switching_library
+            || !state.active.is_empty()
+            || !state.mutating_articles.is_empty()
+        {
+            return Err(
+                "Wait for article conversations to finish before switching the library location."
+                    .into(),
+            );
+        }
+        state.switching_library = true;
+        Ok(ArticleChatMutation {
+            processes: self,
+            article_id: None,
+        })
+    }
+
+    pub fn cancel(&self, request_id: &str) -> AppResult<()> {
+        self.cancel_with_grace(request_id, GENERATION_CANCEL_GRACE)
+    }
+
+    fn cancel_with_grace(&self, request_id: &str, grace: Duration) -> AppResult<()> {
+        if request_id.is_empty() || request_id.len() > 128 {
+            return Err("Invalid article question request ID".into());
+        }
+        let mut state = lock_unpoisoned(&self.0);
+        if let Some(process) = state.active.get_mut(request_id) {
+            return process.cancel(grace);
+        }
+        if !state.finished_requests.iter().any(|id| id == request_id) {
+            remember_request(&mut state.cancelled_requests, request_id);
+        }
+        Ok(())
+    }
+
+    pub fn cancel_all_on_exit(&self, grace: Duration) {
+        let deadline = Instant::now() + grace;
+        {
+            let mut state = lock_unpoisoned(&self.0);
+            state.exiting = true;
+            for process in state.active.values_mut() {
+                let _ = process.cancel(grace);
+            }
+        }
+        while Instant::now() < deadline {
+            let alive = lock_unpoisoned(&self.0)
+                .active
+                .values()
+                .any(|process| process.pid.is_some_and(is_process_group_alive));
+            if !alive {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for process in lock_unpoisoned(&self.0).active.values_mut() {
+            process.kill_group();
+        }
+    }
+}
+
+impl ActiveChatProcess {
+    fn cancel(&mut self, grace: Duration) -> AppResult<()> {
+        if self.cancel_deadline.is_none() {
+            if let Some(pid) = self.pid {
+                signal_process_group(pid, libc::SIGTERM)
+                    .map_err(|error| details("Could not stop the article question", error))?;
+            }
+            let deadline = Instant::now() + grace;
+            self.cancel_deadline = Some(deadline);
+            if let Some(notice) = self.cancel_notice.take() {
+                let _ = notice.send(deadline);
+            }
+        }
+        Ok(())
+    }
+
+    fn kill_group(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            let _ = signal_process_group(pid, libc::SIGKILL);
+        }
+    }
+}
+
+impl ArticleChatRequest<'_> {
+    fn kill_group(&self) {
+        if let Some(process) = lock_unpoisoned(&self.processes.0)
+            .active
+            .get_mut(self.request_id)
+        {
+            process.kill_group();
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        lock_unpoisoned(&self.processes.0)
+            .active
+            .get(self.request_id)
+            .is_some_and(|process| process.cancel_deadline.is_some())
+    }
+
+    fn spawn(
+        &self,
+        command: &mut Command,
+    ) -> GenerationResult<(ArticleChatChild<'_>, oneshot::Receiver<Instant>)> {
+        let mut state = lock_unpoisoned(&self.processes.0);
+        let active = state
+            .active
+            .get_mut(self.request_id)
+            .expect("request owns its registration");
+        if active.cancel_deadline.is_some() {
+            return Err(chat_cancelled());
+        }
+        command.as_std_mut().process_group(0);
+        let mut child = command
+            .env("LINKREAD_WATCH_PARENT", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| {
+                GenerationFailure::context(
+                    details("Could not start the LinkRead core", error),
+                    "core_setup",
+                    "setup",
+                )
+            })?;
+        let stdin = child.stdin.take();
+        let (notice, cancelled) = oneshot::channel();
+        active.pid = child.id().map(|pid| pid as i32);
+        active.cancel_notice = Some(notice);
+        Ok((
+            ArticleChatChild {
+                request: self,
+                child,
+                _stdin: stdin,
+            },
+            cancelled,
+        ))
+    }
+
+    fn try_reap(&self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
+        let mut state = lock_unpoisoned(&self.processes.0);
+        let active = state
+            .active
+            .get_mut(self.request_id)
+            .expect("request owns its registration");
+        let Some(status) = child.try_wait()? else {
+            return Ok(None);
+        };
+        if active.cancel_deadline.is_some() && active.pid.is_some_and(is_process_group_alive) {
+            return Ok(None);
+        }
+        active.pid = None;
+        Ok(Some(status))
     }
 }
 
@@ -931,11 +1247,7 @@ pub fn configure_generation_with_resume(
     } else {
         video_url(source)?.to_string()
     };
-    let tool = tool_path(provider, executable);
-    if !provider.is_api() && !executable.trim().is_empty() && tool.is_none() {
-        return Err("The selected AI executable cannot run. Check its path in Settings".into());
-    }
-    let mut paths = command_paths();
+    let tool = validated_provider_tool(provider, executable)?;
     command.args(["generate", "--provider", provider.id()]);
     if let Some(language) = page_language {
         if !matches!(language, "original" | "en" | "zh-CN") {
@@ -978,6 +1290,29 @@ pub fn configure_generation_with_resume(
         }
         command.env("LINKREAD_ASR_TOKEN", config.token(locations)?.unwrap_or_default());
     }
+    configure_provider_options(&mut command, locations, provider, tool, base_url, model, reasoning_effort)?;
+    command.arg("--").arg(source.as_str());
+    Ok(command)
+}
+
+fn validated_provider_tool(provider: &Provider, executable: &str) -> AppResult<Option<PathBuf>> {
+    let tool = tool_path(provider, executable);
+    if !provider.is_api() && !executable.trim().is_empty() && tool.is_none() {
+        return Err("The selected AI executable cannot run. Check its path in Settings".into());
+    }
+    Ok(tool)
+}
+
+fn configure_provider_options(
+    command: &mut Command,
+    locations: &Locations,
+    provider: &Provider,
+    tool: Option<PathBuf>,
+    base_url: Option<&str>,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
+) -> AppResult<()> {
+    let mut paths = command_paths();
     if provider.is_api() {
         let base = base_url.unwrap_or("").trim();
         let (parsed_base, loopback) = validated_api_base_url(base)?;
@@ -1018,10 +1353,155 @@ pub fn configure_generation_with_resume(
         );
         command.arg("--executable").arg(path);
     }
-    let path =
-        env::join_paths(paths).map_err(|error| details("Could not configure the AI tool search paths", error))?;
-    command.arg("--").arg(source.as_str()).env("PATH", path);
+    let path = env::join_paths(paths)
+        .map_err(|error| details("Could not configure the AI tool search paths", error))?;
+    command.env("PATH", path);
+    Ok(())
+}
+
+pub fn article_chat_command(
+    locations: &Locations,
+    id: &str,
+    payload: &Path,
+    provider: &Provider,
+    executable: &str,
+    base_url: &str,
+    model: &str,
+    reasoning_effort: Option<&str>,
+    language: &str,
+) -> GenerationResult<Command> {
+    let mut command = sidecar(locations)
+        .map_err(|error| GenerationFailure::context(error, "core_setup", "setup"))?;
+    command.args([
+        "article-chat-ask",
+        "--provider",
+        provider.id(),
+        "--language",
+        language,
+    ]);
+    let tool = validated_provider_tool(provider, executable)
+        .map_err(|error| GenerationFailure::context(error, "configuration", "settings"))?;
+    configure_provider_options(
+        &mut command,
+        locations,
+        provider,
+        tool,
+        Some(base_url),
+        Some(model),
+        reasoning_effort,
+    )
+    .map_err(|error| GenerationFailure::context(error, "configuration", "settings"))?;
+    command.arg("--payload-file").arg(payload).arg("--").arg(id);
     Ok(command)
+}
+
+pub async fn run_article_chat(
+    request: &ArticleChatRequest<'_>,
+    command: &mut Command,
+) -> GenerationResult<ArticleChatAnswer> {
+    const OUTPUT_LIMIT: u64 = 5 * 1024 * 1024;
+    // Allow one corrective retry of the 180-second Python provider call plus startup.
+    const DEADLINE: Duration = Duration::from_secs(400);
+    let (mut process, cancelled) = request.spawn(command)?;
+    let mut cancelled = Some(cancelled);
+    let output = {
+        let mut work = pin!(async {
+            let stdout = process.child.stdout.take().expect("piped stdout");
+            let mut bytes = Vec::new();
+            stdout
+                .take(OUTPUT_LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .await?;
+            if bytes.len() as u64 > OUTPUT_LIMIT {
+                return Err(io::Error::other(
+                    "article conversation output exceeds its limit",
+                ));
+            }
+            loop {
+                if let Some(status) = request.try_reap(&mut process.child)? {
+                    return Ok((status, bytes));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let first = tokio::time::timeout(
+            DEADLINE,
+            poll_fn(|cx| {
+                if let Some(notice) = cancelled.as_mut() {
+                    match pin!(notice).poll(cx) {
+                        Poll::Ready(Ok(deadline)) => return Poll::Ready(Err(deadline)),
+                        Poll::Ready(Err(_)) => cancelled = None,
+                        Poll::Pending => {}
+                    }
+                }
+                work.as_mut().poll(cx).map(Ok)
+            }),
+        )
+        .await;
+        match first {
+            Ok(Ok(output)) => output,
+            Ok(Err(deadline)) => {
+                match tokio::time::timeout_at(deadline.into(), work.as_mut()).await {
+                    Ok(output) => output,
+                    Err(_) => Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "article question cancelled",
+                    )),
+                }
+            }
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "article question timed out",
+            )),
+        }
+    };
+    let (status, bytes) = match output {
+        Ok(output) => output,
+        Err(_) if request.is_cancelled() => {
+            request.kill_group();
+            let _ = tokio::time::timeout(Duration::from_secs(1), process.child.wait()).await;
+            return Err(chat_cancelled());
+        }
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            return Err(GenerationFailure::context(
+                "The article question timed out. Try again.".into(),
+                "model_timeout",
+                "retry",
+            ));
+        }
+        Err(_) => {
+            return Err(GenerationFailure::core(
+                "Could not read the article answer. Try again.".into(),
+            ))
+        }
+    };
+    if status.success() {
+        return serde_json::from_slice(&bytes).map_err(|_| {
+            GenerationFailure::core("Could not read the article answer. Try again.".into())
+        });
+    }
+    if request.is_cancelled() {
+        return Err(chat_cancelled());
+    }
+    if let Ok(SidecarEvent::Error {
+        message,
+        code,
+        stage,
+        retryable,
+        action,
+    }) = serde_json::from_slice(&bytes)
+    {
+        return Err(GenerationFailure {
+            message,
+            code: code.unwrap_or_else(|| "article_chat_failed".into()),
+            stage,
+            retryable: retryable.unwrap_or(true),
+            action: action.unwrap_or_else(|| "retry".into()),
+        });
+    }
+    Err(GenerationFailure::core(
+        "The LinkRead core exited before answering. Try again.".into(),
+    ))
 }
 
 pub fn generation_command(
@@ -1183,6 +1663,156 @@ async fn generation_result(
 mod tests {
     use super::*;
     use std::{fs, path::Path};
+
+    #[test]
+    fn article_chat_reserves_requests_by_article_and_enforces_global_cap() {
+        let chats = ArticleChatProcesses::default();
+        let first = chats.begin("first", "a").unwrap();
+        assert!(chats.has_active_for_article("a"));
+        assert!(
+            matches!(chats.begin("duplicate", "a"), Err(error) if error.code == "article_chat_busy")
+        );
+        assert!(
+            matches!(chats.begin("first", "b"), Err(error) if error.code == "article_chat_request_duplicate")
+        );
+        assert!(chats.begin_mutation("a").is_err());
+        assert!(chats.begin_library_change().is_err());
+        let second = chats.begin("second", "b").unwrap();
+        assert!(
+            matches!(chats.begin("third", "c"), Err(error) if error.code == "article_chat_busy")
+        );
+        drop(first);
+        let mutation = chats.begin_mutation("a").unwrap();
+        assert!(matches!(chats.begin("new", "a"), Err(error) if error.code == "article_chat_busy"));
+        drop(mutation);
+        let third = chats.begin("third", "c").unwrap();
+        assert!(!chats.has_active_for_article("a"));
+        drop((second, third));
+        let storage_change = chats.begin_library_change().unwrap();
+        assert!(chats.begin("new", "a").is_err());
+        assert!(chats.begin_mutation("a").is_err());
+        drop(storage_change);
+        assert!(chats.begin("new", "a").is_ok());
+    }
+
+    #[test]
+    fn article_chat_honors_pre_cancellation_and_bounds_request_history() {
+        let chats = ArticleChatProcesses::default();
+        chats.cancel("earlier").unwrap();
+        assert!(matches!(chats.begin("earlier", "a"), Err(error) if error.code == "cancelled"));
+        let active = chats.begin("active", "a").unwrap();
+        chats.cancel("active").unwrap();
+        assert!(active.is_cancelled());
+        drop(active);
+        chats.cancel("active").unwrap();
+        assert!(!lock_unpoisoned(&chats.0)
+            .cancelled_requests
+            .iter()
+            .any(|id| id == "active"));
+
+        for i in 0..70 {
+            chats.cancel(&format!("not-started-{i}")).unwrap();
+            drop(chats.begin(&format!("finished-{i}"), "a").unwrap());
+        }
+        let state = lock_unpoisoned(&chats.0);
+        assert_eq!(state.finished_requests.len(), 64);
+        assert_eq!(state.cancelled_requests.len(), 64);
+    }
+
+    #[test]
+    fn article_chat_stop_escalates_when_process_group_ignores_sigterm() {
+        tauri::async_runtime::block_on(async {
+            let chats = ArticleChatProcesses::default();
+            let request = chats.begin("request", "article").unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let ready = temp.path().join("ready");
+            let mut command = Command::new("/bin/sh");
+            command.args([
+                "-c",
+                "test \"$LINKREAD_WATCH_PARENT\" = 1 || exit 2; trap '' TERM; : > \"$1\"; exec /bin/sleep 60",
+                "test-chat",
+            ]).arg(&ready);
+            let mut answer = Box::pin(run_article_chat(&request, &mut command));
+            poll_fn(|cx| match answer.as_mut().poll(cx) {
+                Poll::Pending => Poll::Ready(()),
+                Poll::Ready(_) => panic!("the chat exited before cancellation"),
+            })
+            .await;
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while !ready.is_file() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let pid = lock_unpoisoned(&chats.0).active["request"].pid.unwrap();
+            chats
+                .cancel_with_grace("request", Duration::from_millis(50))
+                .unwrap();
+            assert!(
+                matches!(answer.await, Err(error) if error.code == "cancelled" && error.action == "cancelled")
+            );
+            assert!(!is_process_group_alive(pid));
+            drop(request);
+            assert!(!chats.has_active_for_article("article"));
+        });
+    }
+
+    #[test]
+    fn article_chat_exit_kills_all_process_groups_and_prevents_new_requests() {
+        tauri::async_runtime::block_on(async {
+            let chats = ArticleChatProcesses::default();
+            let first = chats.begin("first", "a").unwrap();
+            let second = chats.begin("second", "b").unwrap();
+            let mut command = Command::new("/bin/sleep");
+            command.arg("60");
+            let (mut one, _) = first.spawn(&mut command).unwrap();
+            let (mut two, _) = second.spawn(&mut command).unwrap();
+            let one_pid = one.child.id().unwrap() as i32;
+            let two_pid = two.child.id().unwrap() as i32;
+            assert!(one._stdin.is_some() && two._stdin.is_some());
+            chats.cancel_all_on_exit(Duration::ZERO);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                assert!(!one.child.wait().await.unwrap().success());
+                assert!(!two.child.wait().await.unwrap().success());
+            })
+            .await
+            .unwrap();
+            assert!(!is_process_group_alive(one_pid));
+            assert!(!is_process_group_alive(two_pid));
+            drop((one, two));
+            drop((first, second));
+            assert!(!chats.has_active_for_article("a") && !chats.has_active_for_article("b"));
+            assert!(matches!(chats.begin("new", "c"), Err(error) if error.code == "cancelled"));
+        });
+    }
+
+    #[test]
+    fn article_chat_sidecar_messages_use_camel_case_at_the_ipc_boundary() {
+        let response = serde_json::json!({
+            "type": "article_chat",
+            "articleId": "article",
+            "suggestedQuestions": [],
+            "hasAnalysis": true,
+            "messages": [{
+                "id": "local", "role": "assistant", "content": "Water [1].", "created_at": 1000,
+                "context": {"kind": "selection", "label": "Water", "start_segment_index": 1},
+                "citations": [{
+                    "id": 1, "start_segment_index": 1, "end_segment_index": 2,
+                    "start_ms": 1200, "end_ms": null, "time_label": "00:01", "quote": "Water",
+                }],
+                "follow_ups": ["What next?"], "context_mode": "windowed",
+            }],
+        });
+        let state = serde_json::from_value::<crate::types::ArticleChatState>(response).unwrap();
+        let ipc = serde_json::to_value(state).unwrap();
+        let message = &ipc["messages"][0];
+        assert_eq!(ipc["articleId"], "article");
+        assert_eq!(message["contextMode"], "windowed");
+        assert_eq!(message["context"]["startSegmentIndex"], 1);
+        assert_eq!(message["citations"][0]["endSegmentIndex"], 2);
+        assert_eq!(message["followUps"][0], "What next?");
+    }
 
     fn executable_at(path: &Path) {
         fs::write(path, "#!/bin/sh\n").unwrap();

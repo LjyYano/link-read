@@ -4,14 +4,15 @@ from collections.abc import Sequence
 from hashlib import sha256
 import json
 from pathlib import Path
-from typing import TypeVar
+from typing import Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ..errors import ConstraintError, LinkReadError, error_operation
 from ..progress import ProgressCallback, report
 from ..quotes import QuoteCard, QuoteCards, context_bounds, cue_text
 from ..renderers.catalog import CatalogMetadata
+from ..renderers.concepts import ConceptItem, ConceptsDocument
 from ..renderers.extras import (
     MAX_READING_SECTIONS, ArticleExtras, ReadingOverview, ReadingSection, validate_mindmap,
 )
@@ -49,6 +50,12 @@ _FIELDS = {
         "type": "array", "minItems": 1, "maxItems": _MAX_CATALOG_TAGS,
         "items": {"type": "string", "minLength": 1, "maxLength": 60},
     }),
+    "concepts": {"type": "array", "items": _object(
+        term={"type": "string", "minLength": 1, "maxLength": 80},
+        tier={"type": "string", "enum": ["core", "related"]},
+        explanation={"type": ["string", "null"], "minLength": 1, "maxLength": 240},
+        section_index={"type": ["integer", "null"], "minimum": 0},
+    )},
 }
 # Old prompts and schemas identify checkpoints that can still be validated.
 _LEGACY_FIELDS = {
@@ -84,6 +91,12 @@ _INSTRUCTIONS = {
         "选择最贴切的一类，也可用其他准确的简短分类。标签尽量 2–6 个中文字，避免重复、空泛或过长。"
         "不要用本地字幕、视频、YouTube、Bilibili、文件格式或语言作为分类和标签。不要返回日期。"
     ),
+    "concepts": (
+        "concepts：参考 keywords、summaries 与 section_candidates，按重要性列出本文独有的概念，避免同义重复或凑数。"
+        "term 最多 80 字符。最多 5 个核心概念标记为 core，其余标记为 related。"
+        "explanation 用一句话说明概念在本文中的含义或作用，最多 240 字符；related 可填 null。"
+        "section_index 只能引用 section_candidates 中实际讨论该概念的 index，不能确定时填 null。不要返回时间、HTML 或素材外事实。"
+    ),
 }
 _INSTRUCTIONS_EN = {
     "reading": (
@@ -108,6 +121,12 @@ _INSTRUCTIONS_EN = {
     "catalog": (
         "catalog: generate an English bookshelf category (broad evergreen domain such as Technology & AI, Business & Economy, History & Culture, Science & Education, max 55 characters) "
         "and 2-4 short unique English topic tags (1-3 words each). Do not use platform names (YouTube, Bilibili), file formats, or dates."
+    ),
+    "concepts": (
+        "concepts: use keywords, summaries and section_candidates to select distinct concepts specific to this article, in order of importance. "
+        "Use a term of at most 80 characters. Mark up to five central terms core and the rest related. "
+        "Write a one-sentence English explanation of what each concept means or does here (max 240 characters); related entries may use null. "
+        "Set section_index to a section_candidates index that discusses the concept, or null when unsure. Do not return timecodes, HTML or outside facts."
     ),
 }
 _UPDATED_INSTRUCTIONS = {
@@ -135,6 +154,7 @@ _UPDATED_INSTRUCTIONS_EN = {
 _LABELS = {
     "reading": "short summary and numbered outline", "mindmap": "mindmap",
     "quotes": "quote cards", "catalog": "bookshelf category and tags",
+    "concepts": "key concepts",
 }
 
 
@@ -197,6 +217,31 @@ class _Catalog(BaseModel):
 
     category: str = Field(min_length=1, max_length=60)
     tags: list[str] = Field(min_length=1)
+
+
+class _ConceptProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    term: str
+    tier: Literal["core", "related"]
+    explanation: str | None = None
+    section_index: int | None = Field(default=None, ge=0)
+
+
+_CONCEPT_PROPOSALS = TypeAdapter(list[_ConceptProposal])
+
+
+def _make_concepts(value: list, starts: list[int]) -> ConceptsDocument:
+    proposals = _CONCEPT_PROPOSALS.validate_python(value, strict=True)
+    if any(item.section_index is not None and item.section_index >= len(starts) for item in proposals):
+        raise PublicationValidationError(
+            "Concept section indexes must refer to this run's section candidates",
+            prompt_hint="概念章节索引必须引用本次输入中有效的 section_candidates index",
+        )
+    return ConceptsDocument(concepts=[ConceptItem(
+        term=item.term, tier=item.tier, explanation=item.explanation,
+        segment_index=starts[item.section_index] if item.section_index is not None else None,
+    ) for item in proposals])
 
 
 def _make_catalog(value: dict) -> CatalogMetadata:
@@ -430,15 +475,18 @@ def complete_extras(
     cancel=None,
 ) -> ArticleExtras:
     """Generate only missing article data, then verify every source selection."""
-    missing = [name for name in _FIELDS if getattr(existing, name) is None]
-    if not missing:
+    previous_fields = [name for name in _FIELDS if name != "concepts" and getattr(existing, name) is None]
+    if not previous_fields:
         return existing
 
     analysis = note.analysis
+    missing = list(previous_fields)
+    if "concepts" in _FIELDS and existing.concepts is None and any(word.strip() for word in analysis.keywords):
+        missing.append("concepts")
     all_summaries = [_preview(text, 400) for text in _evenly(analysis.summary.split("\n\n"), 30)]
     starts: list[int] = []
     section_candidates: list[dict] = []
-    if "reading" in missing:
+    if "reading" in missing or "concepts" in missing:
         starts, section_candidates = _section_candidates(note)
     spans: list[tuple[int, int]] = []
     quote_candidates: list[dict] = []
@@ -458,9 +506,9 @@ def complete_extras(
             "title": _preview(note.transcript.source.title, 200),
             "summaries": all_summaries,
         }
-        if "catalog" in fields:
+        if "catalog" in fields or "concepts" in fields:
             data["keywords"] = analysis.keywords
-        if "reading" in fields:
+        if "reading" in fields or "concepts" in fields:
             data["section_candidates"] = section_candidates
         if "quotes" in fields:
             data["quote_candidates"] = quote_candidates
@@ -521,6 +569,8 @@ def complete_extras(
                     accepted_values["quotes"] = _make_quotes(raw_value, note, spans)
                 elif name == "catalog":
                     accepted_values["catalog"] = _make_catalog(raw_value)
+                elif name == "concepts":
+                    accepted_values["concepts"] = _make_concepts(raw_value, starts)
                 accepted_raw[name] = raw_value
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
                 field_errors[name] = PublicationValidationError(
@@ -535,33 +585,37 @@ def complete_extras(
             mindmap=values.get("mindmap", existing.mindmap),
             quotes=values.get("quotes", existing.quotes),
             catalog=values.get("catalog", existing.catalog),
+            concepts=values.get("concepts", existing.concepts),
         )
 
     base_prompt, base_schema = build_prompt_and_schema(missing)
     labels = ", ".join(_LABELS[name] for name in missing)
-    report(progress, "article_ai", f"AI is generating {labels} (one call)")
-
     cache_path = _checkpoint_path(cache_dir, provider, base_prompt, base_schema)
     candidates = []
     if cache_path is not None:
-        candidates.append(cache_path)
-        if any(name in _LEGACY_FIELDS for name in missing):
-            legacy_prompt, legacy_schema = build_prompt_and_schema(missing, legacy=True)
-            legacy_path = _checkpoint_path(cache_dir, provider, legacy_prompt, legacy_schema)
-            candidates.append(legacy_path)
-    for candidate in candidates:
+        candidates.append((cache_path, missing))
+        # Reusing an old publication keeps the deterministic index and costs no extra call.
+        if previous_fields != missing:
+            old_prompt, old_schema = build_prompt_and_schema(previous_fields)
+            candidates.append((_checkpoint_path(cache_dir, provider, old_prompt, old_schema), previous_fields))
+        if any(name in _LEGACY_FIELDS for name in previous_fields):
+            legacy_prompt, legacy_schema = build_prompt_and_schema(previous_fields, legacy=True)
+            candidates.append((_checkpoint_path(cache_dir, provider, legacy_prompt, legacy_schema), previous_fields))
+    for candidate, fields in candidates:
         try:
             if not candidate.is_file() or candidate.stat().st_size >= 8 * 1024**2:
                 continue
             cached_payload = json.loads(candidate.read_text(encoding="utf-8"))
-            _, cached_values, cached_errors = validate_fields(cached_payload, missing)
+            _, cached_values, cached_errors = validate_fields(cached_payload, fields)
             if not cached_errors:
                 if isinstance(provider, RunProvider):
                     provider.cache_hit("publication")
-                report(progress, "publication_done", f"Finished preparing {labels}")
+                report(progress, "publication_done", f"Finished preparing {', '.join(_LABELS[name] for name in fields)}")
                 return assemble(cached_values)
         except (OSError, ValueError, TypeError, KeyError):
             pass
+
+    report(progress, "article_ai", f"AI is generating {labels} (one call)")
 
     def validate_subset(fields: list[str]):
         def _check(result):

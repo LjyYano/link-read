@@ -112,6 +112,59 @@ export type GenerationFailure = {
   action: "retry" | "settings" | "setup" | "source" | "details"
 }
 
+export type ArticleChatCitation = {
+  id: number
+  startSegmentIndex: number
+  endSegmentIndex: number
+  startMs: number
+  endMs: number | null
+  timeLabel: string
+  quote: string
+  chapterTitle: string | null
+}
+
+export type ArticleChatContext = {
+  kind: "selection" | "concept"
+  label: string
+  text?: string | null
+  startSegmentIndex?: number | null
+  endSegmentIndex?: number | null
+  timeLabel?: string | null
+}
+
+export type ArticleChatMessage = {
+  id: string
+  role: "user" | "assistant"
+  content: string
+  createdAt: number
+  context: ArticleChatContext | null
+  citations: ArticleChatCitation[]
+  followUps: string[]
+  provider: string | null
+  model: string | null
+  contextMode: "full" | "windowed" | null
+}
+
+export type ArticleChatData = {
+  articleId: string
+  messages: ArticleChatMessage[]
+  suggestedQuestions: string[]
+  hasAnalysis: boolean
+}
+
+export type ArticleChatAnswer = Pick<ArticleChatData, "articleId" | "messages" | "suggestedQuestions"> & {
+  userMessage: ArticleChatMessage
+  assistantMessage: ArticleChatMessage
+}
+
+export const loadArticleChat = (id: string) => invoke<ArticleChatData>("load_article_chat", { id, uiLanguage: locale() })
+export const clearArticleChat = (id: string) => invoke<void>("clear_article_chat", { id })
+export const askArticleChat = (params: {
+  requestId: string; id: string; question: string; context?: ArticleChatContext
+  provider: Provider; executable: string; baseUrl: string; model: string; reasoningEffort?: CliReasoningEffort
+}) => invokeNative<ArticleChatAnswer>("ask_article_chat", { ...params, uiLanguage: locale() })
+export const cancelArticleChat = (requestId: string) => invoke<void>("cancel_article_chat", { requestId })
+
 export function normalizeGenerationFailure(error: unknown): GenerationFailure {
   if (error && typeof error === "object" && "message" in error) {
     const value = error as Partial<GenerationFailure>

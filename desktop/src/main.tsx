@@ -15,6 +15,7 @@ import {
 import { AppUpdateDialog } from "./AppUpdateDialog"
 import { menuStatusForUpdate, type UpdateInstallBlocker } from "./appUpdateState"
 import { ArticleDetailsDialog } from "./ArticleDetailsDialog"
+import { articleChatSession, clampChatPanelWidth, defaultChatPanelWidth } from "./articleChatState"
 import { Bookshelf, LibraryNavigation } from "./BookshelfSection"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { mergeArticleMetadata } from "./coverSource"
@@ -60,6 +61,7 @@ import {
   type UpdatePreferences,
 } from "./updatePreferences"
 import { useAppUpdates } from "./useAppUpdates"
+import { useArticleChat } from "./useArticleChat"
 import { useContinueReading } from "./useContinueReading"
 import { useLinkPreview } from "./useLinkPreview"
 import { useSourceDuplicate } from "./useSourceDuplicate"
@@ -88,6 +90,7 @@ type PendingConfirm = {
 
 const storageKey = "linkread-preferences"
 const settingsWriteKey = "linkread-settings-write-pending"
+const chatPanelWidthKey = "linkread-article-chat-width"
 
 function hasPendingSettingsWrite(): boolean {
   try { return localStorage.getItem(settingsWriteKey) !== null } catch { return true }
@@ -404,9 +407,16 @@ function App() {
   const resume = useContinueReading(library?.articles, recentArticles, screen === "create", storageVersion)
   const [shelfFilters, setShelfFilters] = useState<ShelfFilters>(defaultShelfFilters)
   const [article, setArticle] = useState<Article>()
+  const articleChat = useArticleChat()
+  const [chatOpen, setChatOpen] = useState(false)
+  const [chatPanelWidth, setChatPanelWidth] = useState(() => {
+    try { return clampChatPanelWidth(Number(localStorage.getItem(chatPanelWidthKey)) || defaultChatPanelWidth) }
+    catch { return defaultChatPanelWidth }
+  })
   const [libraryListWidth, setLibraryListWidth] = useState(defaultLibraryListWidth)
   const [readerFocusMode, setReaderFocusMode] = useState(false)
   const [wideReader, setWideReader] = useState(() => window.matchMedia("(min-width: 960px)").matches)
+  const [wideChat, setWideChat] = useState(() => window.matchMedia("(min-width: 1240px)").matches)
   const focusModeButton = useRef<HTMLButtonElement>(null)
   const [openedCompletion, setOpenedCompletion] = useState<string>()
   const [readerSession, setReaderSession] = useState(0)
@@ -415,6 +425,17 @@ function App() {
     || (screen === "reader" && Boolean(article && !article.previewId))
   const focusModeAvailable = screen === "reader" && libraryWorkspace && wideReader
   const readerFocusModeActive = focusModeAvailable && readerFocusMode
+  const chatArticleId = chatOpen && screen === "reader" && !article?.previewId ? article?.id : undefined
+  const chatQuestionPending = Boolean(chatArticleId && articleChatSession(articleChat.articleChats, chatArticleId).pending)
+  const loadArticleChat = articleChat.load
+  const previousAppLocale = useRef(appLocale)
+  useEffect(() => {
+    const localeChanged = previousAppLocale.current !== appLocale
+    previousAppLocale.current = appLocale
+    if (chatArticleId && (localeChanged || !chatQuestionPending)) {
+      void loadArticleChat(chatArticleId, localeChanged)
+    }
+  }, [chatArticleId, chatQuestionPending, loadArticleChat, appLocale])
   const returnScroll = useRef<number | undefined>(undefined)
   const [detailsArticle, setDetailsArticle] = useState<Article>()
   const [exportArticle, setExportArticle] = useState<Article>()
@@ -888,16 +909,23 @@ function App() {
 
   useLayoutEffect(() => {
     const breakpoint = window.matchMedia("(min-width: 960px)")
+    const chatBreakpoint = window.matchMedia("(min-width: 1240px)")
     const update = () => setWideReader(breakpoint.matches)
+    const updateChat = () => setWideChat(chatBreakpoint.matches)
     update()
+    updateChat()
     breakpoint.addEventListener("change", update)
-    return () => breakpoint.removeEventListener("change", update)
+    chatBreakpoint.addEventListener("change", updateChat)
+    return () => {
+      breakpoint.removeEventListener("change", update)
+      chatBreakpoint.removeEventListener("change", updateChat)
+    }
   }, [])
 
   useLayoutEffect(() => {
-    if (!readerFocusModeActive && shelfViewport.current)
+    if (!readerFocusModeActive && shelfViewport.current?.clientWidth)
       shelfViewport.current.scrollTop = shelfScroll.current
-  }, [readerFocusModeActive, wideReader])
+  }, [readerFocusModeActive, wideReader, wideChat, chatOpen])
 
   useLayoutEffect(() => {
     const id = shelfRevealArticle.current
@@ -908,11 +936,22 @@ function App() {
     row.scrollIntoView({ block: "nearest" })
     shelfScroll.current = list.scrollTop
     shelfRevealArticle.current = undefined
-  }, [screen, article?.id, library, libraryWorkspace, readerFocusModeActive, wideReader])
+  }, [screen, article?.id, library, libraryWorkspace, readerFocusModeActive, wideReader, wideChat, chatOpen])
 
   function rememberShelfScroll() {
     const list = shelfViewport.current
     if (list?.clientWidth) shelfScroll.current = list.scrollTop
+  }
+
+  function changeChatOpen(open: boolean) {
+    rememberShelfScroll()
+    setChatOpen(open)
+  }
+
+  function resizeChatPanel(width: number) {
+    const next = clampChatPanelWidth(width)
+    setChatPanelWidth(next)
+    try { localStorage.setItem(chatPanelWidthKey, String(next)) } catch { /* Keep the window preference in memory. */ }
   }
 
   function toggleReaderFocusMode() {
@@ -999,6 +1038,8 @@ function App() {
   }
 
   function handleStorageChanged(result: LibrarySwitchResult) {
+    articleChat.reset()
+    setChatOpen(false)
     setArticle(undefined)
     setDetailsArticle(undefined)
     setExportArticle(undefined)
@@ -1383,6 +1424,7 @@ function App() {
     const existing = library?.articles.find(item => item.id === id)
       ?? (existingArticle?.id === id ? existingArticle : undefined)
     await deleteArticle(id, existing?.readingKey)
+    articleChat.forget(id)
     if (existing?.sourceUrl) forgetSubtitleDownload(existing.sourceUrl)
     setCompletionNotice(current => current.filter(item => item.id !== id))
     changeJobs(current => current.filter(task =>
@@ -1673,6 +1715,13 @@ function App() {
       : toolStatus && !toolStatus.executable ? tr("{0} not found", providerNames[preferences.provider])
       : toolStatus && !toolStatus.keyAvailable ? tr("ANTHROPIC_API_KEY is missing") : undefined)
 
+  const { provider, executable, baseUrl, model, reasoningEffort } = taskSettingsForGeneration(preferences)
+  const chatConfiguration = {
+    provider, executable, baseUrl, model, reasoningEffort, providerLabel: providerNames[provider],
+    ready: preferencesReady && Boolean(toolStatus),
+    toolWarning: settingsRecovery ? tr("The last save did not finish. Check your service URLs and keys, then save Settings again.") : toolWarning,
+  }
+
   const shelfActions = {
     library, error: libraryError, onRead: read, onRefresh: refreshLibrary,
     onDelete: removeArticle, onRegenerate: regenerate, onStateChange: changeArticleState,
@@ -1759,6 +1808,18 @@ function App() {
     effectiveTheme={effectiveReaderTheme}
     onReadingChange={patch => { void changeReading(patch).catch(() => {}) }}
     onOpenReadingSettings={() => void showSettings("reading")}
+    chat={!article.previewId ? {
+      open: chatOpen, width: chatPanelWidth, configuration: chatConfiguration,
+      session: articleChatSession(articleChat.articleChats, article.id),
+      onOpenChange: changeChatOpen, onResize: resizeChatPanel,
+      onDraft: text => articleChat.draft(article.id, text),
+      onAttach: (context, text) => articleChat.attach(article.id, context, text),
+      onAsk: (question, context) => articleChat.ask(article.id, question, context, chatConfiguration),
+      onStop: requestId => articleChat.stop(article.id, requestId),
+      onClear: () => articleChat.clear(article.id),
+      onReload: () => { void loadArticleChat(article.id, true) },
+      onOpenAiSettings: () => { void showSettings("ai") },
+    } : undefined}
     onToggleFocusMode={focusModeAvailable ? toggleReaderFocusMode : undefined}
     onExitFocusMode={readerFocusModeActive ? exitReaderFocusMode : undefined}
     toolbarSlots={{ leading: readerLeadingSlot, center: readerCenterSlot, actions: readerActionsSlot }}
@@ -1768,7 +1829,7 @@ function App() {
     onEdit={shelfActions.onEdit} onExportMarkdown={shelfActions.onExportMarkdown} detailsRevision={detailsRevisions[article.id]} />
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-chat-open={Boolean(chatArticleId)}>
       <TitleBar
         screen={screen}
         taskCount={activeTasks}
@@ -1797,6 +1858,7 @@ function App() {
       <main ref={workspace} className={home ? "workspace workspace-home" : screen === "reader" || libraryWorkspace ? "workspace workspace-reader" : "workspace"}>
         {home || libraryWorkspace ? (
           <div className="library-workspace" data-home={home} data-reading={screen === "reader"} data-panes-hidden={readerFocusModeActive}
+            data-chat-open={Boolean(chatArticleId)}
             style={{ "--library-list-width": `${libraryListWidth}px` } as CSSProperties}>
             {sidebarAvailable && <LibraryNavigation library={library} home={home} onHome={() => navigateTo("create")} onCreate={() => openNewArticle()}
               search={home ? "" : shelfSearch} filters={home ? defaultShelfFilters : shelfFilters}

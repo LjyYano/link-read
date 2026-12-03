@@ -17,13 +17,17 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .ai.agent_cli import SPECS as AGENT_CLI_SPECS, stop_agent_processes
-from .ai.provider import make_provider
+from .ai.provider import make_provider, ProviderError
 from .ai.checkpoints import provider_identity
 from .asr.config import AsrConfig
 from .asr.bailian import BailianAsr
 from .metadata import canonical_video_url, video_metadata, shownotes_metadata
 from .archive_manifest import (
     LEGACY_ARTICLE_FILENAME, MANIFEST_FILENAME, PUBLISHED_MARKER_NAMES, published_article_marker,
+)
+from .article_chat import (
+    CHAT_FILENAME, ask_article_chat, clear_article_chat, load_article_chat,
+    preserve_article_chat, read_chat_payload, suggested_questions,
 )
 from .article_state import archive_mutation, file_lock, patch_reading_state, reading_state, save_reading_state
 from .article_details import DETAILS_FILENAME, detail_value, linked_source_value, read_article_details, save_article_details
@@ -68,6 +72,7 @@ from .reader_cache import (CACHE_VERSION, LIBRARY_INDEX, archive_signature, impl
                            remember_reader, read_cache, save_cache)
 
 _STAGING_ONLY_NAMES = frozenset({
+    CHAT_FILENAME,
     ".ai-checkpoints",
     ".generation-identity.json",
     ".reader.html",
@@ -103,6 +108,21 @@ def _article_source(article: Path) -> tuple[Path, TranscriptDocument | NoteDocum
     raw = load_transcript(transcript)
     note_path, note = _run_note(article.parent, raw)
     return (note_path, note, raw) if note is not None else (transcript, raw, raw)
+
+
+def _article_chat_inputs(library: Path, article_id: str, cache_dir: Path | None):
+    with _library_lock(library, cache_dir):
+        article = _article_path(library, article_id)
+        history = load_article_chat(article.parent)
+        try:
+            source, document, raw = _article_source(article)
+            extras = load_extras(source)
+            title = article_metadata(document, source, overview=extras.reading)["title"]
+        except LinkReadError as exc:
+            # Archive validation messages can include a field's raw input.
+            raise LinkReadError("Could not read the saved article materials. Check the article and try again",
+                                code="article_chat_source_invalid", action="retry") from exc
+    return source.parent, raw, document if isinstance(document, NoteDocument) else None, extras, history, title
 
 
 def _source_metadata(raw: TranscriptDocument) -> dict:
@@ -652,6 +672,7 @@ def _publish_replacement_locked(generated: Path, library: Path, *, separate_cach
                     raise LinkReadError("The article details target is unavailable. The existing details were kept")
                 write_text(target, text)
             save_reading_state(publish_source, reading_state(destination))
+            preserve_article_chat(destination, publish_source)
             # A regeneration may use older cached subtitles. Keep explicitly fetched
             # source notes, even when that older transcript has a stale description.
             previous_metadata = destination / ".source-metadata.json"
@@ -923,6 +944,11 @@ def _start_parent_watcher() -> None:
     Thread(target=_watch, name="linkread-parent-watch", daemon=True).start()
 
 
+def _stop_article_chat(*_signal_args: object) -> None:
+    stop_agent_processes()
+    raise SystemExit(128 + signal.SIGTERM)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="LinkRead desktop generation and offline reader")
     parser.add_argument("--library", type=Path, required=True)
@@ -981,6 +1007,19 @@ def build_parser() -> argparse.ArgumentParser:
     markdown.add_argument("--include-timestamped", choices=("true", "false"), default="true")
     markdown.add_argument("article_id")
     commands.add_parser("article-details").add_argument("article_id")
+    chat_load = commands.add_parser("article-chat-load")
+    chat_load.add_argument("--language", choices=("en", "zh-CN"), default="en")
+    chat_load.add_argument("article_id")
+    commands.add_parser("article-chat-clear").add_argument("article_id")
+    chat_ask = commands.add_parser("article-chat-ask")
+    chat_ask.add_argument("--provider", choices=tool_ids(), default="codex")
+    chat_ask.add_argument("--base-url")
+    chat_ask.add_argument("--model")
+    chat_ask.add_argument("--executable")
+    chat_ask.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high", "xhigh", "max", "ultra"))
+    chat_ask.add_argument("--language", choices=("en", "zh-CN"), default="en")
+    chat_ask.add_argument("--payload-file", required=True, type=Path)
+    chat_ask.add_argument("article_id")
     details = commands.add_parser("update-article-details")
     details.add_argument("--values", required=True)
     details.add_argument("article_id")
@@ -1104,6 +1143,29 @@ def main() -> int:
             _emit("library", **_library_records(library, cache_dir=cache_dir))
         elif args.command == "article-details":
             _emit("article_details", **_get_article_details(library, args.article_id, cache_dir=cache_dir))
+        elif args.command == "article-chat-load":
+            _, raw, note, extras, history, title = _article_chat_inputs(library, args.article_id, cache_dir)
+            _emit("article_chat", articleId=args.article_id,
+                  messages=[message.model_dump(mode="json") for message in history.messages],
+                  suggestedQuestions=suggested_questions(raw, note, extras, language=args.language, title=title),
+                  hasAnalysis=note is not None)
+        elif args.command == "article-chat-clear":
+            article = _article_path(library, args.article_id)
+            clear_article_chat(article.parent, lock_dir=cache_dir)
+            _emit("article_chat_cleared", articleId=args.article_id)
+        elif args.command == "article-chat-ask":
+            if args.provider in AGENT_CLI_SPECS:
+                signal.signal(signal.SIGTERM, _stop_article_chat)
+            payload = read_chat_payload(args.payload_file)
+            folder, raw, note, extras, history, title = _article_chat_inputs(library, args.article_id, cache_dir)
+            provider = make_provider(args.provider, executable=args.executable, model=args.model,
+                                     base_url=args.base_url, reasoning_effort=args.reasoning_effort,
+                                     token=api_token if args.provider == "api" else None)
+            _emit("article_chat_answer", **ask_article_chat(
+                folder, raw, note, extras, provider, payload.question, context=payload.context,
+                language=args.language, lock_dir=cache_dir, history=history, title=title,
+                credential=api_token if args.provider == "api" else None,
+            ))
         elif args.command == "update-article-details":
             _emit("article", **_update_article_details(library, args.article_id, json.loads(args.values),
                                                        cache_dir=cache_dir))
@@ -1136,7 +1198,31 @@ def main() -> int:
             _emit("markdown", text=_article_markdown(library, args.article_id, content=args.content,
                 include_timestamped=args.include_timestamped == "true", cache_dir=cache_dir))
     except (LinkReadError, OSError, ValueError) as exc:
-        _emit("error", **error_details(exc))
+        error = error_details(exc)
+        if args.command.startswith("article-chat-"):
+            if isinstance(exc, ProviderError) and exc.code != "model_output_invalid":
+                safe_messages = {
+                    "authentication_failed": "The AI tool could not authenticate. Check its credentials",
+                    "authentication_missing": "Configure credentials for the AI tool first",
+                    "configuration_invalid": "Check the AI tool configuration in Settings",
+                    "dependency_missing": "Install and configure the selected AI tool first",
+                    "model_timeout": "The AI tool took too long to answer. Try again",
+                    "network_error": "Could not reach the AI tool. Check the connection and try again",
+                    "permission_denied": "Check the model permissions in Settings",
+                    "provider_start_failed": "Could not start the AI tool. Check its executable",
+                    "rate_or_quota_limited": "The AI tool reached its rate or quota limit",
+                    "service_unavailable": "The AI service is temporarily unavailable. Try again",
+                }
+                error["message"] = safe_messages.get(exc.code, "The AI tool could not answer the article question")
+                if exc.action == "details":
+                    error.update(retryable=True, action="retry")
+            elif not isinstance(exc, LinkReadError):
+                error["message"] = "Could not read or save the article conversation. Try again"
+                error.update(retryable=True, action="retry")
+            for token in (api_token, asr_token):
+                if token:
+                    error["message"] = error["message"].replace(token, "[redacted]")
+        _emit("error", **error)
         return 1
     return 0
 

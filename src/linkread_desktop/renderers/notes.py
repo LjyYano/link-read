@@ -1,4 +1,4 @@
-"""Map analysis to the html-library summary, keyword and quote layouts."""
+"""Map analysis to the html-library summary and quote layouts."""
 
 from html import escape
 
@@ -33,33 +33,6 @@ def overview_panel(overview: ReadingOverview, *, language: str = "en", active: b
     if overview.source_note:
         summary.append(f'<p class="source-caveat">{escape(overview.source_note)}</p>')
     return _panel("summary", "".join(summary), active=active)
-
-
-def note_fragments(note: NoteDocument, *, language: str = "en") -> dict[str, str]:
-    analysis = note.analysis
-    panels = {}
-
-    words = [word.strip() for word in analysis.keywords if word.strip()]
-    if words:
-        # These are editorial topics, not literal word-frequency measurements.
-        # Use their existing order for typographic hierarchy without inventing counts:
-        # the size falls steeply with rank, so the cloud reads as a cloud, not as rows.
-        keywords = []
-        for index, word in enumerate(words):
-            rank_weight = (1 + index * .6) ** -1.15
-            weight = rank_weight * min(1, 22 / len(word))
-            keywords.append(
-                f'<button type="button" class="cloud-word cloud-tone-{index % 6}" '
-                f'style="--weight:{weight:.3f}" data-keyword="{escape(word, quote=True)}" '
-                f'title="{page_label(language, "Search article")}"><span class="cloud-label">{escape(word)}</span></button>'
-            )
-        content = (
-            '<div class="keyword-atlas">'
-            f'<div class="keyword-cloud" role="group" aria-label="{page_label(language, "Keywords")}">{"".join(keywords)}</div>'
-            '</div>'
-        )
-        panels["keywords"] = _panel("keywords", content)
-    return panels
 
 
 def note_quotes(note: NoteDocument, *, language: str = "en") -> list[QuoteCard]:

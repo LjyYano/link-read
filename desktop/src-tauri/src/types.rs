@@ -155,6 +155,88 @@ pub type GenerationResult<T> = Result<T, GenerationFailure>;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ArticleChatState {
+    pub article_id: String,
+    pub messages: Vec<ArticleChatMessage>,
+    pub suggested_questions: Vec<String>,
+    pub has_analysis: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleChatAnswer {
+    pub article_id: String,
+    pub user_message: ArticleChatMessage,
+    pub assistant_message: ArticleChatMessage,
+    pub messages: Vec<ArticleChatMessage>,
+    pub suggested_questions: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArticleChatContextKind {
+    Selection,
+    Concept,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArticleChatContextInput {
+    pub kind: ArticleChatContextKind,
+    pub label: String,
+    pub text: Option<String>,
+    #[serde(alias = "start_segment_index")]
+    pub start_segment_index: Option<u64>,
+    #[serde(alias = "end_segment_index")]
+    pub end_segment_index: Option<u64>,
+    #[serde(alias = "time_label")]
+    pub time_label: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArticleChatRole {
+    User,
+    Assistant,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArticleChatContextMode {
+    Full,
+    Windowed,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct ArticleChatMessage {
+    pub id: String,
+    pub role: ArticleChatRole,
+    pub content: String,
+    pub created_at: u64,
+    pub context: Option<ArticleChatContextInput>,
+    pub citations: Vec<ArticleChatCitation>,
+    pub follow_ups: Vec<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub context_mode: Option<ArticleChatContextMode>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct ArticleChatCitation {
+    pub id: u64,
+    pub start_segment_index: u64,
+    pub end_segment_index: u64,
+    pub start_ms: u64,
+    pub end_ms: Option<u64>,
+    pub time_label: String,
+    pub quote: String,
+    pub chapter_title: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceMetadata {
     pub title: String,
     pub platform: String,

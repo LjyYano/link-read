@@ -10,7 +10,7 @@ use tauri::State;
 use crate::{
     durable_state,
     protocol::article_file,
-    sidecar::{lock_unpoisoned, Generation, Locations},
+    sidecar::{lock_unpoisoned, ArticleChatProcesses, Generation, Locations},
     types::{details, preview_id, AppResult},
     video_links,
 };
@@ -261,10 +261,12 @@ fn cleanup_source_caches_locked(
 #[tauri::command]
 pub async fn delete_article(
     state: State<'_, Generation>,
+    chats: State<'_, ArticleChatProcesses>,
     locations: State<'_, Locations>,
     id: String,
     reading_key: Option<String>,
 ) -> AppResult<()> {
+    let _chat_guard = chats.begin_mutation(&id)?;
     // Do not delete a workspace while a sidecar or storage switch might still be using it.
     {
         let guard = lock_unpoisoned(&state.0);

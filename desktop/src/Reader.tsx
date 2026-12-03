@@ -1,9 +1,12 @@
-import { tr } from "./language.ts"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { locale, tr } from "./language.ts"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react"
 import { createPortal } from "react-dom"
-import { ArrowUpRight, ChevronLeft, CircleAlert, Download, Ellipsis, ExternalLink, FileText, FolderOpen, LoaderCircle, Pencil, Printer, RotateCw, Share, Sparkles, Trash2, X } from "lucide-react"
-import { exportArticle, exportSubtitles, openArticle, openExternal, openVideo, prepareArticle, preparePreview, refreshShownotes, revealArticle, loadReadingPosition, saveReadingPosition, type Article, type ExportFormat, type SubtitleExportFormat } from "./api"
+import { ArrowUpRight, ChevronLeft, CircleAlert, Download, Ellipsis, ExternalLink, FileText, FolderOpen, LoaderCircle, MessageSquareText, Pencil, Printer, RotateCw, Share, Sparkles, Trash2, X } from "lucide-react"
+import { exportArticle, exportSubtitles, openArticle, openExternal, openVideo, prepareArticle, preparePreview, refreshShownotes, revealArticle, loadReadingPosition, saveReadingPosition, type Article, type ArticleChatCitation, type ArticleChatContext, type ExportFormat, type SubtitleExportFormat } from "./api"
+import { ArticleChatPanel, type ArticleChatPanelProps } from "./ArticleChatPanel"
+import { buildConceptPrompt, buildSelectionExplainPrompt, clampChatPanelWidth, maxChatPanelWidth } from "./articleChatState"
 import { ConfirmDialog } from "./ConfirmDialog"
+import { LibrarySplitter } from "./LibrarySplitter"
 import { menuNavigation } from "./menu"
 import { ReadingActions, type ChangeArticleState } from "./ReadingActions"
 import type { ReadingPreferences } from "./readingPreferences"
@@ -20,6 +23,20 @@ type Menu = "export" | "more"
 type PreparedReader = { status: "loading" } | { status: "ready"; revision: string; readingKey: string; shownotes: boolean }
   | { status: "error"; message: string }
 type ShownotesRefresh = { status: "idle" | "loading" | "empty" } | { status: "error"; message: string }
+type ReaderChat = Omit<ArticleChatPanelProps, "focusRequest" | "onClose" | "onJumpCitation" | "onJumpCue"> & {
+  open: boolean
+  width: number
+  onOpenChange: (open: boolean) => void
+  onResize: (width: number) => void
+}
+
+function cueIndex(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+function contextText(value: unknown, max: number) {
+  return typeof value === "string" ? Array.from(value.trim()).slice(0, max).join("") : ""
+}
 
 export type ReaderTheme = "light" | "sepia" | "dark"
 export type StandaloneSubtitlePreview = { onGenerate: () => void }
@@ -31,7 +48,7 @@ export type ReaderToolbarSlots = {
 
 export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerate, onDelete, onStateChange, standalonePreview,
   onNavigationStart, onEdit, onExportMarkdown, detailsRevision = 0, onThemeChange, onViewRegeneration, onOpenUpdated,
-  youtubeCookies, reading, effectiveTheme, onReadingChange, onOpenReadingSettings, onToggleFocusMode, onExitFocusMode, toolbarSlots }: {
+  youtubeCookies, reading, effectiveTheme, onReadingChange, onOpenReadingSettings, onToggleFocusMode, onExitFocusMode, toolbarSlots, chat }: {
   article: Article; onBack: () => void; onRegenerate: (article: Article) => Promise<void>; onDelete?: (id: string) => Promise<void>; onStateChange: ChangeArticleState
   standalonePreview?: StandaloneSubtitlePreview
   backLabel?: string
@@ -50,11 +67,14 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   onToggleFocusMode?: () => void
   onExitFocusMode?: () => void
   toolbarSlots?: ReaderToolbarSlots
+  chat?: ReaderChat
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
+  const readerBody = useRef<HTMLDivElement>(null)
   const actions = useRef<HTMLDivElement>(null)
   const exportButton = useRef<HTMLButtonElement>(null)
   const moreButton = useRef<HTMLButtonElement>(null)
+  const chatButton = useRef<HTMLButtonElement>(null)
   const [menu, setMenu] = useState<Menu>()
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
   const [error, setError] = useState("")
@@ -69,14 +89,66 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   const positionBridge = useRef<ReadingPositionBridge | undefined>(undefined)
   const escapeBridge = useRef(new ReaderEscapeBridge(message => frame.current?.contentWindow?.postMessage(message, "*")))
   const [positionError, setPositionError] = useState("")
+  const [chatFocusRequest, setChatFocusRequest] = useState(0)
+  const [chatMaximum, setChatMaximum] = useState(maxChatPanelWidth)
   const isPreview = Boolean(article.previewId)
+  const chatOpen = Boolean(chat?.open && !isPreview)
   const readingKey = prepared.status === "ready" ? prepared.readingKey : null
   const lastDetailsRevision = useRef(detailsRevision)
   const lastShowCover = useRef(reading?.showCover)
   const focusModeActive = Boolean(onExitFocusMode)
+  const dockedChatWidth = chat && clampChatPanelWidth(chat.width, chatMaximum)
+  const chatShortcut = navigator.platform.startsWith("Mac") ? "⌘J" : "Ctrl+J"
 
   useLayoutEffect(() => () => escapeBridge.current.cancel(),
-    [article.id, article.previewId, prepared.status === "ready" ? prepared.revision : null, menu, focusModeActive])
+    [article.id, article.previewId, prepared.status === "ready" ? prepared.revision : null, menu, focusModeActive, chatOpen])
+
+  useLayoutEffect(() => {
+    const body = readerBody.current
+    if (!chatOpen || !body) return
+    const update = () => setChatMaximum(clampChatPanelWidth(body.clientWidth - 481))
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(body)
+    return () => observer.disconnect()
+  }, [chatOpen])
+
+  function closeChat() {
+    escapeBridge.current.cancel()
+    chat?.onOpenChange(false)
+    chatButton.current?.focus({ preventScroll: true })
+  }
+
+  function openChat(focusComposer = false) {
+    setMenu(undefined)
+    chat?.onOpenChange(true)
+    if (focusComposer) setChatFocusRequest(value => value + 1)
+  }
+
+  function toggleChat() {
+    if (chatOpen) closeChat()
+    else openChat(true)
+  }
+
+  function askWithContext(context: ArticleChatContext, question?: string) {
+    if (!chat) return
+    if (question && chat.configuration.ready && !chat.configuration.toolWarning && !chat.session.pending) {
+      openChat()
+      void chat.onAsk(question, context)
+    } else {
+      openChat(true)
+      chat.onAttach(context, question)
+    }
+  }
+
+  function jumpToCue(startCue: number, endCue: number) {
+    frame.current?.contentWindow?.postMessage({ linkReadCommand: "jump-cue", startCue, endCue }, "*")
+    if (window.innerWidth < 680) closeChat()
+  }
+
+  function onJumpCitation(citation: ArticleChatCitation) {
+    jumpToCue(citation.startSegmentIndex, citation.endSegmentIndex)
+  }
 
   function closeMenu() {
     setMenu(undefined)
@@ -186,12 +258,19 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   useEffect(() => {
     function finishEscape() {
       if (menu) closeMenu()
+      else if (chatOpen) closeChat()
       else if (onExitFocusMode) onExitFocusMode()
       else void leave(onBack)
     }
 
     function back(event: KeyboardEvent) {
       if (readerShortcutsBlocked() || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (chat && !isPreview && !event.altKey && !event.shiftKey && (event.metaKey || event.ctrlKey)
+        && event.key.toLowerCase() === "j") {
+        event.preventDefault()
+        if (!event.repeat) toggleChat()
+        return
+      }
       const findShortcut = !event.altKey && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f"
       const inLibrary = event.target instanceof Element && event.target.closest(".bookshelf-page, .library-navigation")
       if (inLibrary && ((event.key === "Escape" && inLibrary.querySelector("[data-action-menu]"))
@@ -229,7 +308,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       if (event.key !== "Escape" || event.repeat) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      if ((!onExitFocusMode && menu) || prepared.status !== "ready" || !frame.current?.contentWindow) {
+      if (prepared.status !== "ready" || !frame.current?.contentWindow) {
         finishEscape()
         return
       }
@@ -256,7 +335,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       window.removeEventListener("linkread-reader-print", onMenuPrint)
       window.removeEventListener("linkread-reader-toggle-contents", onMenuContents)
     }
-  }, [onBack, menu, onNavigationStart, prepared.status, onToggleFocusMode, onExitFocusMode])
+  }, [onBack, menu, onNavigationStart, prepared.status, onToggleFocusMode, onExitFocusMode, chat, chatOpen, isPreview])
 
   useLayoutEffect(() => {
     function handleFrameMessage(event: MessageEvent) {
@@ -280,11 +359,34 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         openExternal(event.data.linkReadExternal).catch(error => setError(String(error)))
       }
       if (event.data?.linkReadRefreshShownotes === true && !isPreview) void prepare(true)
+      if (chat && !isPreview && !readerShortcutsBlocked()) {
+        const concept = event.data?.linkReadAskConcept
+        const term = contextText(concept?.term, 160)
+        if (term) {
+          const index = cueIndex(concept.segmentIndex)
+          askWithContext({ kind: "concept", label: term, text: contextText(concept.explanation, 1200),
+            startSegmentIndex: index, endSegmentIndex: index,
+            timeLabel: index === null ? null : contextText(concept.timeLabel, 32),
+          }, buildConceptPrompt({ term }, locale()))
+        }
+        const selection = event.data?.linkReadAskSelection
+        const text = contextText(selection?.text, 1000)
+        if (Array.from(text).length >= 2 && (selection.mode === "draft" || selection.mode === "explain")) {
+          const start = cueIndex(selection.startCue), end = cueIndex(selection.endCue)
+          const anchored = start !== null && end !== null && start <= end
+          askWithContext({ kind: "selection", label: tr("Selected passage"), text,
+            startSegmentIndex: anchored ? start : null, endSegmentIndex: anchored ? end : null,
+            timeLabel: anchored ? contextText(selection.timeLabel, 32) : null,
+          }, selection.mode === "explain" ? buildSelectionExplainPrompt(locale()) : undefined)
+        }
+      }
       const key = event.data?.linkReadShortcut
       if (key === "\\") {
         frame.current?.contentWindow?.postMessage({ linkReadCommand: "toggle-contents" }, "*")
       } else if (key === "focus-mode") {
         if (!readerShortcutsBlocked()) onToggleFocusMode?.()
+      } else if (key === "j") {
+        if (chat && !isPreview && !readerShortcutsBlocked()) toggleChat()
       } else if (key === "[") {
         if (!readerShortcutsBlocked()) void leave(onBack)
       } else if (key === "p") {
@@ -299,7 +401,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
     }
     window.addEventListener("message", handleFrameMessage)
     return () => window.removeEventListener("message", handleFrameMessage)
-  }, [onBack, prepare, isPreview, onNavigationStart, onThemeChange, onReadingChange, onOpenReadingSettings, onToggleFocusMode])
+  }, [onBack, prepare, isPreview, onNavigationStart, onThemeChange, onReadingChange, onOpenReadingSettings, onToggleFocusMode, chat, chatOpen, prepared.status])
 
   useEffect(() => {
     if (!menu) return
@@ -383,6 +485,11 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         </button>
       )}
       {!isPreview && <>
+      {chat && <button className="desktop-reader-action desktop-reader-ask" type="button" ref={chatButton}
+        aria-label={tr("Ask AI")} aria-pressed={chatOpen} aria-controls={chatOpen ? "article-chat-panel" : undefined}
+        aria-keyshortcuts="Meta+J Control+J" data-tooltip={tr("Ask AI ({0})", chatShortcut)} onClick={toggleChat}>
+        <MessageSquareText size={16} aria-hidden="true" />
+      </button>}
       <button className="desktop-reader-action" type="button" aria-label={tr("Open in Browser")}
         onClick={() => void open(() => openArticle(article.id))}>
         <ExternalLink size={16} aria-hidden="true" />
@@ -515,18 +622,26 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         {shownotesRefresh.status !== "loading" && <button className="icon-button" type="button"
           aria-label={tr("Dismiss Shownotes notice")} onClick={() => setShownotesRefresh({ status: "idle" })}><X size={14} /></button>}
       </div>}
-      {prepared.status === "ready" ? <iframe ref={frame} className="desktop-reader-frame" sandbox="allow-scripts allow-same-origin allow-modals" title={article.title}
-        onLoad={() => {
-          if (reading) frame.current?.contentWindow?.postMessage({ linkReadCommand: "set-reading", reading, effectiveTheme }, "*")
-          else if (effectiveTheme) frame.current?.contentWindow?.postMessage({ linkReadCommand: "set-theme", theme: effectiveTheme }, "*")
-        }}
-        src={`linkread-reader://localhost/${article.previewId ? `preview/${encodeURIComponent(article.previewId)}` : encodeURIComponent(article.id)}?v=${encodeURIComponent(prepared.revision)}&platform=${article.platform}${prepared.shownotes ? "#shownotes" : ""}`} />
-        : <div className="desktop-reader-loading" role={prepared.status === "error" ? "alert" : "status"}>
-          {prepared.status === "loading" ? <><LoaderCircle size={20} className="spin" aria-hidden="true" /><span>{tr("Preparing your article…")}</span></>
-            : <><CircleAlert size={20} aria-hidden="true" /><span>{prepared.message}</span>
-              <button className="secondary" type="button" onClick={() => void prepare()}><RotateCw size={14} />{tr("Try Again")}</button>
-            </>}
-        </div>}
+      <div className="desktop-reader-body" ref={readerBody} data-chat-open={chatOpen}
+        style={chatOpen ? { "--chat-panel-width": `${dockedChatWidth}px` } as CSSProperties : undefined}>
+        {prepared.status === "ready" ? <iframe ref={frame} className="desktop-reader-frame" sandbox="allow-scripts allow-same-origin allow-modals" title={article.title}
+          onLoad={() => {
+            if (reading) frame.current?.contentWindow?.postMessage({ linkReadCommand: "set-reading", reading, effectiveTheme }, "*")
+            else if (effectiveTheme) frame.current?.contentWindow?.postMessage({ linkReadCommand: "set-theme", theme: effectiveTheme }, "*")
+          }}
+          src={`linkread-reader://localhost/${article.previewId ? `preview/${encodeURIComponent(article.previewId)}` : encodeURIComponent(article.id)}?v=${encodeURIComponent(prepared.revision)}&platform=${article.platform}${prepared.shownotes ? "#shownotes" : ""}`} />
+          : <div className="desktop-reader-loading" role={prepared.status === "error" ? "alert" : "status"}>
+            {prepared.status === "loading" ? <><LoaderCircle size={20} className="spin" aria-hidden="true" /><span>{tr("Preparing your article…")}</span></>
+              : <><CircleAlert size={20} aria-hidden="true" /><span>{prepared.message}</span>
+                <button className="secondary" type="button" onClick={() => void prepare()}><RotateCw size={14} />{tr("Try Again")}</button>
+              </>}
+          </div>}
+        {chatOpen && chat && dockedChatWidth && <>
+          <button type="button" className="chat-drawer-scrim" tabIndex={-1} aria-label={tr("Close article Q&A")} onClick={closeChat} />
+          <LibrarySplitter chat={{ maximum: chatMaximum }} width={dockedChatWidth} onResize={chat.onResize} />
+          <ArticleChatPanel {...chat} focusRequest={chatFocusRequest} onClose={closeChat} onJumpCue={jumpToCue} onJumpCitation={onJumpCitation} />
+        </>}
+      </div>
       {confirmDeleteOpen && onDelete && (
         <ConfirmDialog
           title={tr("Delete article")}

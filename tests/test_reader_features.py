@@ -61,7 +61,7 @@ def test_english_tabs_have_icons_and_shownotes_follow_highlights_without_notes()
     )
     page = Markup(render_html(note, extras=extras))
     assert [tab["text"] for tab in page.tabs] == [
-        "Summary", "Mindmap", "Transcript", "Keywords", "Highlights", "Shownotes",
+        "Summary", "Mindmap", "Transcript", "Key Concepts", "Highlights", "Shownotes",
     ]
     assert all(tab["icons"] == 1 for tab in page.tabs)
     assert all(tab["attrs"]["role"] == "tab" for tab in page.tabs)
@@ -69,6 +69,15 @@ def test_english_tabs_have_icons_and_shownotes_follow_highlights_without_notes()
     assert not any(attrs.get("id") in {"tab-notes", "panel-notes", "notes-area"} for _, attrs in page.elements)
     markup = render_html(note, extras=extras)
     assert "原始内容完整保留。" in markup and "原语言摘要。" in markup and "播客原始简介" in markup
+
+
+def test_selection_context_timestamp_uses_the_original_paragraph_anchor():
+    transcript = raw()
+    cue = transcript.segments[0]
+    cue.start_ms, cue.end_ms = 252_999, 254_000
+    markup = Markup(render_html(transcript))
+    paragraph = next(attrs for tag, attrs in markup.elements if tag == "p" and attrs.get("data-cue-start") == "0")
+    assert paragraph["data-cue-time"] == "04:12"
 
 
 def test_publisher_html_retains_semantic_content_and_links_without_active_markup():

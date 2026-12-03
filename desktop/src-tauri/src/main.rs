@@ -648,6 +648,140 @@ fn cancel_generation(state: State<'_, Generation>, request_id: String) -> AppRes
     state.cancel(&request_id)
 }
 
+fn article_chat_language(locations: &Locations, ui_language: Option<String>) -> &'static str {
+    if ui_language.unwrap_or_else(|| locations.language()) == "zh-CN" {
+        "zh-CN"
+    } else {
+        "en"
+    }
+}
+
+#[tauri::command]
+async fn load_article_chat(
+    locations: State<'_, Locations>,
+    queries: State<'_, ActiveQueries>,
+    id: String,
+    ui_language: Option<String>,
+) -> AppResult<ArticleChatState> {
+    article_file(&locations.library(), &id)?;
+    let language = article_chat_language(&locations, ui_language);
+    query_tracked(
+        &locations,
+        &["article-chat-load", "--language", language, "--", &id],
+        Duration::from_secs(30),
+        "Loading the saved conversation timed out. Try again.",
+        Some(&queries),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn clear_article_chat(
+    locations: State<'_, Locations>,
+    chats: State<'_, ArticleChatProcesses>,
+    queries: State<'_, ActiveQueries>,
+    id: String,
+) -> AppResult<()> {
+    let _mutation = chats.begin_mutation(&id)?;
+    article_file(&locations.library(), &id)?;
+    let _: serde_json::Value = query_tracked(
+        &locations,
+        &["article-chat-clear", "--", &id],
+        Duration::from_secs(30),
+        "Clearing the saved conversation timed out. Try again.",
+        Some(&queries),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn ask_article_chat(
+    locations: State<'_, Locations>,
+    chats: State<'_, ArticleChatProcesses>,
+    request_id: String,
+    id: String,
+    question: String,
+    context: Option<ArticleChatContextInput>,
+    provider: Provider,
+    executable: String,
+    base_url: String,
+    model: String,
+    reasoning_effort: Option<String>,
+    ui_language: Option<String>,
+) -> GenerationResult<ArticleChatAnswer> {
+    let request = chats.begin(&request_id, &id)?;
+    article_file(&locations.library(), &id)
+        .map_err(|error| GenerationFailure::context(error, "article_not_found", "retry"))?;
+    let question = question.trim();
+    if question.is_empty() || question.chars().count() > 4000 {
+        return Err(GenerationFailure::context(
+            "Enter a question with 1 to 4000 characters".into(),
+            "article_chat_question_invalid",
+            "retry",
+        ));
+    }
+    if let Some(context) = &context {
+        if context.label.chars().count() > 160
+            || context
+                .text
+                .as_ref()
+                .is_some_and(|text| text.chars().count() > 1200)
+            || context
+                .time_label
+                .as_ref()
+                .is_some_and(|label| label.chars().count() > 32)
+            || context
+                .end_segment_index
+                .is_some_and(|end| context.start_segment_index.is_none_or(|start| end < start))
+        {
+            return Err(GenerationFailure::context(
+                "The attached article context is invalid".into(),
+                "article_chat_context_invalid",
+                "retry",
+            ));
+        }
+    }
+    let cache = locations.cache_dir();
+    if cache.is_symlink() {
+        return Err(GenerationFailure::core(
+            "The local cache folder is unavailable".into(),
+        ));
+    }
+    let payload_error =
+        |_| GenerationFailure::core("Could not save the temporary article question".into());
+    fs::create_dir_all(&cache).map_err(payload_error)?;
+    // NamedTempFile's Unix default is 0600. Keep it alive until the child exits.
+    let mut payload = tempfile::NamedTempFile::new_in(&cache).map_err(payload_error)?;
+    serde_json::to_writer(
+        &mut payload,
+        &serde_json::json!({"question": question, "context": context}),
+    )
+    .map_err(|_| GenerationFailure::core("Could not encode the article question".into()))?;
+    payload.flush().map_err(payload_error)?;
+    let language = article_chat_language(&locations, ui_language);
+    let mut command = article_chat_command(
+        &locations,
+        &id,
+        payload.path(),
+        &provider,
+        &executable,
+        &base_url,
+        &model,
+        reasoning_effort.as_deref(),
+        language,
+    )?;
+    run_article_chat(&request, &mut command).await
+}
+
+#[tauri::command]
+fn cancel_article_chat(
+    chats: State<'_, ArticleChatProcesses>,
+    request_id: String,
+) -> AppResult<()> {
+    chats.cancel(&request_id)
+}
+
 #[tauri::command]
 async fn list_articles(
     locations: State<'_, Locations>,
@@ -980,6 +1114,7 @@ async fn inspect_library_target(
 #[tauri::command]
 async fn switch_library_location(
     state: State<'_, Generation>,
+    chats: State<'_, ArticleChatProcesses>,
     locations: State<'_, Locations>,
     mode: storage_location::StorageMode,
     custom_path: Option<String>,
@@ -989,6 +1124,7 @@ async fn switch_library_location(
         return Err("Library location is controlled by LINKREAD_DESKTOP_LIBRARY and cannot be changed in Settings.".into());
     }
     let _guard = state.begin_storage_change()?;
+    let _chat_guard = chats.begin_library_change()?;
     let data = locations.data.clone();
     let current = locations.library();
     let (next_path, result) = tokio::task::spawn_blocking(move || {
@@ -1443,6 +1579,7 @@ fn main() {
         })
         .manage(Generation::default())
         .manage(ActiveQueries::default())
+        .manage(ArticleChatProcesses::default())
         .manage(app_updates::AppUpdates::default())
         .setup(|app| {
             if app.config().plugins.0.contains_key("updater") {
@@ -1524,6 +1661,10 @@ fn main() {
             delete_task_data,
             generate,
             cancel_generation,
+            load_article_chat,
+            clear_article_chat,
+            ask_article_chat,
+            cancel_article_chat,
             list_articles,
             export_article,
             open_video,
@@ -1551,6 +1692,8 @@ fn main() {
                 api.prevent_exit();
             }
             tauri::RunEvent::Exit => {
+                app.state::<ArticleChatProcesses>()
+                    .cancel_all_on_exit(GENERATION_CANCEL_GRACE);
                 app.state::<ActiveQueries>()
                     .cancel_all_on_exit(Duration::from_millis(500));
                 app.state::<Generation>()
