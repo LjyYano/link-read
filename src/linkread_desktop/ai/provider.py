@@ -208,6 +208,7 @@ class CodexProvider:
             raise ProviderError("Could not find codex. Install the Codex CLI and sign in", code="dependency_missing", retryable=False, action="setup")
         with TemporaryDirectory(prefix="linkread-codex-") as directory:
             answer_file = Path(directory) / "answer.txt"
+            deadline = time.monotonic() + timeout_seconds
             cmd = [self.executable]
             if capability != "article":
                 cmd.append("--search")
@@ -219,6 +220,27 @@ class CodexProvider:
                             "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins",
                             "--disable", "hooks", "--disable", "skill_mcp_dependency_install",
                             "-c", 'approval_policy="never"'])
+                # An empty override merges with the config and leaves the existing servers enabled.
+                config = _process([self.executable, "mcp", "list", "--json"], "", cwd=directory,
+                                  timeout_seconds=min(5, timeout_seconds), keep_anthropic=False)
+                if config.returncode:
+                    raise _failure(self.name, config)
+                try:
+                    servers = json.loads(config.stdout)
+                    if not isinstance(servers, list):
+                        raise ValueError
+                    enabled_servers = []
+                    for server in servers:
+                        if not isinstance(server["name"], str) or not server["name"] or not isinstance(server["enabled"], bool):
+                            raise ValueError
+                        if server["enabled"]:
+                            enabled_servers.append(json.dumps(server["name"], ensure_ascii=False))
+                except (KeyError, TypeError, ValueError):
+                    raise ProviderError("Could not read the Codex MCP server list. Check the CLI version",
+                                        code="configuration_invalid", retryable=False, action="setup") from None
+                if enabled_servers:
+                    overrides = ", ".join(f"{name} = {{ enabled = false }}" for name in enabled_servers)
+                    cmd.extend(["-c", f"mcp_servers={{ {overrides} }}"])
             if capability == "article":
                 cmd.extend(["-c", 'web_search="disabled"'])
             if self.model:
@@ -226,7 +248,10 @@ class CodexProvider:
             effective_effort = reasoning_effort if reasoning_effort is not None else self.reasoning_effort
             if effective_effort in CODEX_REASONING_EFFORTS:
                 cmd.extend(["-c", f'model_reasoning_effort="{effective_effort}"'])
-            proc = _process([*cmd, "-"], prompt, cwd=directory, timeout_seconds=timeout_seconds, keep_anthropic=False)
+            remaining = ceil(deadline - time.monotonic())
+            if remaining <= 0:
+                raise ProviderError("The Codex call timed out", code="model_timeout")
+            proc = _process([*cmd, "-"], prompt, cwd=directory, timeout_seconds=remaining, keep_anthropic=False)
             if proc.returncode:
                 raise _failure(self.name, proc)
             try:

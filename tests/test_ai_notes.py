@@ -879,6 +879,11 @@ def test_codex_chat_search_and_local_tool_controls(monkeypatch, capability):
     calls = []
 
     def fake_run(cmd, **kwargs):
+        if cmd == ["codex", "mcp", "list", "--json"]:
+            assert capability != "cli_tools" and kwargs["input"] == "" and kwargs["timeout"] == 5
+            assert {"LINKREAD_API_TOKEN", "LINKREAD_ASR_TOKEN", "ANTHROPIC_API_KEY"}.isdisjoint(kwargs["env"])
+            servers = '[{"name":"local.tools","enabled":true},{"name":"disabled","enabled":false}]'
+            return subprocess.CompletedProcess(cmd, 0, servers, "")
         prefix = ["codex", "exec"] if capability == "article" else ["codex", "--search", "exec"]
         assert cmd[:len(prefix) + 2] == [*prefix, "--sandbox", "read-only"]
         assert ("--search" in cmd) == (capability != "article")
@@ -886,6 +891,7 @@ def test_codex_chat_search_and_local_tool_controls(monkeypatch, capability):
         assert "--ignore-user-config" not in cmd
         assert ("--ignore-rules" in cmd) == (capability != "cli_tools")
         assert ('approval_policy="never"' in cmd) == (capability != "cli_tools")
+        assert ('mcp_servers={ "local.tools" = { enabled = false } }' in cmd) == (capability != "cli_tools")
         disabled = {cmd[index + 1] for index, arg in enumerate(cmd) if arg == "--disable"}
         expected = {"shell_tool", "unified_exec", "apps", "plugins", "hooks", "skill_mcp_dependency_install"}
         assert disabled == (set() if capability == "cli_tools" else expected)
@@ -904,6 +910,18 @@ def test_codex_chat_search_and_local_tool_controls(monkeypatch, capability):
     provider = CodexProvider(model="offline-model", reasoning_effort="xhigh")
     assert provider.chat("Question?", timeout_seconds=60, capability=capability) == "Answer [[cue:0]]."
     assert len(calls) == 1 and not calls[0].exists()
+
+
+def test_codex_restricted_chat_stops_if_mcp_list_cannot_be_read(monkeypatch):
+    monkeypatch.setattr("linkread_desktop.ai.provider.shutil.which", lambda name: "/mock/" + name)
+
+    def fake_run(cmd, **kwargs):
+        assert cmd == ["codex", "mcp", "list", "--json"]
+        return subprocess.CompletedProcess(cmd, 0, "invalid MCP server list", "")
+
+    monkeypatch.setattr("linkread_desktop.ai.provider.subprocess.run", fake_run)
+    with pytest.raises(ProviderError, match="Could not read the Codex MCP server list"):
+        CodexProvider().chat("Question?", timeout_seconds=60, capability="web")
 
 
 @pytest.mark.parametrize("capability,web_failure,expected_calls", [
