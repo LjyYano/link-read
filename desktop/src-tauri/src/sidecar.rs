@@ -817,19 +817,22 @@ const SIDECAR_NAME: &str = "linkread-sidecar";
 
 fn release_sidecar_path(exe: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
-    let onedir = exe
-        .parent()
-        .map(|parent| parent.join("resources/sidecar").join(SIDECAR_NAME));
+    let onedir = exe.parent().and_then(|parent| {
+        ["sidecar", "resources/sidecar"]
+            .into_iter()
+            .map(|directory| parent.join(directory).join(SIDECAR_NAME))
+            .find(|path| executable_file(path))
+    });
     #[cfg(not(windows))]
     let onedir = exe
         .parent()
         .and_then(Path::parent)
-        .map(|contents| contents.join("Resources/sidecar").join(SIDECAR_NAME));
-    if let Some(candidate) = onedir.filter(|path| executable_file(path)) {
-        return Some(candidate);
-    }
-    let flat = exe.with_file_name(SIDECAR_NAME);
-    executable_file(&flat).then_some(flat)
+        .map(|contents| contents.join("Resources/sidecar").join(SIDECAR_NAME))
+        .filter(|path| executable_file(path));
+    onedir.or_else(|| {
+        let flat = exe.with_file_name(SIDECAR_NAME);
+        executable_file(&flat).then_some(flat)
+    })
 }
 
 pub fn sidecar(locations: &Locations) -> AppResult<Command> {
@@ -1627,6 +1630,19 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(windows)]
+    #[test]
+    fn release_sidecar_uses_nsis_install_layout() {
+        let install = tempfile::tempdir().unwrap();
+        let app = install.path().join("linkread-desktop.exe");
+        let sidecar_directory = install.path().join("sidecar");
+        fs::create_dir(&sidecar_directory).unwrap();
+        let sidecar = sidecar_directory.join(SIDECAR_NAME);
+        fs::write(&sidecar, b"").unwrap();
+
+        assert_eq!(release_sidecar_path(&app), Some(sidecar));
+    }
 
     #[test]
     fn article_chat_reserves_requests_by_article_and_enforces_global_cap() {
