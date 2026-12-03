@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 import re
+from queue import Empty, SimpleQueue
 import shutil
 import signal
 import stat
 import subprocess
 from tempfile import TemporaryDirectory, TemporaryFile
-from threading import Condition, RLock
+from threading import Condition, RLock, Thread
 import time
 from typing import TypeVar
 from uuid import uuid4
@@ -98,6 +99,7 @@ class CliCall:
     child_env: dict[str, str] = field(default_factory=dict)
     started_at: float = 0
     session_id: str = ""
+    streaming: bool = False
 
 
 Failure = tuple[tuple[str, ...], str, str]
@@ -165,6 +167,81 @@ def _diagnostic(file) -> str:
     size = os.fstat(file.fileno()).st_size
     file.seek(max(0, size - _DIAGNOSTIC_BYTES))
     return file.read(_DIAGNOSTIC_BYTES).decode("utf-8", "replace")
+
+
+def stream_cli_process(
+    command: list[str], prompt: str, *, cwd: Path, env: dict[str, str],
+    deadline: float, timeout_error: Callable[[], ProviderError],
+    on_line: Callable[[str], None],
+) -> subprocess.CompletedProcess[str]:
+    """Consume real stdout lines while keeping timeouts and process cleanup on the caller thread."""
+    executable, *args = command
+    lines: SimpleQueue[bytes | None] = SimpleQueue()
+    with TemporaryFile(dir=cwd) as stdin, TemporaryFile(dir=cwd) as stderr:
+        stdin.write(prompt.encode("utf-8"))
+        stdin.seek(0)
+        spawn_kwargs = windows_no_window_kwargs()
+        if os.name == "nt":
+            spawn_kwargs["creationflags"] |= subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            spawn_kwargs["start_new_session"] = True
+        with _groups_lock:
+            if _stopping:
+                raise _cancelled()
+            process = subprocess.Popen(
+                _cli_process_command(executable, args), cwd=cwd, env=env,
+                stdin=stdin, stdout=subprocess.PIPE, stderr=stderr, **spawn_kwargs,
+            )
+            _active_processes[process.pid] = process
+        assert process.stdout is not None
+
+        def read_lines() -> None:
+            with process.stdout as stdout:
+                total = 0
+                try:
+                    while line := stdout.readline(_MAX_OUTPUT + 1):
+                        lines.put(line)
+                        total += len(line)
+                        if total > _MAX_OUTPUT:
+                            break
+                finally:
+                    lines.put(None)
+
+        reader = Thread(target=read_lines, name="linkread-cli-stdout", daemon=True)
+        try:
+            reader.start()
+            output = []
+            total = 0
+            while not _stopping:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise timeout_error()
+                try:
+                    line = lines.get(timeout=min(0.1, remaining))
+                except Empty:
+                    continue
+                if line is None:
+                    try:
+                        process.wait(timeout=max(0, deadline - time.monotonic()))
+                    except subprocess.TimeoutExpired:
+                        raise timeout_error() from None
+                    if _stopping:
+                        break
+                    return subprocess.CompletedProcess(command, process.returncode, "".join(output), _diagnostic(stderr))
+                total += len(line)
+                if total > _MAX_OUTPUT:
+                    raise _invalid(executable)
+                decoded = line.decode("utf-8", "replace")
+                output.append(decoded)
+                on_line(decoded)
+            raise _cancelled()
+        finally:
+            with _groups_lock:
+                try:
+                    _kill_group(process)
+                finally:
+                    _active_processes.pop(process.pid, None)
+            process.wait()
 
 
 def _run(
@@ -238,8 +315,14 @@ class AgentCliProvider:
     def chat(self, prompt: str, *, timeout_seconds: int, capability: ChatCapability = "article") -> str:
         return self._invoke(prompt, None, self.spec.parse_chat, timeout_seconds=timeout_seconds, capability=capability)
 
+    def chat_stream(self, prompt: str, *, timeout_seconds: int, on_delta: Callable[[str], None],
+                    capability: ChatCapability = "article") -> str:
+        return self._invoke(prompt, None, self.spec.parse_chat, timeout_seconds=timeout_seconds,
+                            capability=capability, on_delta=on_delta)
+
     def _invoke(self, prompt: str, schema: dict | None, parse: Callable[[CliCall], _Result], *,
-                timeout_seconds: int, capability: ChatCapability) -> _Result:
+                timeout_seconds: int, capability: ChatCapability,
+                on_delta: Callable[[str], None] | None = None) -> _Result:
         spec = self.spec
         executable = shutil.which(self.executable)
         if not executable:
@@ -252,7 +335,7 @@ class AgentCliProvider:
                 schema_file.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
                 prompt = f"{schema_system_prompt(prompt, schema)}\n\n{prompt}"
             call = CliCall(work, os.path.abspath(executable), prompt, schema_file, self.model,
-                           self.reasoning_effort, timeout_seconds, capability)
+                           self.reasoning_effort, timeout_seconds, capability, streaming=on_delta is not None)
             env = _subprocess_env(keep_anthropic=False)
             for key in tuple(env):
                 if capability == "cli_tools" and key == "COPILOT_SKILLS_DIRS":
@@ -265,7 +348,28 @@ class AgentCliProvider:
                 args = spec.build(call)
                 payload = spec.stdin(call)
                 call.started_at = time.time()
-                status = _run(call, spec, args, payload, deadline)
+                if on_delta is None:
+                    status = _run(call, spec, args, payload, deadline)
+                else:
+                    def on_line(line: str) -> None:
+                        if line.strip():
+                            event = json_from_text(line, spec.label)
+                            chunk = _assistant_delta(call, event)
+                            if chunk:
+                                on_delta(chunk)
+
+                    try:
+                        process = stream_cli_process(
+                            [call.executable, *args], payload, cwd=work, env=call.child_env, deadline=deadline,
+                            timeout_error=lambda: ProviderError(
+                                f"The {spec.label} call exceeded {call.timeout_seconds} seconds", code="model_timeout"),
+                            on_line=on_line,
+                        )
+                    except OSError:
+                        raise ProviderError(f"Could not start {spec.label}. Check the program path", code="provider_start_failed",
+                                            retryable=False, action="setup") from None
+                    call.stdout, call.stderr_tail = process.stdout, process.stderr
+                    status = process.returncode
                 if status:
                     error = _known_failure(spec, call.stderr_tail)
                     if error:
@@ -278,6 +382,25 @@ class AgentCliProvider:
                         spec.cleanup(call)
                     except (ProviderError, OSError, ValueError):
                         pass
+
+
+def _assistant_delta(call: CliCall, event: dict) -> str | None:
+    chunk = None
+    if event.get("event") == "step_update":
+        step = event.get("step_update", event)
+        if not isinstance(step, dict):
+            raise _invalid("Antigravity")
+        if call.capability == "article" and step.get("step_type") == "tool" and step.get("state") == "DONE":
+            raise _tool_executed("Antigravity")
+        if step.get("step_type") == "agent_response":
+            chunk = step.get("text_delta")
+    elif event.get("type") == "tool.execution_complete" and call.capability == "article":
+        raise _tool_executed("GitHub Copilot")
+    elif event.get("type") == "assistant.message_delta":
+        data = event.get("data")
+        if isinstance(data, dict):
+            chunk = data.get("deltaContent")
+    return chunk if isinstance(chunk, str) else None
 
 
 def _antigravity_args(call: CliCall) -> list[str]:
@@ -358,7 +481,7 @@ ANTIGRAVITY = CliSpec(
 
 def _copilot_args(call: CliCall) -> list[str]:
     call.session_id = str(uuid4())
-    args = ["--output-format", "json", "--stream", "off", "--no-auto-update"]
+    args = ["--output-format", "json", "--stream", "on" if call.streaming else "off", "--no-auto-update"]
     if call.capability != "cli_tools":
         args += ["--disallow-temp-dir", "--available-tools"]
         args += ["linkread-no-tools"] if call.capability == "article" else ["web_fetch", "web_search"]

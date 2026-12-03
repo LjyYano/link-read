@@ -4,7 +4,7 @@ import {
   type ArticleChatContext, type ArticleChatMode,
 } from "./api"
 import {
-  articleChatSession, attachContext, beginAsk, beginLoad, cancelAsk, clearContext, failAsk, failLoad,
+  appendAskDelta, articleChatSession, attachContext, beginAsk, beginLoad, cancelAsk, clearContext, failAsk, failLoad,
   finishAsk, finishLoad, markCleared, setDraft, type ArticleChatSessions,
 } from "./articleChatState"
 import { locale, tr } from "./language.ts"
@@ -80,7 +80,8 @@ export function useArticleChat() {
       }
       if (session.status === "error") throw session.loadError
       const answer = await askArticleChat({ provider, executable, baseUrl, model, reasoningEffort,
-        id, requestId, question: session.pending.question, context: context ?? undefined, answerMode, useCliTools: usedCliTools })
+        id, requestId, question: session.pending.question, context: context ?? undefined, answerMode, useCliTools: usedCliTools },
+      delta => commit(appendAskDelta(current.current, id, requestId, delta)))
       if (await stops.current.get(requestId)) commit(cancelAsk(current.current, id, requestId))
       else if (answer.articleId === id) commit(finishAsk(current.current, id, requestId, answer))
       else throw new Error(tr("Could not load this conversation."))

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  articleState, filterArticles, searchArticles, shelfCounts, shelfPlatformCounts,
+  articleState, defaultShelfFilters, filterArticles, searchArticles, shelfCategories, shelfCounts, shelfPlatformCounts,
+  shelfTags, sortArticles,
   withArticleState, ArticleStateChanges, ArticleStateWrites,
 } from '../src/libraryState.ts'
 
@@ -51,6 +52,39 @@ test('search works with titles, authors, categories and bilingual platform terms
   for (const query of ['关系', '飞鸟', 'bilibili', 'B 站']) assert.deepEqual(ids(searchArticles(rows, query)), ['video'])
   assert.equal(searchArticles(rows, '').length, 2)
   assert.deepEqual(searchArticles(rows, 'does not exist'), [])
+})
+
+test('category and tag counts apply the other facets and deduplicate tags within an article', () => {
+  const rows = [
+    article('one', { category: 'Art', tags: ['Light', 'Color', 'Light'], isStarred: true }),
+    article('two', { category: 'Art', tags: ['Light', 'Wood'], isStarred: true }),
+    article('three', { category: 'Science', tags: ['Light'], isStarred: true }),
+    article('four', { category: '', tags: ['Light'], isStarred: true }),
+    article('five', { category: 'Art', tags: ['Light'], isRead: true, isStarred: true }),
+    article('six', { category: 'Art', tags: ['Light'] }),
+    article('seven', { category: 'Art', tags: ['Light'], isStarred: true, platform: 'youtube' }),
+    article('legacy', { category: 'Art', isStarred: true }),
+  ]
+  const filters = { ...defaultShelfFilters, category: 'Art', tag: 'Light', read: 'unread', starred: true, platform: 'apple_podcasts' }
+  assert.deepEqual(ids(filterArticles(rows, filters)), ['one', 'two'])
+  assert.deepEqual(shelfCategories(rows, filters), [{ key: 'Art', count: 2 }, { key: 'Science', count: 1 }])
+  assert.deepEqual(shelfTags(rows, filters), [{ key: 'Light', count: 2 }, { key: 'Color', count: 1 }, { key: 'Wood', count: 1 }])
+  assert.deepEqual(ids(searchArticles(rows, ' Ｃｏｌｏｒ ')), ['one'])
+})
+
+test('shelf sorts are deterministic, keep undated and unknown durations last, and preserve the input', () => {
+  const rows = [
+    article('undated', { updatedAt: 90, durationMs: null }),
+    article('longest', { updatedAt: 30, durationMs: 100, publishedAt: '2023-04-05' }),
+    article('b', { updatedAt: 30, durationMs: 10, publishedAt: '2025-02-03' }),
+    article('a', { updatedAt: 30, durationMs: 10, publishedAt: '2025-02-03' }),
+    article('undated-old', { updatedAt: 10, durationMs: null }),
+  ]
+  assert.deepEqual(ids(sortArticles(rows)), ['undated', 'a', 'b', 'longest', 'undated-old'])
+  assert.deepEqual(ids(sortArticles(rows, 'published')), ['a', 'b', 'longest', 'undated', 'undated-old'])
+  assert.deepEqual(ids(sortArticles(rows, 'duration_desc')), ['longest', 'a', 'b', 'undated', 'undated-old'])
+  assert.deepEqual(ids(sortArticles(rows, 'duration_asc')), ['a', 'b', 'longest', 'undated', 'undated-old'])
+  assert.deepEqual(ids(rows), ['undated', 'longest', 'b', 'a', 'undated-old'])
 })
 
 test('filter counts agree with the active star subset and the search results', () => {

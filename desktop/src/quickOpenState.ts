@@ -1,5 +1,5 @@
-import type { Article } from "./api"
-import { searchArticles } from "./libraryState.ts"
+import type { Article, ArticleOpenTarget, LibrarySearchHit } from "./api"
+import { normalizeSearchText, searchArticles } from "./libraryState.ts"
 import { previewKey } from "./previewState.ts"
 import { normalizeVideoLink } from "./videoLinks.ts"
 
@@ -49,13 +49,30 @@ export function quickOpenArticles(articles: Article[], query: string, recent: st
   return [...matching].sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity))
 }
 
+export type MatchedArticle = Article & { searchHit?: LibrarySearchHit }
+
+export function mergeLibrarySearch(articles: Article[], local: Article[], hits: LibrarySearchHit[]): MatchedArticle[] {
+  if (!hits.length) return local
+  const available = new Map(articles.map(article => [article.id, article]))
+  const matches = new Map<string, MatchedArticle>(local.map(article => [article.id, article]))
+  for (const hit of hits) {
+    const article = available.get(hit.articleId)
+    if (article && !matches.get(hit.articleId)?.searchHit) matches.set(hit.articleId, { ...article, searchHit: hit })
+  }
+  return [...matches.values()]
+}
+
+export function searchOpenTarget(hit?: LibrarySearchHit): ArticleOpenTarget | undefined {
+  return hit?.startSegmentIndex != null ? { cue: hit.startSegmentIndex } : undefined
+}
+
 export type HighlightPart = { text: string; match: boolean }
 
 export function highlightQueryParts(text: string, query: string): HighlightPart[] {
-  const tokens = [...new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean))]
+  const tokens = [...new Set(normalizeSearchText(query.trim()).split(/\s+/).filter(Boolean))]
     .sort((a, b) => b.length - a.length)
   if (!text || !tokens.length) return [{ text, match: false }]
-  const lower = text.toLowerCase()
+  const lower = normalizeSearchText(text)
   const ranges: Array<[number, number]> = []
   for (const token of tokens) {
     let from = 0
@@ -70,13 +87,27 @@ export function highlightQueryParts(text: string, query: string): HighlightPart[
   ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1])
   const merged: Array<[number, number]> = []
   for (const [start, end] of ranges) {
-    const previous = merged.at(-1)
+    const previous = merged[merged.length - 1]
     if (previous && start <= previous[1]) previous[1] = Math.max(previous[1], end)
     else merged.push([start, end])
   }
   const parts: HighlightPart[] = []
   let cursor = 0
-  for (const [start, end] of merged) {
+  const offsets = [0]
+  for (const char of text) offsets.push(offsets[offsets.length - 1] + char.length)
+  function originalOffset(index: number) {
+    let left = 0, right = offsets.length - 1
+    while (left < right) {
+      const mid = (left + right) >>> 1
+      if (normalizeSearchText(text.slice(0, offsets[mid + 1])).length <= index) left = mid + 1
+      else right = mid
+    }
+    return left
+  }
+  for (const [foldedStart, foldedEnd] of merged) {
+    const start = Math.max(cursor, offsets[originalOffset(foldedStart)])
+    const end = offsets[originalOffset(foldedEnd - 1) + 1]
+    if (end <= start) continue
     if (start > cursor) parts.push({ text: text.slice(cursor, start), match: false })
     parts.push({ text: text.slice(start, end), match: true })
     cursor = end

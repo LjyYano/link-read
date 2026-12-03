@@ -130,7 +130,10 @@
       const seen = new Map(), values = [];
       const sourceSignature = name === 'transcript' && panel?.querySelector('.article-body')?.dataset.readingSignature;
       const anchors = elements.map(element => {
-        const text = lexical(element.textContent || '');
+        // Margin timestamps are reader chrome. Preserve existing prose fingerprints.
+        const leading = element.firstChild;
+        const timeLength = leading?.matches?.('.para-time') ? leading.textContent.length : 0;
+        const text = lexical((element.textContent || '').slice(timeLength));
         const sourceToken = element.dataset.readingToken;
         const id = token(sourceSignature) && token(sourceToken) ? sourceToken : fingerprint(text);
         const occurrence = seen.get(id) || 0;

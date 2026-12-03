@@ -2,6 +2,7 @@
 
 from html import escape
 from importlib.resources import files
+import re
 
 from ..ai.models import NoteDocument, lexical_content
 from ..ai.polish import group_source_blocks
@@ -10,11 +11,12 @@ from ..models import TranscriptDocument
 from ..quotes import QuoteCard, context_bounds
 from ..reading_preferences import normalize_reading_preferences
 from ..translation import ReadingEdition, page_locale, source_language
+from ..user_highlights import UserHighlight
 from .concepts import build_concept_index, concepts_panel
-from .emphasis import render_emphasis
+from .emphasis import HighlightRange, render_emphasis
 from .extras import ArticleExtras, ReadingSection
 from .formatting import display_title, duration_label, group_paragraphs, source_link, time_label, video_link
-from .notes import highlights_panel, note_quotes, overview_panel
+from .notes import highlights_panel, note_quotes, overview_panel, personal_highlight_card
 from .icons import icon
 from .labels import ZH, page_label
 from .overview import note_overview, section_title
@@ -63,9 +65,62 @@ def _reading_paragraphs(document: TranscriptDocument, note: NoteDocument | None)
         start = end + 1
 
 
+def _paragraph_time(document: TranscriptDocument, start_ms: int, cue_time: str, language: str | None) -> str:
+    if document.source.platform not in ("youtube", "bilibili") or not (url := source_link(document, start_ms)):
+        return ""
+    href = escape(url, quote=True)
+    label = escape(page_label(language, "Jump to {time} in original video").format(time=cue_time), quote=True)
+    return (f'<a class="para-time" href="{href}" target="_blank" rel="noopener noreferrer" '
+            f'data-video-jump="{href}" title="{label}" aria-label="{label}">{cue_time}</a>')
+
+
+def _user_mark_ranges(parts: list[tuple[tuple[int, int], int, int, str]],
+                      highlights: list[UserHighlight]) -> dict[tuple[int, int], list[HighlightRange]]:
+    """Find the first exact phrase in its cue range, or the first elsewhere."""
+    if not highlights or not parts:
+        return {}
+    strings = []
+    spans = []
+    offset = 0
+    for key, start, end, text in parts:
+        # Each normalized space still maps back to the original whitespace.
+        spaces = list(re.finditer(r"\s+", text))
+        plain = re.sub(r"\s+", " ", text)
+        extra = 0
+        boundaries = []
+        for space in spaces:
+            point = space.start() - extra + 1
+            extra += len(space[0]) - 1
+            if len(space[0]) > 1:
+                boundaries.append((point, extra))
+        strings.append(plain)
+        spans.append((key, start, end, offset, offset + len(plain), boundaries))
+        offset += len(plain) + 1
+    body = " ".join(strings)
+    result = {}
+    for highlight in highlights:
+        quote = re.sub(r"\s+", " ", highlight.quote)
+        start, end = highlight.start_segment_index, highlight.end_segment_index
+        candidates = [span for span in spans if start is not None and span[1] <= (end if end is not None else start)
+                      and span[2] >= start]
+        found = body.find(quote, candidates[0][3], candidates[-1][4]) if candidates else -1
+        if found < 0:
+            found = body.find(quote)
+        if found < 0:
+            continue
+        for key, _, _, left, right, boundaries in spans:
+            begin, finish = max(found, left) - left, min(found + len(quote), right) - left
+            if begin < finish:
+                actual_begin = begin + next((extra for point, extra in reversed(boundaries) if point <= begin), 0)
+                actual_end = finish + next((extra for point, extra in reversed(boundaries) if point <= finish), 0)
+                result.setdefault(key, []).append((actual_begin, actual_end, highlight))
+    return result
+
+
 def _article(
     document: TranscriptDocument, note: NoteDocument | None, chapters: list[ReadingSection],
     cards: list[QuoteCard], edition: ReadingEdition | None = None, *, language: str | None = None,
+    user_highlights: list[UserHighlight],
 ) -> tuple[str, str, str]:
     next_chapter = 0
     sections = []
@@ -83,10 +138,23 @@ def _article(
         )
     else:
         blocks = ((*block, None) for block in source)
+    blocks = list(blocks)
+    chunks = [[text] if translation is not None else [chunk for chunk in text.split("\n\n") if chunk.strip()] or [text]
+              for _, _, text, _, _, _, _, translation in blocks]
+    original_marks = _user_mark_ranges(
+        [((index, number), block[0], block[1], chunk)
+         for index, (block, parts) in enumerate(zip(blocks, chunks), 1)
+         for number, chunk in enumerate(parts, 1)], user_highlights)
+    translated_marks = _user_mark_ranges(
+        [((index, 1), start, end, translation)
+         for index, (start, end, _, _, _, _, _, translation) in enumerate(blocks, 1)
+         if translation is not None], user_highlights)
     marked = [(context_bounds(document, card.start_segment_index, card.end_segment_index), card)
               for card in cards if card.bold or card.red]
     for index, (start, end, text, subheading, fallback, bold, red, translation) in enumerate(blocks, 1):
-        cue_time = time_label(document.segments[start].start_ms)
+        start_ms = document.segments[start].start_ms
+        cue_time = time_label(start_ms)
+        timestamp = _paragraph_time(document, start_ms, cue_time, language)
         # A stored paragraph is indivisible. Put a heading before the first
         # paragraph that reaches its source index, even for older notes.
         while next_chapter < len(chapters) and chapters[next_chapter].start_segment_index <= end:
@@ -101,14 +169,17 @@ def _article(
         if not sections:
             sections.append('<section class="transcript-section" id="opening">')
         if translation is not None:
-            # Retain source-based reading positions without embedding a second body.
             original = lexical_content(text.replace("\0", ""))
             source_paragraphs.append(original)
-            rendered = "<br><br>".join(escape(part) for part in translation.split("\n\n"))
+            rendered_translation = render_emphasis(
+                translation, [], [], user_marks=translated_marks.get((index, 1), ())).replace("\n\n", "<br><br>")
+            rendered_original = render_emphasis(
+                text, [], [], user_marks=original_marks.get((index, 1), ())).replace("\n\n", "<br><br>")
             sections.append(
-                f'<p class="reading-paragraph" id="para-{index}" data-cue-start="{start}" data-cue-end="{end}" data-cue-time="{cue_time}" '
-                f'lang="{edition.language}" data-reading-token="{position_fingerprint(original)}">'
-                f'{rendered}</p>'
+                f'<div class="reading-paragraph is-translated-block" id="para-{index}" data-cue-start="{start}" '
+                f'data-cue-end="{end}" data-cue-time="{cue_time}" data-reading-token="{position_fingerprint(original)}">'
+                f'{timestamp}<p class="reading-translation" lang="{edition.language}">{rendered_translation}</p>'
+                f'<p class="reading-original"{original_lang}>{rendered_original}</p></div>'
             )
             continue
         if subheading:
@@ -118,23 +189,42 @@ def _article(
             if start <= last and end >= first:
                 bold = bold + card.bold
                 red = red + card.red
-        chunks = [chunk for chunk in text.split("\n\n") if chunk.strip()] or [text]
-        for number, chunk in enumerate(chunks, 1):
+        for number, chunk in enumerate(chunks[index - 1], 1):
             paragraph_id = f"para-{index}" if number == 1 else f"para-{index}-{number}"
+            prose = render_emphasis(chunk, bold, red, match_lexical=True, user_marks=original_marks.get((index, number), ()))
             sections.append(
                 f'<p class="{css}" id="{paragraph_id}" data-cue-start="{start}" data-cue-end="{end}" data-cue-time="{cue_time}"{original_lang}>'
-                f"{render_emphasis(chunk, bold, red, match_lexical=True)}</p>"
+                f"{timestamp if number == 1 else ''}{prose}</p>"
             )
     sections.append("</section>")
     signature = position_fingerprint("".join(source_paragraphs)) if translated else ""
     return "\n".join(sections), "".join(toc), signature
 
 
-def _tab(name: str, label: str, *, active: bool = False) -> str:
+def _tab(name: str, label: str, *, active: bool = False, hidden: bool = False) -> str:
     css = "tab active" if active else "tab"
-    return (f'<button type="button" class="{css}" id="tab-{name}" data-tab="{name}" '
+    attrs = f'hidden data-pending-tab="{name}"' if hidden else f'id="tab-{name}" data-tab="{name}"'
+    return (f'<button type="button" class="{css}" {attrs} '
             f'role="tab" aria-controls="panel-{name}" aria-selected="{str(active).lower()}" '
             f'tabindex="{0 if active else -1}">{icon(name)}<span>{label}</span></button>')
+
+
+def _language_controls(language: str, *, transcript_active: bool) -> tuple[str, str]:
+    translation = page_label(language, "Translation")
+    display_language = page_label(language, "Display language")
+    language_label = page_label(language, "Language")
+    hidden = "" if transcript_active else " hidden"
+    pill = (f'<button type="button" id="reader-language-toggle" class="reader-tool-button reader-language-toggle" '
+            f'aria-label="{display_language} · {translation}" title="{display_language}"{hidden}>'
+            f'{icon("languages")}<span>{translation}</span></button>')
+    options = "".join(
+        f'<button type="button" data-lang-choice value="{mode}" aria-pressed="{str(mode == "translated").lower()}">'
+        f'{page_label(language, label)}</button>'
+        for mode, label in (("translated", "Translation"), ("bilingual", "Bilingual"), ("original", "Original"))
+    )
+    group = (f'<div class="reader-appearance-group" role="group" aria-label="{language_label}">'
+             f'<span class="reader-popover-label">{language_label}</span><div class="reader-segmented">{options}</div></div>')
+    return pill, group
 
 
 # Intrinsic size reserves the cover's box before it decodes; podcasts are square.
@@ -158,7 +248,7 @@ def render_html(
     category: str | None = None, description: str | None = None, extras: ArticleExtras | None = None,
     title: str | None = None, reading_state: dict | None = None, edition: ReadingEdition | None = None,
     language: str | None = None, cover_url: str | None = None, cover_platform: str | None = None,
-    reading_preferences: dict | None = None,
+    reading_preferences: dict | None = None, user_highlights: list[UserHighlight] | None = None,
 ) -> str:
     """Fill the bundled html-library article template for single-file offline use."""
     reading = normalize_reading_preferences(reading_preferences)
@@ -185,7 +275,10 @@ def render_html(
         cards = extras.quotes.cards
     else:
         cards = note_quotes(note, language=language) if note else []
-    article, toc, signature = _article(transcript, note, chapters, cards, edition, language=language)
+    personal = [item.grounded(transcript) for item in (user_highlights or [])]
+    article, toc, signature = _article(transcript, note, chapters, cards, edition, language=language,
+                                       user_highlights=personal)
+    translated = edition is not None and edition.is_translated
     panels = {}
     try:
         concepts = build_concept_index(transcript, note, extras)
@@ -216,8 +309,8 @@ def render_html(
         script = resources.joinpath("mindmap.js").read_text(encoding="utf-8")
         mindmap_scripts = (f'<!--\n{notices}\n-->\n{libraries}\n'
                            f'<script id="yano-car-cost-mindmap-init">\n{script}</script>')
-    if cards:
-        panels["highlights"] = highlights_panel(transcript, cards, title=title, language=language, edition=edition)
+    panels["highlights"] = highlights_panel(transcript, cards, title=title, language=language, edition=edition,
+                                            user_highlights=personal)
     shownotes = shownotes_panel(transcript.source, transcript=transcript, language=language)
     if shownotes:
         panels["shownotes"] = shownotes
@@ -225,7 +318,8 @@ def render_html(
         "summary": "Summary", "mindmap": "Mindmap", "transcript": "Transcript", "keywords": "Keywords",
         "highlights": "Highlights", "shownotes": "Shownotes",
     }
-    tabs_html = "".join(_tab(name, label(text), active=(name == initial_tab)) for name, text in tabs.items()
+    tabs_html = "".join(_tab(name, label(text), active=(name == initial_tab),
+                             hidden=name == "highlights" and not (cards or personal)) for name, text in tabs.items()
                         if name in panels or name == "transcript")
     home = escape(home_href, quote=True) if home_href is not None else None
     state = reading_state or {}
@@ -249,12 +343,17 @@ def render_html(
     html_attr_parts.append(f'data-reading-spacing="{reading["lineSpacing"]}"')
     html_attr_parts.append(f'data-reading-highlights="{"on" if reading["showHighlights"] else "off"}"')
     html_attr_parts.append(f'data-reading-cover="{"show" if reading["showCover"] else "hide"}"')
+    if transcript.source.platform in ("youtube", "bilibili") and source_link(transcript):
+        html_attr_parts.append("data-video-times")
+    if translated:
+        html_attr_parts.append('data-has-translation="true" data-lang-view="translated"')
     html_attrs = " " + " ".join(html_attr_parts)
     style_vars = [f"--reading-font-size:{reading['fontSize']}px"]
     if reading["customFont"]:
         style_vars.append(f'--font-reading-custom:"{reading["customFont"]}",var(--font)')
     reading_style = f'<style id="linkread-reading-style">:root{{{";".join(style_vars)}}}</style>'
     transcript_panel_attrs = 'class="panel active"' if initial_tab == "transcript" else 'class="panel" hidden'
+    language_tool, language_group = _language_controls(language, transcript_active=initial_tab == "transcript") if translated else ("", "")
     contents = label("Contents")
     contents_tool = ""
     if toc:
@@ -281,7 +380,9 @@ def render_html(
         "READING_ACTIONS": reading_actions,
         "TABS": tabs_html,
         "CONTENTS_TOOL": contents_tool,
-        "READING_NOTICE": "" if edition and edition.is_translated else _reading_notice(note, language),
+        "LANGUAGE_TOOL": language_tool,
+        "LANGUAGE_GROUP": language_group,
+        "READING_NOTICE": "" if translated else _reading_notice(note, language),
         "READING_SIGNATURE": f' data-reading-signature="{signature}"' if signature else "",
         "ARTICLE": article,
         "SUMMARY_PANEL": panels.get("summary", ""),
@@ -290,6 +391,8 @@ def render_html(
         "MINDMAP_SCRIPTS": mindmap_scripts,
         "KEYWORDS_PANEL": panels.get("keywords", ""),
         "HIGHLIGHTS_PANEL": panels.get("highlights", ""),
+        "USER_HIGHLIGHTS": json_data([item.model_dump(by_alias=True) for item in personal]),
+        "USER_HIGHLIGHT_CARD": personal_highlight_card(None, language),
         "SHOWNOTES_PANEL": panels.get("shownotes", ""),
         "READER_LABELS": strings,
         "READER_SCRIPT": (resources.joinpath("reading-position.js").read_text(encoding="utf-8")

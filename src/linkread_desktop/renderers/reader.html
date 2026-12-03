@@ -38,8 +38,29 @@
 .transcript-section{margin-bottom:2.1em}
 .transcript-section h2{margin:0 0 .72em;font-size:clamp(20px,1.32em,30px);font-weight:600;line-height:1.38;letter-spacing:-.015em}
 .transcript-section h3{margin:1.55em 0 .6em;font-size:clamp(17px,1.12em,25px);font-weight:600;line-height:1.42}
-.reading-paragraph{line-height:inherit;scroll-margin-top:94px;text-align:left;-webkit-hyphens:none;hyphens:none}
-.reading-paragraph.unpolished{position:relative}
+.reading-paragraph{position:relative;line-height:inherit;scroll-margin-top:94px;text-align:left;-webkit-hyphens:none;hyphens:none}
+.reading-translation,.reading-original{margin:0}
+[data-lang-view="translated"] .reading-original,[data-lang-view="original"] .reading-translation{display:none}
+[data-lang-view="bilingual"] .reading-translation{display:block}
+[data-lang-view="bilingual"] .reading-original{display:block;margin-top:6px;font-size:.9em;line-height:1.65;color:var(--muted)}
+[data-lang-view="original"] .reading-original{display:block;color:var(--ink,var(--fg))}
+.para-time{
+  font:11.5px/1.4 var(--font);font-variant-numeric:tabular-nums;white-space:nowrap;user-select:none;-webkit-user-select:none;
+  color:var(--muted);text-decoration:none;border-radius:4px;padding:1px 5px
+}
+.para-time:is(:hover,:focus-visible){background:var(--tint);color:var(--accent-ink)}
+@media screen and (min-width:820px){
+  [data-video-times] .main{padding-inline:64px}
+  .para-time{position:absolute;left:-60px;top:4px;opacity:0;transition:opacity .14s ease,color .14s ease,background .14s ease}
+  .reading-paragraph:hover .para-time,.reading-paragraph:focus-within .para-time,.para-time:focus-visible{opacity:1}
+}
+@media(max-width:819px){
+  .para-time{display:inline-block;margin-right:6px;opacity:.72;vertical-align:baseline}
+  .para-time:is(:hover,:focus-visible){opacity:1}
+  .is-translated-block .para-time{float:left;margin-top:5px}
+  [data-lang-view="bilingual"] .reading-original{clear:left}
+}
+@media(prefers-reduced-motion:reduce){.para-time{transition:none}}
 .reading-paragraph.unpolished::before{
   content:"";position:absolute;inset-block:.34em;inset-inline-start:-12px;width:2px;border-radius:1px;background:var(--line)
 }
@@ -98,7 +119,45 @@
   display:flex;position:fixed;z-index:65;max-width:calc(100vw - 16px);padding:3px;gap:2px;
   background:var(--popover-surface);border:1px solid var(--line);border-radius:8px;box-shadow:var(--popover-shadow)
 }
-.reader-selection-pill button{padding:4px 9px;font-size:12px;font-weight:500}
+.reader-selection-pill button{padding:4px 6px;font-size:12px;font-weight:500;white-space:nowrap}
+.reader-selection-pill button[hidden]{display:none}
+.tab[hidden]{display:none}
+:root{--hl-amber:#f9e9a6;--hl-blue:#cfe7fb;--hl-green:#d2edcc;--hl-rose:#f8d9e1;--hl-dot:#594b35}
+[data-theme=sepia]{--hl-amber:#f3db94;--hl-blue:#c8e0ee;--hl-green:#d3e4b9;--hl-rose:#efcfd5;--hl-dot:#594b35}
+[data-theme=dark]{--hl-amber:#584621;--hl-blue:#233f58;--hl-green:#294633;--hl-rose:#533140;--hl-dot:#efe2d2}
+[data-hl-color=amber]{--hl-color:var(--hl-amber)}
+[data-hl-color=blue]{--hl-color:var(--hl-blue)}
+[data-hl-color=green]{--hl-color:var(--hl-green)}
+[data-hl-color=rose]{--hl-color:var(--hl-rose)}
+mark.user-hl{background:var(--hl-color);color:var(--fg);border-radius:3px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+mark.user-hl .red{color:inherit}
+.linkread-desktop mark.user-hl{cursor:pointer}
+mark.user-hl:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+mark.user-hl[data-has-note=true]{box-shadow:inset 0 -1.5px var(--hl-dot)}
+mark.user-hl[data-has-note=true]::after{content:'';display:inline-block;vertical-align:super;inline-size:4px;block-size:4px;margin-inline:2px;background:var(--hl-dot);border-radius:50%}
+#panel-highlights h2{font-size:16px;font-weight:600;margin:0 0 12px;line-height:1.45}
+#my-highlights:not([hidden]) + #ai-highlights{margin-top:28px}
+.user-hl-cards{display:grid;gap:10px}
+.user-hl-card{border:1px solid var(--line);border-inline-start:4px solid var(--hl-color);border-radius:8px;padding:12px 16px}
+.user-hl-card blockquote{font:16px/1.65 var(--reading-font);margin:3px 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.user-hl-note{margin:0 0 10px;color:var(--muted);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.user-hl-time{font-size:12px;font-variant-numeric:tabular-nums;color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.user-hl-actions,.user-hl-colors{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.user-hl-actions button{border:0;border-radius:6px;background:transparent;color:var(--muted);font-size:12px;line-height:1.45;min-height:28px;padding:4px 8px}
+.user-hl-actions button:hover{background:var(--hover);color:var(--fg)}
+.user-hl-actions :is([data-hl-delete],[data-hl-remove]){color:var(--red)}
+.user-hl-desktop-only{display:none}
+.linkread-desktop .user-hl-desktop-only{display:inline-block}
+.user-hl-popover{position:fixed;z-index:85;width:304px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;padding:12px;background:var(--popover-surface);color:var(--fg);border:1px solid var(--line);border-radius:10px;box-shadow:var(--popover-shadow)}
+.user-hl-popover[hidden]{display:none}
+.user-hl-colors{gap:7px;margin-bottom:8px}
+.user-hl-colors button{background:transparent;border:1px solid var(--line);border-radius:50%;width:28px;height:28px;display:grid;place-items:center;padding:0}
+.user-hl-colors button::before{content:'';width:18px;height:18px;border:1px solid var(--line);border-radius:50%;background:var(--hl-color)}
+.user-hl-colors button[aria-pressed=true]{border-color:var(--accent);outline:1px solid var(--accent)}
+.user-hl-popover textarea{display:block;width:100%;min-height:74px;resize:vertical;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:inherit;font-size:13px;line-height:1.45}
+.user-hl-popover .user-hl-actions{margin-top:8px}
+.user-hl-actions [data-hl-save]{margin-inline-start:auto;color:var(--accent);font-weight:600}
+.user-hl-actions button:disabled{opacity:.55;cursor:default}
 .reader-citation-flash{border-radius:4px;animation:reader-citation-pulse 1.45s ease-out}
 @keyframes reader-citation-pulse{0%,28%{background:var(--tint)}100%{background:transparent}}
 @media(prefers-reduced-motion:reduce){.reader-citation-flash{animation:none;background:var(--tint)}}
@@ -122,6 +181,9 @@
 .reader-tool-button:hover,.reader-tool-button[aria-expanded=true],.reader-search button:hover,.reader-popover button:hover{background:var(--hover);color:var(--fg)}
 .reader-tool-button:disabled,.reader-search button:disabled,.reader-popover button:disabled{opacity:.4;cursor:default}
 .reader-tool-button svg,.reader-search button svg{width:17px;height:17px}.reader-tool-button.reader-aa{font-size:16px;letter-spacing:-.03em}
+.reader-language-toggle{gap:4px;padding-inline:7px;white-space:nowrap}
+.reader-language-toggle svg{width:15px;height:15px}
+.reader-language-toggle[hidden]{display:none}
 .reader-search{display:flex;align-items:center;gap:7px;padding:9px 0 11px;border-top:1px solid var(--line)}
 .reader-search[hidden],.reader-popover[hidden]{display:none}
 .reader-search-field{display:flex;align-items:center;gap:8px;flex:1;min-width:80px;background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:7px 10px}
@@ -244,7 +306,7 @@
   :root,[data-theme=dark],[data-theme=sepia]{color-scheme:light;--bg:#fff;--aside:#f7f7f5;--fg:#1f1f1f;--muted:#595855;--soft:#6b6a67;--line:#ddd;--surface:#f7f7f5;--hover:#f3f3f1;--accent:#1d6ec2;--red:#b42318;--marked:transparent}
   body{background:#fff!important;color:#1f1f1f!important}
   mark{background:transparent!important;outline:none!important}
-  .reader-selection-pill,.concept-desktop-only{display:none!important}
+  .reader-selection-pill,.concept-desktop-only,.para-time,.user-hl-popover{display:none!important}
   .reader-citation-flash{animation:none;background:transparent}
   .transcript-section h2,.transcript-section h3{break-after:avoid;page-break-after:avoid}
   .reading-paragraph{orphans:3;widows:3}
@@ -270,10 +332,12 @@
         </div>
         <div class="reader-tool-buttons" role="group" aria-label="Reading tools">
           <button class="reader-tool-button" id="reader-search-toggle" type="button" aria-label="Search article" title="Search article (⌘F / Ctrl+F)" aria-controls="reader-search" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button>
+          <!--LR:LANGUAGE_TOOL-->
           <div class="reader-tool">
             <button class="reader-tool-button reader-aa" id="reader-appearance-toggle" type="button" aria-label="Reading appearance" title="Reading appearance" aria-controls="reader-appearance" aria-expanded="false">Aa</button>
             <div class="reader-popover" id="reader-appearance" role="group" aria-label="Reading appearance" hidden>
               <span class="reader-popover-heading">Reading appearance</span>
+              <!--LR:LANGUAGE_GROUP-->
               <div class="reader-appearance-group" role="group" aria-label="Page theme"><span class="reader-popover-label">Page theme</span><div class="reader-segmented"><button type="button" data-theme-choice="light" aria-pressed="true"><span class="theme-swatch theme-swatch-light" aria-hidden="true"></span>Light</button><button type="button" data-theme-choice="sepia" aria-pressed="false"><span class="theme-swatch theme-swatch-sepia" aria-hidden="true"></span>Sepia</button><button type="button" data-theme-choice="dark" aria-pressed="false"><span class="theme-swatch theme-swatch-dark" aria-hidden="true"></span>Dark</button></div></div>
               <div class="reader-appearance-group"><span class="reader-popover-label">Text size</span><div class="reader-size-controls"><button type="button" id="font-decrease" aria-label="Decrease font size">A−</button><span id="font-status" role="status"></span><button type="button" id="font-increase" aria-label="Increase font size">A+</button></div></div>
               <div class="reader-appearance-group" role="group" aria-label="Font style"><span class="reader-popover-label">Font style</span><div class="reader-segmented"><button type="button" data-reading-font="sans" aria-pressed="true">Sans</button><button type="button" data-reading-font="serif" aria-pressed="false">Serif</button><button type="button" data-reading-font="custom" aria-pressed="false" hidden>Custom</button></div></div>
@@ -311,8 +375,23 @@
     <!--LR:SHOWNOTES_PANEL-->
   </main>
 <div id="toast" role="status" aria-live="polite"></div>
+<div class="user-hl-popover" role="dialog" aria-label="Edit highlight" hidden>
+  <div class="user-hl-colors" role="group" aria-label="Highlight color">
+    <button type="button" data-hl-color="amber" aria-label="Amber" title="Amber" aria-pressed="false"></button>
+    <button type="button" data-hl-color="blue" aria-label="Blue" title="Blue" aria-pressed="false"></button>
+    <button type="button" data-hl-color="green" aria-label="Green" title="Green" aria-pressed="false"></button>
+    <button type="button" data-hl-color="rose" aria-label="Rose" title="Rose" aria-pressed="false"></button>
+  </div>
+  <textarea aria-label="Note" placeholder="Add a personal note…" maxlength="4000"></textarea>
+  <div class="user-hl-actions">
+    <button type="button" data-hl-remove>Delete</button><button type="button" data-hl-ask>Ask AI</button>
+    <button type="button" data-hl-save>Save</button>
+  </div>
+</div>
 <div class="reading-resume" data-reading-resume role="status" aria-live="polite" hidden><span>Resumed reading</span><button type="button" data-reading-start-top>Start from top</button><button type="button" data-reading-resume-dismiss aria-label="Dismiss reading reminder">×</button></div>
 <script type="application/json" id="linkread-reader-labels"><!--LR:READER_LABELS--></script>
+<script id="linkread-user-highlights" type="application/json"><!--LR:USER_HIGHLIGHTS--></script>
+<template id="user-hl-card-template"><!--LR:USER_HIGHLIGHT_CARD--></template>
 <script type="application/json" id="linkread-reading-defaults"><!--LR:READING_DEFAULTS--></script>
 <script id="linkread-reader-init">
 <!--LR:READER_SCRIPT-->

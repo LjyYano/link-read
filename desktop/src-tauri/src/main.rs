@@ -30,7 +30,10 @@ use std::{
 
 use platform::{is_symlink_or_reparse, replace_file};
 use serde::Deserialize;
-use tauri::{ipc::Channel, AppHandle, Manager, State};
+use tauri::{
+    ipc::{Channel, JavaScriptChannelId},
+    AppHandle, Manager, State,
+};
 use tauri_plugin_dialog::DialogExt;
 #[cfg(target_os = "macos")]
 use tokio::process::Command;
@@ -672,6 +675,87 @@ fn article_chat_language(locations: &Locations, ui_language: Option<String>) -> 
 }
 
 #[tauri::command]
+async fn load_user_highlights(
+    locations: State<'_, Locations>,
+    queries: State<'_, ActiveQueries>,
+    id: String,
+) -> AppResult<UserHighlights> {
+    article_file(&locations.library(), &id)?;
+    user_highlights_query(&locations, &queries, "user-highlights-load", &id, None, None).await
+}
+
+#[tauri::command]
+async fn add_user_highlight(
+    locations: State<'_, Locations>,
+    chats: State<'_, ArticleChatProcesses>,
+    queries: State<'_, ActiveQueries>,
+    id: String,
+    quote: String,
+    note: Option<String>,
+    color: Option<String>,
+    start_segment_index: Option<u64>,
+    end_segment_index: Option<u64>,
+) -> AppResult<UserHighlightMutation> {
+    let _mutation = chats.begin_mutation(&id)?;
+    article_file(&locations.library(), &id)?;
+    let quote = quote.trim();
+    if quote.is_empty() || quote.chars().count() > 2000
+        || !valid_user_highlight_patch(note.as_deref(), color.as_deref())
+    {
+        return Err("The highlight text, note, color, or subtitle range is invalid".into());
+    }
+    let payload = serde_json::json!({
+        "quote": quote, "note": note.unwrap_or_default(), "color": color.as_deref().unwrap_or("amber"),
+        "startSegmentIndex": start_segment_index, "endSegmentIndex": end_segment_index,
+    });
+    user_highlights_query(&locations, &queries, "user-highlights-add", &id, None, Some(payload)).await
+}
+
+fn valid_user_highlight_patch(note: Option<&str>, color: Option<&str>) -> bool {
+    note.is_none_or(|text| text.chars().count() <= 4000)
+        && color.is_none_or(|value| matches!(value, "amber" | "blue" | "green" | "rose"))
+}
+
+#[tauri::command]
+async fn update_user_highlight(
+    locations: State<'_, Locations>,
+    chats: State<'_, ArticleChatProcesses>,
+    queries: State<'_, ActiveQueries>,
+    id: String,
+    highlight_id: String,
+    note: Option<String>,
+    color: Option<String>,
+) -> AppResult<UserHighlightMutation> {
+    let _mutation = chats.begin_mutation(&id)?;
+    article_file(&locations.library(), &id)?;
+    if !valid_user_highlight_patch(note.as_deref(), color.as_deref()) {
+        return Err("The highlight note or color is invalid".into());
+    }
+    let mut payload = serde_json::Map::new();
+    if let Some(note) = note {
+        payload.insert("note".into(), note.into());
+    }
+    if let Some(color) = color {
+        payload.insert("color".into(), color.into());
+    }
+    user_highlights_query(&locations, &queries, "user-highlights-update", &id, Some(&highlight_id),
+        Some(payload.into())).await
+}
+
+#[tauri::command]
+async fn delete_user_highlight(
+    locations: State<'_, Locations>,
+    chats: State<'_, ArticleChatProcesses>,
+    queries: State<'_, ActiveQueries>,
+    id: String,
+    highlight_id: String,
+) -> AppResult<UserHighlights> {
+    let _mutation = chats.begin_mutation(&id)?;
+    article_file(&locations.library(), &id)?;
+    user_highlights_query(&locations, &queries, "user-highlights-delete", &id, Some(&highlight_id), None).await
+}
+
+#[tauri::command]
 async fn load_article_chat(
     locations: State<'_, Locations>,
     queries: State<'_, ActiveQueries>,
@@ -712,6 +796,7 @@ async fn clear_article_chat(
 
 #[tauri::command]
 async fn ask_article_chat(
+    webview: tauri::Webview,
     locations: State<'_, Locations>,
     chats: State<'_, ArticleChatProcesses>,
     request_id: String,
@@ -726,7 +811,10 @@ async fn ask_article_chat(
     model: String,
     reasoning_effort: Option<String>,
     ui_language: Option<String>,
+    on_delta: Option<JavaScriptChannelId>,
 ) -> GenerationResult<ArticleChatAnswer> {
+    // Optional command arguments are deserialized. Resolve the ID to a channel on this webview.
+    let on_delta: Option<Channel<ArticleChatDelta>> = on_delta.map(|id| id.channel_on(webview));
     let request = chats.begin(&request_id, &id)?;
     article_file(&locations.library(), &id)
         .map_err(|error| GenerationFailure::context(error, "article_not_found", "retry"))?;
@@ -793,8 +881,9 @@ async fn ask_article_chat(
         &model,
         reasoning_effort.as_deref(),
         language,
+        on_delta.is_some(),
     )?;
-    run_article_chat(&request, &mut command).await
+    run_article_chat(&request, &mut command, on_delta).await
 }
 
 #[tauri::command]
@@ -818,6 +907,15 @@ async fn list_articles(
         Some(&queries),
     )
     .await
+}
+
+#[tauri::command]
+async fn search_library(
+    locations: State<'_, Locations>,
+    query: String,
+    limit: Option<u32>,
+) -> AppResult<LibrarySearchResult> {
+    search_saved_library(&locations, query, limit).await
 }
 
 #[tauri::command]
@@ -1484,7 +1582,7 @@ async fn export_subtitles(
 
 #[tauri::command]
 async fn open_video(source: String) -> AppResult<()> {
-    let url = video_url(&source)?;
+    let url = video_links::openable_video_url(&source)?;
     tokio::task::spawn_blocking(move || platform::open_url(url.as_str()))
         .await
         .map_err(|error| details("Could not open the browser", error))?
@@ -1658,10 +1756,15 @@ fn main() {
             generate,
             cancel_generation,
             load_article_chat,
+            load_user_highlights,
+            add_user_highlight,
+            update_user_highlight,
+            delete_user_highlight,
             clear_article_chat,
             ask_article_chat,
             cancel_article_chat,
             list_articles,
+            search_library,
             export_article,
             open_video,
             open_article,
@@ -1688,6 +1791,11 @@ fn main() {
                 api.prevent_exit();
             }
             tauri::RunEvent::Exit => {
+                if let Some(locations) = app.try_state::<Locations>() {
+                    locations
+                        .search_queries
+                        .cancel_all_on_exit(Duration::from_millis(500));
+                }
                 app.state::<ArticleChatProcesses>()
                     .cancel_all_on_exit(GENERATION_CANCEL_GRACE);
                 app.state::<ActiveQueries>()

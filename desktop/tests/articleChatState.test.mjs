@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  articleChatSession, attachContext, beginAsk, beginLoad, buildConceptPrompt,
-  buildSelectionExplainPrompt, cancelAsk, clampChatPanelWidth, clearContext,
-  failAsk, failLoad, finishAsk, finishLoad, loadArticleChatMode, loadArticleChatUseCliTools,
-  markCleared, parseChatAnswer, saveArticleChatMode, saveArticleChatUseCliTools, setDraft,
+  appendAskDelta, articleChatSession, attachContext, beginAsk, beginLoad, buildConceptPrompt,
+  buildSelectionExplainPrompt, cancelAsk, clampChatPanelWidth, cleanStreamingAnswer, clearContext,
+  failAsk, failLoad, finishAsk, finishLoad, loadArticleChatMode, loadArticleChatOverride, loadArticleChatUseCliTools,
+  markCleared, parseChatAnswer, saveArticleChatMode, saveArticleChatOverride, saveArticleChatUseCliTools, setDraft,
 } from "../src/articleChatState.ts"
 
 const selection = { kind: "selection", label: "Selected passage", text: "The original wording",
@@ -18,6 +18,56 @@ const answer = articleId => {
   const assistantMessage = message(`${articleId}-answer`, "assistant", `Answer for ${articleId}`)
   return { ...data(articleId, [userMessage, assistantMessage]), userMessage, assistantMessage }
 }
+
+test("incremental answer text belongs to the active request and article", () => {
+  let state = beginAsk({}, "a", pending("request-a"))
+  state = beginAsk(state, "b", pending("request-b"))
+  assert.equal(articleChatSession(state, "a").pending.streamingText, "")
+  assert.equal(appendAskDelta(state, "b", "request-a", "Misrouted"), state)
+  assert.equal(appendAskDelta(state, "unopened", "request-a", "Misrouted"), state)
+  state = appendAskDelta(state, "a", "request-a", "Live")
+  state = appendAskDelta(state, "a", "request-a", " text")
+  assert.equal(articleChatSession(state, "a").pending.streamingText, "Live text")
+  assert.equal(articleChatSession(state, "b").pending.streamingText, "")
+  state = cancelAsk(state, "a", "request-a")
+  assert.equal(appendAskDelta(state, "a", "request-a", "Cancelled"), state)
+  state = beginAsk(state, "a", pending("retry-a"))
+  assert.equal(appendAskDelta(state, "a", "request-a", "Stale"), state)
+  state = finishAsk(state, "a", "retry-a", answer("a"))
+  assert.equal(appendAskDelta(state, "a", "retry-a", "Already finished"), state)
+})
+
+test("streaming Markdown hides unfinished protocol markers until the answer is grounded", () => {
+  for (const tail of ["[[", "[[cu", "[[cue:", "[[cue:12", "[[cue:12]", "<", "<follow_up", "<follow_ups>", "<follow_ups>\n- Question?"]) {
+    assert.equal(cleanStreamingAnswer(`**Answer** ${tail}`), "**Answer**")
+  }
+  assert.equal(cleanStreamingAnswer("First [[cue:1]].\nSecond [[cue:2-3]]!\n<follow_ups>\nQuestion?\n</follow_ups>"),
+    "First.\nSecond!")
+  assert.equal(cleanStreamingAnswer("Markdown [link](https://example.org) and [1]."), "Markdown [link](https://example.org) and [1].")
+})
+
+test("dedicated Q&A model round trips without using the generation settings key", () => {
+  const values = new Map()
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) }
+  const key = "linkread.articleChat.override"
+  assert.equal(loadArticleChatOverride(storage), null)
+  saveArticleChatOverride({ provider: "claude", model: " glm-5.3-flash[1m] " }, storage)
+  assert.deepEqual(loadArticleChatOverride(storage), { provider: "claude", model: "glm-5.3-flash[1m]" })
+  assert.deepEqual([...values.keys()], [key])
+  saveArticleChatOverride({ provider: "codex", model: "" }, storage)
+  assert.deepEqual(loadArticleChatOverride(storage), { provider: "codex", model: "" })
+  for (const unsafe of [{ provider: "unknown", model: "text" }, { provider: "claude", model: "bad\n" },
+    { provider: "codex", model: "--flag" }, { provider: "api", model: "" }]) {
+    storage.setItem(key, JSON.stringify(unsafe))
+    assert.equal(loadArticleChatOverride(storage), null)
+    saveArticleChatOverride(unsafe, storage)
+    assert.equal(storage.getItem(key), "null")
+  }
+  storage.setItem(key, "{broken")
+  assert.equal(loadArticleChatOverride(storage), null)
+  saveArticleChatOverride(null, storage)
+  assert.equal(loadArticleChatOverride(storage), null)
+})
 
 test("a late answer, drafts, loading, and pending requests stay in their own article", () => {
   let state = beginLoad({}, "a")

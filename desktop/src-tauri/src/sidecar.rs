@@ -2,8 +2,9 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     env,
     ffi::OsString,
+    fs,
     future::{poll_fn, Future},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     pin::pin,
     process::{ExitStatus, Stdio},
@@ -15,7 +16,7 @@ use std::{
 use serde::de::DeserializeOwned;
 use tauri::ipc::Channel;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     process::{Child, ChildStdin, Command},
     sync::oneshot,
 };
@@ -26,8 +27,9 @@ use crate::{
     tools::{ToolKind, ToolSpec},
     types::{
         details, preview_id, subtitle_file, validated_api_base_url, video_url,
-        youtube_cookie_args, AppResult, Article, ArticleChatAnswer, AsrOptions, GenerationFailure,
-        GenerationResult, Progress, Provider, SidecarEvent, YoutubeCookieOptions,
+        youtube_cookie_args, AppResult, Article, ArticleChatAnswer, ArticleChatDelta, AsrOptions,
+        GenerationFailure, GenerationResult, LibrarySearchResult, Progress, Provider, SidecarEvent,
+        YoutubeCookieOptions,
     },
 };
 
@@ -43,6 +45,7 @@ pub fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Locations {
     pub data: PathBuf,
     library: RwLock<PathBuf>,
+    pub search_queries: ActiveQueries,
     pub default_library: PathBuf,
     pub env_override: Option<PathBuf>,
     language: Mutex<String>,
@@ -58,6 +61,7 @@ impl Locations {
         Self {
             data,
             library: RwLock::new(library),
+            search_queries: ActiveQueries::default(),
             default_library,
             env_override,
             language: Mutex::new("en".into()),
@@ -77,10 +81,14 @@ impl Locations {
     }
 
     pub fn set_library(&self, next: PathBuf) {
-        *self
+        let mut library = self
             .library
             .write()
-            .unwrap_or_else(|error| error.into_inner()) = next;
+            .unwrap_or_else(|error| error.into_inner());
+        if *library != next {
+            *library = next;
+            self.search_queries.cancel_all();
+        }
     }
 
     pub fn cache_dir(&self) -> PathBuf {
@@ -105,6 +113,12 @@ impl Locations {
 pub struct ActiveQueries(Mutex<HashMap<u32, Arc<ProcessGroupHandle>>>);
 
 impl ActiveQueries {
+    pub fn cancel_all(&self) {
+        for (_, group) in lock_unpoisoned(&self.0).drain() {
+            let _ = group.kill();
+        }
+    }
+
     pub fn cancel_all_on_exit(&self, grace: Duration) {
         let groups: Vec<_> = lock_unpoisoned(&self.0)
             .drain()
@@ -873,7 +887,7 @@ pub fn sidecar(locations: &Locations) -> AppResult<Command> {
         command.env("PATH", path);
     }
     let library = locations.library();
-    let cache_dir = locations.cache_dir();
+    let cache_dir = crate::storage_location::cache_dir_for(&locations.data, &library);
     command
         .args([
             OsString::from("--library"),
@@ -1037,6 +1051,81 @@ pub async fn query_tracked<T: DeserializeOwned>(
     let mut command = sidecar(locations)?;
     command.args(args);
     query_command_tracked(command, deadline, timeout_message, registry).await
+}
+
+pub async fn search_saved_library(
+    locations: &Locations,
+    query: String,
+    limit: Option<u32>,
+) -> AppResult<LibrarySearchResult> {
+    let query: String = query.trim().chars().take(200).collect();
+    if query.contains('\0') {
+        return Err("The search query contains an invalid character.".into());
+    }
+    if query.is_empty() {
+        return Ok(LibrarySearchResult {
+            query,
+            hits: Vec::new(),
+        });
+    }
+    let library = locations.library();
+    let query_arg = format!("--query={query}");
+    let limit = limit.unwrap_or(30).clamp(1, 50).to_string();
+    let result = query_tracked(
+        locations,
+        &["search-library", &query_arg, "--limit", &limit],
+        Duration::from_secs(30),
+        "Searching the library timed out. Try again.",
+        Some(&locations.search_queries),
+    )
+    .await;
+    if locations.library() != library {
+        return Ok(LibrarySearchResult {
+            query,
+            hits: Vec::new(),
+        });
+    }
+    result
+}
+
+pub async fn user_highlights_query<T: DeserializeOwned>(
+    locations: &Locations,
+    registry: &ActiveQueries,
+    action: &str,
+    id: &str,
+    highlight_id: Option<&str>,
+    payload: Option<serde_json::Value>,
+) -> AppResult<T> {
+    let mut command = sidecar(locations)?;
+    command.arg(action);
+    let _temporary = if let Some(payload) = payload {
+        let cache = locations.cache_dir();
+        if crate::platform::is_symlink_or_reparse(&cache) {
+            return Err("The local cache folder is unavailable".into());
+        }
+        let payload_error = |_| "Could not save the temporary highlight data".to_owned();
+        fs::create_dir_all(&cache).map_err(payload_error)?;
+        // NamedTempFile uses private POSIX permissions and inherits the cache ACL on Windows.
+        let mut file = tempfile::NamedTempFile::new_in(cache).map_err(payload_error)?;
+        serde_json::to_writer(&mut file, &payload)
+            .map_err(|_| "Could not encode the highlight data".to_owned())?;
+        file.flush().map_err(payload_error)?;
+        command.arg("--payload-file").arg(file.path());
+        Some(file)
+    } else {
+        None
+    };
+    command.args(["--", id]);
+    if let Some(highlight_id) = highlight_id {
+        if highlight_id.is_empty() || highlight_id.len() > 64
+            || !highlight_id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        {
+            return Err("The highlight ID is invalid".into());
+        }
+        command.arg(highlight_id);
+    }
+    query_command_tracked(command, Duration::from_secs(30),
+        "Reading or saving article highlights timed out. Try again.", Some(registry)).await
 }
 
 #[cfg(all(test, unix))]
@@ -1331,6 +1420,7 @@ pub fn article_chat_command(
     model: &str,
     reasoning_effort: Option<&str>,
     language: &str,
+    stream: bool,
 ) -> GenerationResult<Command> {
     let mut command = sidecar(locations)
         .map_err(|error| GenerationFailure::context(error, "core_setup", "setup"))?;
@@ -1353,15 +1443,52 @@ pub fn article_chat_command(
         reasoning_effort,
     )
     .map_err(|error| GenerationFailure::context(error, "configuration", "settings"))?;
+    if stream {
+        command.arg("--stream");
+    }
     command.arg("--payload-file").arg(payload).arg("--").arg(id);
     Ok(command)
+}
+
+async fn read_article_chat_output(
+    stdout: impl AsyncRead + Unpin,
+    mut on_delta: impl FnMut(ArticleChatDelta),
+) -> io::Result<Option<serde_json::Value>> {
+    const OUTPUT_LIMIT: u64 = 5 * 1024 * 1024;
+    let mut reader = BufReader::new(stdout.take(OUTPUT_LIMIT + 1));
+    let mut line = Vec::new();
+    let mut total = 0;
+    let mut terminal = None;
+    loop {
+        let count = reader.read_until(b'\n', &mut line).await?;
+        if count == 0 {
+            return Ok(terminal);
+        }
+        total += count as u64;
+        if total > OUTPUT_LIMIT {
+            return Err(io::Error::other("article conversation output exceeds its limit"));
+        }
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            let event: serde_json::Value = serde_json::from_slice(&line)?;
+            match event["type"].as_str() {
+                Some("article_chat_delta") if terminal.is_none() => {
+                    if let Some(text) = event["text"].as_str() {
+                        on_delta(ArticleChatDelta { text: text.into() });
+                    }
+                }
+                Some("article_chat_answer" | "error") if terminal.is_none() => terminal = Some(event),
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            }
+        }
+        line.clear();
+    }
 }
 
 pub async fn run_article_chat(
     request: &ArticleChatRequest<'_>,
     command: &mut Command,
+    on_delta: Option<Channel<ArticleChatDelta>>,
 ) -> GenerationResult<ArticleChatAnswer> {
-    const OUTPUT_LIMIT: u64 = 5 * 1024 * 1024;
     // Allow one corrective retry of the 180-second Python provider call plus startup.
     const DEADLINE: Duration = Duration::from_secs(400);
     let (mut process, cancelled) = request.spawn(command)?;
@@ -1369,19 +1496,17 @@ pub async fn run_article_chat(
     let output = {
         let mut work = pin!(async {
             let stdout = process.child.stdout.take().expect("piped stdout");
-            let mut bytes = Vec::new();
-            stdout
-                .take(OUTPUT_LIMIT + 1)
-                .read_to_end(&mut bytes)
-                .await?;
-            if bytes.len() as u64 > OUTPUT_LIMIT {
-                return Err(io::Error::other(
-                    "article conversation output exceeds its limit",
-                ));
-            }
+            let event = read_article_chat_output(stdout, |delta| {
+                if let Some(channel) = &on_delta {
+                    if !request.is_cancelled() {
+                        let _ = channel.send(delta);
+                    }
+                }
+            })
+            .await?;
             loop {
                 if let Some(status) = request.try_reap(&mut process.child)? {
-                    return Ok((status, bytes));
+                    return Ok((status, event));
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -1417,7 +1542,7 @@ pub async fn run_article_chat(
             )),
         }
     };
-    let (status, bytes) = match output {
+    let (status, event) = match output {
         Ok(output) => output,
         Err(_) if request.is_cancelled() => {
             request.kill_group();
@@ -1438,20 +1563,22 @@ pub async fn run_article_chat(
         }
     };
     if status.success() {
-        return serde_json::from_slice(&bytes).map_err(|_| {
-            GenerationFailure::core("Could not read the article answer. Try again.".into())
-        });
+        return event
+            .and_then(|value| serde_json::from_value(value).ok())
+            .ok_or_else(|| {
+                GenerationFailure::core("Could not read the article answer. Try again.".into())
+            });
     }
     if request.is_cancelled() {
         return Err(chat_cancelled());
     }
-    if let Ok(SidecarEvent::Error {
+    if let Some(SidecarEvent::Error {
         message,
         code,
         stage,
         retryable,
         action,
-    }) = serde_json::from_slice(&bytes)
+    }) = event.and_then(|value| serde_json::from_value(value).ok())
     {
         return Err(GenerationFailure {
             message,
@@ -1685,6 +1812,39 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn article_chat_forwards_delta_before_the_sidecar_can_finish() {
+        tauri::async_runtime::block_on(async {
+            let chats = ArticleChatProcesses::default();
+            let request = chats.begin("stream", "article").unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let ready = temp.path().join("received");
+            let mut command = Command::new("/bin/sh");
+            command.args([
+                "-c",
+                r#"printf '%s\n' '{"type":"article_chat_delta","text":"Live text"}'
+                while [ ! -f "$1" ]; do sleep 0.01; done
+                printf '%s\n' '{"type":"article_chat_answer","articleId":"article","messages":[],"suggestedQuestions":[],"userMessage":{"id":"user","role":"user","content":"Question","created_at":1,"citations":[],"follow_ups":[]},"assistantMessage":{"id":"assistant","role":"assistant","content":"Final response","created_at":2,"citations":[],"follow_ups":[]}}'"#,
+                "test-chat",
+            ]).arg(&ready);
+            let received = ready.clone();
+            let channel = Channel::new(move |message| {
+                let tauri::ipc::InvokeResponseBody::Json(json) = message else {
+                    panic!("expected a JSON delta");
+                };
+                assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["text"], "Live text");
+                fs::write(&received, []).unwrap();
+                Ok(())
+            });
+            let answer = tokio::time::timeout(Duration::from_secs(3), run_article_chat(&request, &mut command, Some(channel)))
+                .await
+                .expect("the sidecar waited for the delta to be forwarded");
+            assert_eq!(answer.unwrap().assistant_message.content, "Final response");
+            assert!(ready.is_file());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn article_chat_stop_escalates_when_process_group_ignores_sigterm() {
         tauri::async_runtime::block_on(async {
             let chats = ArticleChatProcesses::default();
@@ -1697,7 +1857,7 @@ mod tests {
                 "test \"$LINKREAD_WATCH_PARENT\" = 1 || exit 2; trap '' TERM; : > \"$1\"; exec /bin/sleep 60",
                 "test-chat",
             ]).arg(&ready);
-            let mut answer = Box::pin(run_article_chat(&request, &mut command));
+            let mut answer = Box::pin(run_article_chat(&request, &mut command, None));
             poll_fn(|cx| match answer.as_mut().poll(cx) {
                 Poll::Pending => Poll::Ready(()),
                 Poll::Ready(_) => panic!("the chat exited before cancellation"),
@@ -1784,6 +1944,24 @@ mod tests {
         assert_eq!(message["followUps"][0], "What next?");
         assert!(message.get("answerMode").is_none());
         assert!(message.get("usedCliTools").is_none());
+    }
+
+    #[test]
+    fn user_highlight_round_trip_uses_camel_case() {
+        let highlight = serde_json::json!({
+            "id": "abcdef", "quote": "Selected words", "note": "Revisit this",
+            "color": "rose", "startSegmentIndex": 2, "endSegmentIndex": null,
+            "timeLabel": "00:12", "createdAt": 1000, "updatedAt": 2000,
+        });
+        let expected = serde_json::json!({
+            "articleId": "archive", "highlight": highlight, "highlights": [highlight],
+        });
+        let mut wire = expected.clone();
+        wire["type"] = serde_json::json!("user_highlights");
+        let response: crate::types::UserHighlightMutation = serde_json::from_value(wire).unwrap();
+        assert_eq!(response.highlight.color, crate::types::UserHighlightColor::Rose);
+        assert_eq!(response.highlight, response.state.highlights[0]);
+        assert_eq!(serde_json::to_value(response).unwrap(), expected);
     }
 
     #[test]

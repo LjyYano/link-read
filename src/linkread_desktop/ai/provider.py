@@ -5,6 +5,7 @@ Codex login, or a Claude Console API key for `claude --bare`. Other local CLI
 tools are wired up by `agent_cli` against the same registry manifest.
 """
 
+from collections.abc import Callable
 import json
 from math import ceil
 import os
@@ -228,6 +229,26 @@ def _failure(provider: str, process: subprocess.CompletedProcess[str]) -> Provid
                          code="provider_exit", retryable=False, action="details")
 
 
+def _process_stream(
+    command: list[str], prompt: str, *, cwd: Path, timeout_seconds: int, keep_anthropic: bool,
+    on_line: Callable[[str], None],
+) -> subprocess.CompletedProcess[str]:
+    from .agent_cli import stream_cli_process
+    try:
+        return stream_cli_process(
+            command, prompt, cwd=cwd, env=_subprocess_env(keep_anthropic=keep_anthropic),
+            deadline=time.monotonic() + timeout_seconds, on_line=on_line,
+            timeout_error=lambda: ProviderError(
+                f"The {command[0]} call exceeded {timeout_seconds} seconds; use --timeout to raise the limit",
+                code="model_timeout"),
+        )
+    except FileNotFoundError as exc:
+        raise ProviderError(f"Could not find {command[0]}; install and configure the matching CLI first", code="dependency_missing", retryable=False, action="setup") from exc
+    except OSError as exc:
+        raise ProviderError("Could not start the AI tool. Check its executable",
+                            code="provider_start_failed", retryable=False, action="setup") from exc
+
+
 def _json_object(payload: str, name: str) -> dict:
     try:
         result = json.loads(payload)
@@ -275,10 +296,21 @@ class CodexProvider:
 
     def chat(self, prompt: str, *, timeout_seconds: int, capability: ChatCapability = "article",
              reasoning_effort: str | None = None) -> str:
+        return self._chat(prompt, timeout_seconds=timeout_seconds, capability=capability,
+                          reasoning_effort=reasoning_effort)
+
+    def chat_stream(self, prompt: str, *, timeout_seconds: int, on_delta: Callable[[str], None],
+                    capability: ChatCapability = "article", reasoning_effort: str | None = None) -> str:
+        return self._chat(prompt, timeout_seconds=timeout_seconds, capability=capability,
+                          reasoning_effort=reasoning_effort, on_delta=on_delta)
+
+    def _chat(self, prompt: str, *, timeout_seconds: int, capability: ChatCapability,
+              reasoning_effort: str | None, on_delta: Callable[[str], None] | None = None) -> str:
+        from .agent_cli import _private_workspace
         if not shutil.which(self.executable):
             raise ProviderError("Could not find codex. Install the Codex CLI and sign in", code="dependency_missing", retryable=False, action="setup")
-        with TemporaryDirectory(prefix="linkread-codex-") as directory:
-            answer_file = Path(directory) / "answer.txt"
+        with _private_workspace(self.name) as directory:
+            answer_file = directory / "answer.txt"
             deadline = time.monotonic() + timeout_seconds
             cmd = [self.executable]
             if capability != "article":
@@ -292,7 +324,7 @@ class CodexProvider:
                             "--disable", "hooks", "--disable", "skill_mcp_dependency_install",
                             "-c", 'approval_policy="never"'])
                 # An empty override merges with the config and leaves the existing servers enabled.
-                config = _process([self.executable, "mcp", "list", "--json"], "", cwd=directory,
+                config = _process([self.executable, "mcp", "list", "--json"], "", cwd=str(directory),
                                   timeout_seconds=min(5, timeout_seconds), keep_anthropic=False)
                 if config.returncode:
                     raise _failure(self.name, config)
@@ -322,13 +354,44 @@ class CodexProvider:
             remaining = ceil(deadline - time.monotonic())
             if remaining <= 0:
                 raise ProviderError("The Codex call timed out", code="model_timeout")
-            proc = _process([*cmd, "-"], prompt, cwd=directory, timeout_seconds=remaining, keep_anthropic=False)
+            fallback = ""
+            if on_delta is None:
+                proc = _process([*cmd, "-"], prompt, cwd=str(directory), timeout_seconds=remaining, keep_anthropic=False)
+            else:
+                updates: dict[str, str] = {}
+
+                def on_line(line: str) -> None:
+                    nonlocal fallback
+                    if not line.strip():
+                        return
+                    event = _json_object(line, self.name)
+                    kind = event.get("type")
+                    item = event.get("item")
+                    if kind not in ("item.updated", "item.completed") or not isinstance(item, dict):
+                        return
+                    if item.get("type") != "agent_message" or not isinstance(item.get("text"), str):
+                        return
+                    text = item["text"]
+                    item_id = str(item.get("id", ""))
+                    previous = updates.get(item_id, "")
+                    if kind == "item.completed":
+                        fallback = text
+                    # A completed-only message can be the first and only text on older CLIs.
+                    if kind == "item.updated" or item_id in updates:
+                        if text.startswith(previous) and len(text) > len(previous):
+                            on_delta(text[len(previous):])
+                            updates[item_id] = text
+
+                proc = _process_stream([*cmd, "--json", "-"], prompt, cwd=directory,
+                                       timeout_seconds=remaining, keep_anthropic=False, on_line=on_line)
+                fallback = fallback or "".join(updates.values())
             if proc.returncode:
                 raise _failure(self.name, proc)
             try:
                 answer = answer_file.read_text(encoding="utf-8").strip()
             except (OSError, UnicodeError):
                 answer = ""
+            answer = answer or fallback.strip()
             if not answer:
                 raise ProviderError("Codex did not return a text answer. Check the CLI version", code="model_output_invalid")
             return answer
@@ -371,6 +434,17 @@ class ClaudeProvider:
 
     def chat(self, prompt: str, *, timeout_seconds: int, capability: ChatCapability = "article",
              reasoning_effort: str | None = None) -> str:
+        return self._chat(prompt, timeout_seconds=timeout_seconds, capability=capability,
+                          reasoning_effort=reasoning_effort)
+
+    def chat_stream(self, prompt: str, *, timeout_seconds: int, on_delta: Callable[[str], None],
+                    capability: ChatCapability = "article", reasoning_effort: str | None = None) -> str:
+        return self._chat(prompt, timeout_seconds=timeout_seconds, capability=capability,
+                          reasoning_effort=reasoning_effort, on_delta=on_delta)
+
+    def _chat(self, prompt: str, *, timeout_seconds: int, capability: ChatCapability,
+              reasoning_effort: str | None, on_delta: Callable[[str], None] | None = None) -> str:
+        from .agent_cli import _private_workspace
         if not shutil.which(self.executable):
             raise ProviderError("Could not find claude. Install Claude Code and use a compliant API Key configuration", code="dependency_missing", retryable=False, action="setup")
         options = ["--no-session-persistence"]
@@ -379,31 +453,74 @@ class ClaudeProvider:
         effective_effort = reasoning_effort if reasoning_effort is not None else self.reasoning_effort
         if effective_effort in CLAUDE_REASONING_EFFORTS:
             options.extend(["--effort", effective_effort])
-        bare = [self.executable, "--bare", "-p", "--output-format", "json"]
+        format_args = ["-p", "--output-format", "json"] if on_delta is None else [
+            "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        ]
+        bare = [self.executable, "--bare", *format_args]
         no_tools = [*bare, "--tools", "", "--disallowedTools", "mcp__*"]
-        with TemporaryDirectory(prefix="linkread-claude-") as directory:
+        deadline = time.monotonic() + timeout_seconds
+        emitted = False
+        legacy = False
+        with _private_workspace(self.name) as directory:
+            def remaining_time() -> int:
+                remaining = ceil(deadline - time.monotonic())
+                if remaining <= 0:
+                    raise ProviderError("The Claude call timed out", code="model_timeout")
+                return remaining
+
             def run(cmd: list[str], remaining: int) -> str:
-                proc = _process([*cmd, *options], prompt, cwd=directory,
-                                timeout_seconds=remaining, keep_anthropic=True)
-                return self._chat_result(proc)
+                nonlocal legacy
+                if on_delta is None:
+                    proc = _process([*cmd, *options], prompt, cwd=str(directory),
+                                    timeout_seconds=remaining, keep_anthropic=True)
+                    return self._chat_result(proc)
+
+                result = None
+
+                def on_line(line: str) -> None:
+                    nonlocal result, emitted
+                    if not line.lstrip().startswith("{"):
+                        return
+                    envelope = _json_object(line, self.name)
+                    if envelope.get("type") == "result":
+                        result = envelope
+                    elif envelope.get("type") == "stream_event":
+                        event = envelope.get("event")
+                        delta = event.get("delta") if isinstance(event, dict) else None
+                        if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                            chunk = delta.get("text")
+                            if isinstance(chunk, str) and chunk:
+                                emitted = True
+                                on_delta(chunk)
+
+                proc = _process_stream([*cmd, *options], prompt, cwd=directory,
+                                       timeout_seconds=remaining, keep_anthropic=True, on_line=on_line)
+                if proc.returncode:
+                    if not emitted and re.search(
+                        r"(?:unknown|unrecognized|unexpected) [^\n]*--include-partial-messages",
+                        proc.stderr + "\n" + proc.stdout,
+                        re.IGNORECASE,
+                    ):
+                        legacy = True
+                        return self.chat(prompt, timeout_seconds=remaining_time(), capability=capability,
+                                         reasoning_effort=reasoning_effort)
+                    raise _failure(self.name, proc)
+                return self._chat_result(subprocess.CompletedProcess([], 0, json.dumps(result or {})))
 
             if capability == "cli_tools":
-                return run([self.executable, "-p", "--output-format", "json", "--permission-mode", "dontAsk"],
+                return run([self.executable, *format_args, "--permission-mode", "dontAsk"],
                            timeout_seconds)
             if capability == "web":
-                deadline = time.monotonic() + timeout_seconds
                 web_tools = "WebSearch,WebFetch"
                 cmd = [*bare, "--tools", web_tools, "--allowedTools", web_tools,
                        "--disallowedTools", "mcp__*", "--permission-mode", "dontAsk"]
                 try:
                     return run(cmd, timeout_seconds)
                 except ProviderError as exc:
-                    if exc.code not in ("provider_exit", "model_output_invalid"):
+                    if emitted or legacy or exc.code not in ("provider_exit", "model_output_invalid"):
                         raise
                 # Some Anthropic-compatible proxies reject built-in tool definitions.
-                timeout_seconds = ceil(deadline - time.monotonic())
-                if timeout_seconds <= 0:
-                    raise ProviderError("The Claude call timed out", code="model_timeout")
+                timeout_seconds = remaining_time()
             return run(no_tools, timeout_seconds)
 
     def _chat_result(self, proc: subprocess.CompletedProcess[str]) -> str:

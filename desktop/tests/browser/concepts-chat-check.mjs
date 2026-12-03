@@ -45,8 +45,8 @@ async function run(name, check, { width = 1440, height = 900, theme = 'light', p
     const isReaderOrigin = origin === readerOrigin || origin === windowsReaderOrigin
     const file = isAppOrigin && pathname === '/' ? 'index.html'
       : isAppOrigin && /^\/assets\/[\w.-]+$/.test(pathname) ? pathname.slice(1)
-      : isReaderOrigin && /^\/(legacy|rich|raw)$/.test(pathname) ? `embedded${pathname}.html`
-      : origin === readerOrigin && /^\/standalone\/(legacy|rich|raw)\.html$/.test(pathname) ? pathname.slice(1)
+      : isReaderOrigin && /^\/(legacy|rich|raw|translated)$/.test(pathname) ? `embedded${pathname}.html`
+      : origin === readerOrigin && /^\/standalone\/(legacy|rich|raw|translated|annotated)\.html$/.test(pathname) ? pathname.slice(1)
       : null
     if (!file) {
       external.push(route.request().url())
@@ -82,6 +82,73 @@ const concept = (reader, term) => reader.locator(`[data-concept-term="${term}"]`
 const keywordRow = (reader, term) => reader.locator(`.concept-item:has([data-concept-term="${term}"])`)
 const callLog = (page, command) => page.evaluate(command => window.conceptsChatFixture.calls
   .filter(call => call.command === command).map(call => call.args), command)
+
+async function checkLibrarySearch(page, { split }) {
+  await page.goto(appOrigin)
+  await page.locator('.titlebar-quick-open').click()
+  const quickOpen = page.getByRole('dialog', { name: 'Quick open' })
+  const quickQuery = quickOpen.getByRole('combobox', { name: 'Search library' })
+  await quickOpen.getByRole('button', { name: 'View library' }).click()
+  const shelf = page.locator('.bookshelf-page')
+  const rows = shelf.locator('.shelf-list .shelf-row')
+  const ids = () => rows.evaluateAll(items => items.map(item => item.dataset.articleId))
+  await rows.first().waitFor()
+  assert.deepEqual(await ids(), ['legacy', 'rich', 'raw', 'translated'])
+
+  async function choose(label, current, option) {
+    await shelf.getByRole('button', { name: `${label}: ${current}`, exact: true }).press('ArrowDown')
+    await shelf.getByRole('menu', { name: label, exact: true }).getByRole('menuitemradio', { name: option }).click()
+  }
+  await choose('Category', 'All categories', 'Research')
+  assert.deepEqual(await ids(), ['legacy', 'rich', 'translated'])
+  await choose('Tag', 'All tags', 'Wetlands')
+  assert.equal(await shelf.getByRole('button', { name: 'Tag: Wetlands', exact: true }).getAttribute('data-active'), 'true')
+  assert.deepEqual(await ids(), ['rich', 'translated'])
+  await choose('Sort by', 'Recently updated', 'Shortest first')
+  assert.deepEqual(await ids(), ['translated', 'rich'])
+  await shelf.getByRole('button', { name: 'Clear filters', exact: true }).click()
+  assert.deepEqual(await ids(), ['translated', 'legacy', 'raw', 'rich'])
+
+  const shelfQuery = shelf.getByRole('searchbox', { name: 'Search library' })
+  await shelfQuery.fill('Lantern')
+  await page.waitForFunction(() => window.conceptsChatFixture.calls.some(call =>
+    call.command === 'search_library' && call.args.query === 'Lantern' && call.args.limit === 40))
+  assert.deepEqual(await ids(), ['raw'], 'saved metadata still works when offline IPC rejects')
+  await shelfQuery.fill('sheltered edge')
+  const shelfHit = rows.locator('.library-search-snippet')
+  await shelfHit.locator('mark').filter({ hasText: 'sheltered' }).waitFor()
+  assert.deepEqual(await shelfHit.locator('mark').allTextContents(), ['sheltered', 'edge'])
+  assert.deepEqual(await ids(), ['rich'])
+  assert.match(await shelfHit.textContent(), /Transcript · 04:37/)
+
+  const item = archives.rich
+  const citation = item.citations[item.citationIndex]
+  const reader = page.frameLocator(`${readerFrame}[title="${item.article.title}"]`)
+  await shelf.locator('[data-article-id="rich"] .shelf-article-link').click()
+  await verifyJump(reader, citation.startSegmentIndex, citation.quote, { requireFocus: false })
+  if (split) {
+    await shelf.getByRole('button', { name: 'Sort by: Shortest first', exact: true }).waitFor()
+    assert.equal(await shelfQuery.evaluate(el => el.closest('.shelf-toolbar').scrollWidth <= el.closest('.shelf-toolbar').clientWidth + 1), true,
+      'shelf filters wrap within the reading split')
+  }
+  await tab(reader, 'summary').click()
+
+  await page.locator('.titlebar-quick-open').click()
+  await quickQuery.fill('glue dries')
+  await page.waitForFunction(() => window.conceptsChatFixture.calls.some(call =>
+    call.command === 'search_library' && call.args.query === 'glue dries'))
+  await quickQuery.fill('sheltered edge')
+  const hit = quickOpen.getByRole('option', { name: /A field guide to river restoration/ })
+  await hit.locator('.library-search-snippet mark').filter({ hasText: 'sheltered' }).waitFor()
+  await page.evaluate(async () => {
+    window.conceptsChatFixture.releaseSearch()
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  assert.equal(await quickOpen.getByRole('option').count(), 1, 'a stale full-text response cannot replace the current result')
+  assert.deepEqual((await callLog(page, 'search_library')).at(-1), { query: 'sheltered edge', limit: 20 })
+  await quickQuery.press('Enter')
+  await verifyJump(reader, citation.startSegmentIndex, citation.quote, { requireFocus: false })
+}
 
 async function checkWindowsReader(page) {
   await page.goto(windowsAppOrigin)
@@ -147,7 +214,7 @@ async function submit(page, question) {
   await input.press('Enter')
 }
 
-async function verifyJump(reader, index, text) {
+async function verifyJump(reader, index, text, { requireFocus = true } = {}) {
   const target = cue(reader, index).and(reader.locator('.reader-citation-flash'))
   await target.waitFor()
   assert.equal(await tab(reader, 'transcript').getAttribute('aria-selected'), 'true')
@@ -157,8 +224,9 @@ async function verifyJump(reader, index, text) {
     inset: document.querySelector('.tabs').getBoundingClientRect().height,
     viewport: innerHeight, focused: document.activeElement === el,
   }))
-  assert.ok(position.top >= position.inset - 1 && position.bottom <= position.viewport && position.focused,
-    `cue ${index} must scroll into view and receive focus: ${JSON.stringify(position)}`)
+  assert.ok(position.top >= position.inset - 1 && position.bottom <= position.viewport,
+    `cue ${index} must scroll into view: ${JSON.stringify(position)}`)
+  if (requireFocus) assert.ok(position.focused, `cue ${index} must receive focus`)
 }
 
 async function selectPassage(paragraph) {
@@ -355,6 +423,124 @@ async function checkSelection(page) {
   assert.equal((await callLog(page, 'ask_article_chat')).length, 1)
 }
 
+async function checkPersonalHighlights(page, theme) {
+  const reader = await openArticle(page, 'raw')
+  const transcript = tab(reader, 'transcript')
+  const highlights = tab(reader, 'highlights')
+  const first = reader.locator('.reading-paragraph').first()
+  const pill = reader.locator('.reader-selection-pill')
+  const editor = reader.getByRole('dialog', { name: 'Edit highlight' })
+  const noteText = 'Inspect the floodplain before the next visit.'
+  assert.equal(await highlights.isVisible(), false)
+  const frame = await page.locator(readerFrame).elementHandle()
+  const document = await frame.contentFrame()
+  await document.evaluate(() => { window.highlightTestSentinel = 'still the same iframe' })
+  if (theme === 'light') {
+    await first.scrollIntoViewIfNeeded()
+    await first.evaluate(el => {
+      const range = document.createRange()
+      range.setStart(el, 0)
+      const end = [...el.closest('.article-body').querySelectorAll('.reading-paragraph')].at(-1)
+      range.setEnd(end, end.childNodes.length)
+      window.getSelection().removeAllRanges()
+      window.getSelection().addRange(range)
+    })
+    await pill.getByRole('button', { name: 'Highlight', exact: true }).click()
+    const limitNotice = reader.getByText('Select up to 2000 characters to highlight.', { exact: true })
+    await limitNotice.waitFor()
+    assert.equal((await callLog(page, 'add_user_highlight')).length, 0)
+    await limitNotice.waitFor({ state: 'hidden' })
+  }
+  await selectPassage(first)
+  await pill.getByRole('button', { name: 'Highlight', exact: true }).click()
+  const mark = first.locator('mark.user-hl').first()
+  await mark.waitFor()
+  assert.equal(await mark.getAttribute('data-hl-color'), 'amber')
+  assert.equal(await editor.isVisible(), false)
+  await highlights.click()
+  const card = reader.locator('.user-hl-card').first()
+  await reader.getByRole('heading', { name: 'My Highlights' }).waitFor()
+  const passage = (await first.textContent()).trim()
+  assert.equal(await card.locator('blockquote').textContent(), passage)
+  await card.locator('.user-hl-time').click()
+  assert.equal(await transcript.getAttribute('aria-selected'), 'true')
+  await mark.click()
+  await editor.getByRole('textbox', { name: 'Note' }).fill(noteText)
+  await editor.getByRole('button', { name: 'Rose' }).click()
+  if (shots) await page.screenshot({ path: path.join(shots, `${theme}-highlight-editor.png`), animations: 'disabled' })
+  await editor.getByRole('button', { name: 'Save' }).click()
+  await editor.waitFor({ state: 'hidden' })
+  await first.locator('mark.user-hl[data-hl-color="rose"][data-has-note="true"]').first().waitFor()
+  assert.equal(await document.evaluate(() => window.highlightTestSentinel), 'still the same iframe')
+
+  // An active article search and personal highlighting share the same text nodes.
+  await reader.locator('#reader-search-toggle').click()
+  const search = reader.locator('#text-search')
+  await search.fill((await mark.textContent()).split(/\s+/)[0])
+  await search.press('Enter')
+  await first.locator('.user-hl .reader-search-hit').first().waitFor()
+  await reader.locator('#search-close').click()
+  await highlights.click()
+  assert.equal(await card.locator('.user-hl-note').textContent(), noteText)
+  if (shots) await page.screenshot({ path: path.join(shots, `${theme}-my-highlights.png`), animations: 'disabled' })
+  if (theme === 'light') {
+    await page.locator('.titlebar-quick-open').click()
+    const quickOpen = page.getByRole('dialog', { name: 'Quick open' })
+    const query = quickOpen.getByRole('combobox', { name: 'Search library' })
+    await query.fill('floodplain before')
+    const result = quickOpen.getByRole('option', { name: /Lantern workshop/ })
+    await result.locator('.library-search-snippet mark').first().waitFor()
+    assert.match(await result.locator('.library-search-snippet').textContent(), /Highlight · 00:01/)
+    await query.press('Enter')
+    await verifyJump(reader, 0, passage, { requireFocus: false })
+  }
+
+  await page.reload()
+  const reopened = await openArticle(page, 'raw')
+  await tab(reopened, 'highlights').click()
+  const restored = reopened.locator('.user-hl-card')
+  assert.equal(await restored.getAttribute('data-hl-color'), 'rose')
+  assert.equal(await restored.locator('.user-hl-note').textContent(), noteText)
+  await restored.getByRole('button', { name: 'Edit', exact: true }).click()
+  const restoredEditor = reopened.locator('.user-hl-popover')
+  assert.equal(await restoredEditor.getByRole('textbox').inputValue(), noteText)
+  await page.keyboard.press('Escape')
+  await restoredEditor.waitFor({ state: 'hidden' })
+  assert.equal(await tab(reopened, 'highlights').getAttribute('aria-selected'), 'true')
+  await restored.getByRole('button', { name: 'Delete', exact: true }).click()
+  await tab(reopened, 'highlights').waitFor({ state: 'hidden' })
+  assert.equal(await tab(reopened, 'transcript').getAttribute('aria-selected'), 'true')
+  assert.equal(await reopened.locator('mark.user-hl').count(), 0)
+  assert.deepEqual(await page.evaluate(() => window.conceptsChatFixture.highlights('raw')), [])
+
+  // The Note shortcut creates the highlight and focuses its editor in one action.
+  await selectPassage(reopened.locator('.reading-paragraph').first())
+  await reopened.locator('.reader-selection-pill').getByRole('button', { name: 'Note', exact: true }).click()
+  await restoredEditor.getByRole('textbox').waitFor()
+  assert.equal(await restoredEditor.getByRole('textbox').evaluate(el => el === document.activeElement), true)
+  await restoredEditor.getByRole('button', { name: 'Delete', exact: true }).click()
+  await restoredEditor.waitFor({ state: 'hidden' })
+  assert.equal(await reopened.locator('mark.user-hl').count(), 0)
+}
+
+async function checkOfflineHighlights(page) {
+  await page.goto(`${readerOrigin}/standalone/annotated.html`)
+  const mark = page.locator('mark.user-hl[data-hl-color="green"][data-has-note="true"]')
+  await mark.waitFor()
+  assert.equal(await mark.textContent(), 'two paper panels')
+  await mark.click()
+  assert.equal(await page.locator('.user-hl-popover').isVisible(), false)
+  await tab(page, 'highlights').click()
+  assert.deepEqual(await page.locator('#panel-highlights h2').allTextContents(), ['My Highlights', 'AI Highlights'])
+  const card = page.locator('.user-hl-card')
+  assert.equal(await card.locator('.user-hl-note').textContent(), 'Prepare before the workshop.')
+  assert.equal(await card.getByRole('button', { name: 'Edit', exact: true }).count(), 0)
+  assert.equal(await card.getByRole('button', { name: 'Delete', exact: true }).count(), 0)
+  await card.locator('.user-hl-time').click()
+  await mark.waitFor()
+  assert.equal(await tab(page, 'transcript').getAttribute('aria-selected'), 'true')
+}
+
 async function checkCancelRetry(page) {
   await openArticle(page, 'rich')
   await openChat(page, 'rich')
@@ -492,6 +678,70 @@ async function checkIsolation(page) {
   assert.deepEqual(await callLog(page, 'ask_article_chat'), [])
 }
 
+async function checkStreamingAndPicker(page) {
+  await openArticle(page, 'rich')
+  await openChat(page, 'rich')
+  const panel = chat(page)
+  const trigger = panel.getByRole('button', { name: 'Switch Q&A model' })
+  const picker = panel.getByRole('dialog', { name: 'Switch Q&A model' })
+  const followDefault = picker.getByRole('button', { name: /Follow AI Generation default/ })
+  const cliTools = panel.getByRole('button', { name: 'CLI tools', exact: true })
+  await trigger.click()
+  await picker.waitFor()
+  assert.equal(await followDefault.getAttribute('aria-pressed'), 'true')
+  assert.match(await followDefault.textContent(), /Codex/)
+  await picker.getByRole('button', { name: 'Claude Code', exact: true }).click()
+  await picker.getByRole('button', { name: 'glm-5.3-flash[1m]', exact: true }).waitFor()
+  assert.equal(await picker.getByRole('button', { name: /Antigravity/ }).isDisabled(), true)
+  if (shots) await page.screenshot({ path: path.join(shots, 'qa-model-picker.png'), animations: 'disabled' })
+  await picker.getByRole('button', { name: 'glm-5.3-flash[1m]', exact: true }).click()
+  await picker.waitFor({ state: 'hidden' })
+  assert.match(await trigger.textContent(), /Claude Code · glm-5\.3-flash\[1m\]/)
+
+  const request = await heldRequest(page, 'rich', 'What does the survey support?')
+  await panel.getByText('Reading article and searching if needed…').waitFor()
+  const stream = panel.locator('.chat-answer.is-streaming')
+  await page.evaluate(id => window.conceptsChatFixture.emitDelta(id, 'The transcript gives the following **evidence** [[cu'), request)
+  await stream.getByText('evidence', { exact: true }).waitFor()
+  assert.doesNotMatch(await stream.textContent(), /\[\[cu/)
+  assert.equal(await panel.locator('.chat-waiting').count(), 0)
+  await page.evaluate(id => window.conceptsChatFixture.emitDelta(id,
+    'e:1]].\n\nSee [River restoration guide](https://example.org/river-guide) and [unsafe reference](javascript:alert(1)).\n\n<follow_up'), request)
+  await stream.getByRole('button', { name: 'River restoration guide', exact: true }).waitFor()
+  assert.doesNotMatch(await stream.textContent(), /\[\[cue|follow_up/)
+  assert.equal(await stream.locator('button.chat-citation').count(), 0)
+  assert.equal(await stream.getByRole('status').textContent(), 'Generating…')
+  if (shots) await page.screenshot({ path: path.join(shots, 'qa-live-answer.png'), animations: 'disabled' })
+  await page.evaluate(id => window.conceptsChatFixture.release(id), request)
+  const answer = await verifyAnswer(page, 'rich', 1)
+  assert.equal(await answer.locator('button.chat-citation').textContent(), '[1]')
+  assert.equal(await stream.count(), 0)
+  const [recorded] = await callLog(page, 'ask_article_chat')
+  assert.deepEqual([recorded.provider, recorded.model], ['claude', 'glm-5.3-flash[1m]'])
+
+  await trigger.click()
+  await picker.getByRole('button', { name: 'Custom API', exact: true }).click()
+  assert.equal(await cliTools.count(), 0)
+  await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'hidden' })
+  assert.equal(await panel.isVisible(), true)
+  await page.keyboard.press('Escape')
+  await panel.waitFor({ state: 'hidden' })
+  await askButton(page).click()
+  await trigger.click()
+  assert.equal(await followDefault.getAttribute('aria-pressed'), 'false')
+  await panel.getByRole('textbox', { name: 'Ask about this article' }).click()
+  await picker.waitFor({ state: 'hidden' })
+  await trigger.click()
+  await followDefault.click()
+  assert.equal(await cliTools.isVisible(), true)
+  assert.match(await trigger.textContent(), /Codex/)
+  await submit(page, 'How did the team survey the river?')
+  await verifyAnswer(page, 'rich', 2)
+  const [, reset] = await callLog(page, 'ask_article_chat')
+  assert.equal(reset.provider, 'codex')
+}
+
 async function checkEscape(page) {
   const reader = await openArticle(page, 'rich')
   const focus = page.locator('.titlebar-focus-mode')
@@ -582,6 +832,131 @@ function assertLayout(layout, checks) {
   }
 }
 
+async function checkLanguageSwitcher(page) {
+  await page.goto(`${readerOrigin}/standalone/translated.html`)
+  const toggle = page.locator('#reader-language-toggle')
+  const search = page.locator('#text-search')
+  assert.equal(await toggle.textContent(), '译文')
+  assert.equal(await page.locator('.reading-original:visible').count(), 0)
+  await page.keyboard.press('Control+f')
+  await search.fill('Salt marsh plants')
+  await search.press('Enter')
+  assert.equal(await page.locator('#match-count').textContent(), '没有匹配项')
+  await toggle.click()
+  assert.equal(await toggle.textContent(), '双语')
+  assert.ok(await page.locator('.reading-original .reader-search-hit').count() > 0)
+  await search.fill('盐沼植物')
+  await search.press('Enter')
+  assert.ok(await page.locator('.reading-translation .reader-search-hit').count() > 0)
+  await toggle.click()
+  assert.equal(await toggle.textContent(), '原文')
+  assert.equal(await page.locator('.reading-translation:visible, .reader-search-hit').count(), 0)
+  await search.fill('00:13')
+  await search.press('Enter')
+  assert.equal(await page.locator('#match-count').textContent(), '没有匹配项')
+  await page.reload()
+  assert.equal(await toggle.textContent(), '原文')
+
+  await tab(page, 'summary').click()
+  assert.equal(await toggle.isVisible(), false)
+  await tab(page, 'transcript').click()
+  assert.equal(await toggle.isVisible(), true)
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))))
+  await page.evaluate(() => {
+    const paragraph = document.querySelector('#para-12')
+    scrollTo({ top: paragraph.getBoundingClientRect().top + scrollY - 80, behavior: 'instant' })
+  })
+  const anchor = cue(page, 11)
+  const top = await anchor.evaluate(el => el.getBoundingClientRect().top)
+  assert.ok(Math.abs(top - 80) <= 2, `place cue 11 just below the toolbar (at ${top}px)`)
+  await toggle.click()
+  assert.equal(await toggle.textContent(), '译文')
+  try {
+    await page.waitForFunction(top => Math.abs(document.querySelector('#para-12').getBoundingClientRect().top - top) <= 2, top)
+  } catch {
+    const restoredTop = await anchor.evaluate(el => el.getBoundingClientRect().top)
+    assert.fail(`language switch should retain cue 11 at ${top}px, restored at ${restoredTop}px`)
+  }
+
+  await page.locator('#reader-appearance-toggle').click()
+  await page.locator('#reader-appearance [value="bilingual"]').press('Enter')
+  assert.equal(await toggle.textContent(), '双语')
+  assert.equal(await page.locator('#reader-appearance [value="bilingual"]').getAttribute('aria-pressed'), 'true')
+  await page.keyboard.press('Escape')
+  await page.emulateMedia({ media: 'print' })
+  assert.equal(await page.locator('.para-time:visible').count(), 0)
+  assert.ok(await page.locator('.reading-translation:visible').count() > 0)
+  assert.ok(await page.locator('.reading-original:visible').count() > 0)
+  await page.emulateMedia({ media: 'screen' })
+
+  const timestamp = anchor.locator('.para-time')
+  const url = await timestamp.getAttribute('href')
+  await page.context().route(url, route => route.fulfill({ body: 'Offline video route' }))
+  const [popup] = await Promise.all([page.waitForEvent('popup'), timestamp.click()])
+  await popup.waitForURL(url)
+  await popup.close()
+}
+
+async function checkEmbeddedLanguage(page) {
+  const reader = await openArticle(page, 'translated')
+  const timestamp = cue(reader, 1).locator('.para-time')
+  assert.equal(await timestamp.evaluate(el => Number(getComputedStyle(el).opacity)), 0)
+  await timestamp.focus()
+  assert.equal(await timestamp.evaluate(el => Number(getComputedStyle(el).opacity)), 1)
+  await timestamp.press('Enter')
+  await page.waitForFunction(() => window.conceptsChatFixture.calls.some(call => call.command === 'open_video'))
+  assert.deepEqual(await callLog(page, 'open_video'), [{ source: 'https://www.youtube.com/watch?v=1-Fo8McCD9w&t=13s' }])
+  assert.deepEqual(await callLog(page, 'open_external'), [])
+
+  const toggle = reader.locator('#reader-language-toggle')
+  const pill = reader.getByRole('group', { name: '询问选中的文字' })
+  const paragraph = cue(reader, 1)
+  for (const language of ['translation', 'original']) {
+    if (language === 'original') {
+      await toggle.click()
+      await toggle.click()
+    }
+    await selectPassage(paragraph)
+    await pill.getByRole('button', { name: '解释这段', exact: true }).click()
+    const count = language === 'translation' ? 1 : 2
+    await page.waitForFunction(count => window.conceptsChatFixture.calls.filter(call => call.command === 'ask_article_chat').length === count, count)
+    const request = (await callLog(page, 'ask_article_chat')).at(-1)
+    assert.deepEqual(request.context, { kind: 'selection', label: 'Selected passage',
+      text: await paragraph.locator(`.reading-${language}`).textContent(), startSegmentIndex: 1, endSegmentIndex: 1, timeLabel: '00:13' })
+    await verifyAnswer(page, 'translated', count)
+  }
+}
+
+async function checkBilingualLayout(page, theme, width, height) {
+  await page.goto(`${readerOrigin}/standalone/translated.html`)
+  await page.locator('#reader-appearance-toggle').click()
+  await page.locator(`[data-theme-choice="${theme}"]`).click()
+  await page.locator('#reader-appearance [value="bilingual"]').click()
+  const popover = await page.locator('#reader-appearance').boundingBox()
+  assert.ok(popover.x >= 0 && popover.x + popover.width <= width, 'language options stay in the viewport')
+  await page.keyboard.press('Escape')
+  const translation = '#para-1 .reading-translation', original = '#para-1 .reading-original', stamp = '#para-1 .para-time'
+  const checks = { [translation]: 4.5, [original]: 4.5, [stamp]: 0, '#reader-language-toggle': 4.5, '#reader-appearance-toggle': 4.5 }
+  const layout = await page.evaluate(measureLayout, Object.keys(checks))
+  assertLayout(layout, checks)
+  const { [translation]: translated, [original]: source, [stamp]: time } = layout.elements
+  assert.ok(translated.bottom <= source.top, 'the languages have separate lines')
+  if (width >= 820) {
+    assert.ok(time.right < translated.left, 'the timestamp fits in the margin')
+    await page.locator('#para-1').hover()
+    assert.equal(await page.locator(stamp).evaluate(el => Number(getComputedStyle(el).opacity)), 1)
+  } else {
+    const textLeft = await page.locator(translation).evaluate(el => {
+      const range = document.createRange()
+      range.setStart(el.firstChild, 0)
+      range.setEnd(el.firstChild, 1)
+      return range.getBoundingClientRect().left
+    })
+    assert.ok(time.right < textLeft && time.top < translated.bottom, 'the inline timestamp clears the first line of text')
+  }
+  if (shots) await page.screenshot({ path: path.join(shots, `${theme}-${width}x${height}-bilingual.png`), animations: 'disabled' })
+}
+
 async function checkMatrix(page, theme, width, height) {
   const reader = await openArticle(page, 'rich')
   const frame = page.locator(readerFrame)
@@ -653,15 +1028,29 @@ async function checkMatrix(page, theme, width, height) {
 try {
   await run('Legacy, rich and raw keyword rendering', checkIndex)
   await run('Standalone offline keywords, search and selection', checkOffline)
+  await run('Standalone offline personal and AI highlights', checkOfflineHighlights)
   await run('Legacy keyword Q&A without saved explanation', checkLegacyKeywordQuestion)
   await run('Keyword Q&A, follow-up and citation jump', checkConceptAndFollowUp)
   await run('Selection Ask AI, Explain and Escape', checkSelection)
+  for (const theme of ['light', 'dark', 'sepia']) {
+    await run(`Personal highlights and notes · ${theme}`, page => checkPersonalHighlights(page, theme),
+      { theme, ...(theme === 'sepia' ? { width: 820, height: 780 } : {}) })
+  }
   await run('Honest waiting, cancellation and failure retry', checkCancelRetry)
   await run('Article scope, opt-in CLI tools, persistence and safe external links', checkModesAndLinks)
+  await run('Live answer deltas and independent Q&A provider and model switching', checkStreamingAndPicker)
   await run('Pending requests and persisted history stay with their article', checkIsolation)
   await run('⌘J, layered Escape and preserved reading position', checkEscape)
   await run('Windows reader origins, title bar and Ctrl shortcuts', checkWindowsReader, { platform: 'windows' })
+  await run('Bookshelf filters, sorting and full-text jumps in the reading split', page => checkLibrarySearch(page, { split: true }))
+  await run('Bookshelf filters, sorting and full-text jumps at narrow width', page => checkLibrarySearch(page, { split: false }),
+    { width: 820, height: 740, theme: 'dark' })
+  await run('Standalone language switching, search, resume, print and video links', checkLanguageSwitcher)
+  await run('Embedded bilingual selections and keyboard video links', checkEmbeddedLanguage)
   for (const theme of ['light', 'dark', 'sepia']) {
+    for (const [width, height] of [[1440, 900], [380, 740]]) {
+      await run(`Bilingual · ${theme} · ${width}×${height}`, page => checkBilingualLayout(page, theme, width, height), { width, height, theme })
+    }
     for (const [width, height] of [[1440, 900], [1060, 740], [820, 740]]) {
       await run(`${theme} · ${width}×${height}`, page => checkMatrix(page, theme, width, height), { width, height, theme })
     }

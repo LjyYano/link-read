@@ -5,21 +5,23 @@ import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import {
   articleTranscriptPath, cancelGeneration, checkDuplicate, checkTool, deleteArticle,
-  exportSubtitles, generateArticle, listArticles, loadPreferencesNative, loadTaskJournal, openLibraryFolder,
+  exportSubtitles, generateArticle, listArticles, listCliModels, loadPreferencesNative, loadTaskJournal, openLibraryFolder,
   normalizeGenerationFailure, openVideo, pickSubtitle, providerNames, readSubtitleClipboard,
   resolveSubtitlePath, savePastedSubtitle, savePreferencesNative, saveTaskJournal, setNativeLanguage,
   syncMenuContext, updateArticleState,
-  type Article, type ArticleStatePatch, type DownloadedSubtitles, type Library, type LibrarySwitchResult,
+  type Article, type ArticleOpenTarget, type ArticleStatePatch, type DownloadedSubtitles, type Library, type LibrarySwitchResult,
   type Progress, type SubtitleExportFormat, type ToolStatus,
 } from "./api"
 import { AppUpdateDialog } from "./AppUpdateDialog"
 import { menuStatusForUpdate, type UpdateInstallBlocker } from "./appUpdateState"
 import { ArticleDetailsDialog } from "./ArticleDetailsDialog"
+import { cliTools, providers, type Provider } from "./aiTools"
 import {
-  articleChatSession, clampChatPanelWidth, defaultChatPanelWidth, loadArticleChatMode, loadArticleChatUseCliTools,
-  saveArticleChatMode, saveArticleChatUseCliTools,
+  articleChatSession, clampChatPanelWidth, defaultChatPanelWidth, loadArticleChatMode, loadArticleChatOverride, loadArticleChatUseCliTools,
+  saveArticleChatMode, saveArticleChatOverride, saveArticleChatUseCliTools,
 } from "./articleChatState"
-import { Bookshelf, LibraryNavigation } from "./BookshelfSection"
+import { Bookshelf, LibraryNavigation, useBookshelfSearch } from "./BookshelfSection"
+import { builtinCliCatalog, type CliModelCatalog, type CliProvider } from "./cliModels"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { mergeArticleMetadata } from "./coverSource"
 import { GenerationSettingsGate, taskSettingsForGeneration } from "./generationSettings"
@@ -27,7 +29,7 @@ import { Home } from "./Home"
 import type { Job, TaskJob } from "./JobCard"
 import { isInterfaceLanguage, isPageLanguage, languageKey, loadLanguageSettings, resolveLocale, setLocale, tr, type LanguageSettings } from "./language.ts"
 import { defaultLibraryListWidth, LibrarySplitter } from "./LibrarySplitter"
-import { ArticleStateChanges, ArticleStateWrites, defaultShelfFilters, filterArticles, searchArticles, shelfCounts, withArticleState, type ShelfFilters } from "./libraryState"
+import { ArticleStateChanges, ArticleStateWrites, defaultShelfFilters, filterArticles, shelfCounts, withArticleState, type ShelfFilters } from "./libraryState"
 import { MarkdownExportDialog } from "./MarkdownExportDialog"
 import { PersonalMenu, type PersonalMenuProps } from "./PersonalMenu"
 import { progressFromEvent } from "./progress"
@@ -65,7 +67,7 @@ import {
   type UpdatePreferences,
 } from "./updatePreferences"
 import { useAppUpdates } from "./useAppUpdates"
-import { useArticleChat } from "./useArticleChat"
+import { useArticleChat, type ArticleChatConfiguration } from "./useArticleChat"
 import { useContinueReading } from "./useContinueReading"
 import { useLinkPreview } from "./useLinkPreview"
 import { useSourceDuplicate } from "./useSourceDuplicate"
@@ -391,9 +393,10 @@ function App({ platform }: { platform: Platform }) {
       setSettingsRecovery(pending)
     },
   }))
-  const [toolStatus, setToolStatus] = useState<ToolStatus>()
   const [apiTokenVersion, setApiTokenVersion] = useState(0)
-  const [toolError, setToolError] = useState("")
+  const [toolChecks, setToolChecks] = useState<Partial<Record<Provider, {
+    preferences: Preferences; tokenVersion: number; status?: ToolStatus; error?: string
+  }>>>({})
   const [library, setLibrary] = useState<Library>()
   const [libraryError, setLibraryError] = useState("")
   const [shelfSearch, setShelfSearch] = useState("")
@@ -411,9 +414,16 @@ function App({ platform }: { platform: Platform }) {
   const resume = useContinueReading(library?.articles, recentArticles, screen === "create", storageVersion)
   const [shelfFilters, setShelfFilters] = useState<ShelfFilters>(defaultShelfFilters)
   const [article, setArticle] = useState<Article>()
+  const [pendingCue, setPendingCue] = useState<{ id: string; cue: number }>()
   const articleChat = useArticleChat()
   const [chatAnswerMode, setChatAnswerMode] = useState(loadArticleChatMode)
   const [chatUseCliTools, setChatUseCliTools] = useState(loadArticleChatUseCliTools)
+  const [chatModelOverride, setChatModelOverride] = useState(loadArticleChatOverride)
+  const [chatCatalog, setChatCatalog] = useState<{
+    provider: CliProvider; executable: string; catalog: CliModelCatalog
+  }>()
+  const chatProvider = chatModelOverride?.provider ?? preferences.provider
+  const chatExecutable = chatProvider === "api" ? "" : preferences.paths[chatProvider] ?? ""
   const [chatOpen, setChatOpen] = useState(false)
   const [chatPanelWidth, setChatPanelWidth] = useState(() => {
     try { return clampChatPanelWidth(Number(localStorage.getItem(chatPanelWidthKey)) || defaultChatPanelWidth) }
@@ -429,6 +439,7 @@ function App({ platform }: { platform: Platform }) {
   const readingOrigin = useRef<ReadingOrigin>({ screen: "library", scroll: 0, tasks: false })
   const libraryWorkspace = screen === "library"
     || (screen === "reader" && Boolean(article && !article.previewId))
+  const shelfResults = useBookshelfSearch(library, libraryWorkspace ? shelfSearch : "")
   const focusModeAvailable = screen === "reader" && libraryWorkspace && wideReader
   const readerFocusModeActive = focusModeAvailable && readerFocusMode
   const chatArticleId = chatOpen && screen === "reader" && !article?.previewId ? article?.id : undefined
@@ -994,15 +1005,32 @@ function App({ platform }: { platform: Platform }) {
   useEffect(() => {
     if (!preferencesReady) return
     let active = true
-    setToolStatus(undefined)
-    setToolError("")
-    checkTool(preferences.provider,
-      preferences.provider === "api" ? "" : (preferences.paths[preferences.provider] ?? "")).then(
-      status => { if (active) setToolStatus(status) },
-      error => { if (active) setToolError(String(error)) },
-    )
+    for (const provider of providers) {
+      const store = (result: { status?: ToolStatus; error?: string }) => {
+        if (active) setToolChecks(current => ({
+          ...current, [provider]: { preferences, tokenVersion: apiTokenVersion, ...result },
+        }))
+      }
+      checkTool(provider, provider === "api" ? "" : preferences.paths[provider] ?? "").then(
+        status => store({ status }), error => store({ error: String(error) }),
+      )
+    }
     return () => { active = false }
   }, [preferences, preferencesReady, apiTokenVersion])
+
+  const chatToolCheck = toolChecks[chatProvider]
+  const chatToolDetected = chatToolCheck?.preferences === preferences && Boolean(chatToolCheck.status?.executable)
+  useEffect(() => {
+    if (!chatOpen || !chatToolDetected || chatProvider === "api") return
+    let active = true
+    listCliModels(chatProvider, chatExecutable).then(
+      catalog => {
+        if (active && catalog.models.length) setChatCatalog({ provider: chatProvider, executable: chatExecutable, catalog })
+      },
+      () => { /* The picker can still use the CLI default or a manually entered model. */ },
+    )
+    return () => { active = false }
+  }, [chatOpen, chatProvider, chatExecutable, chatToolDetected])
 
   useEffect(() => {
     if (!isTauri() || (screen !== "create" && screen !== "library")) return
@@ -1047,6 +1075,8 @@ function App({ platform }: { platform: Platform }) {
     articleChat.reset()
     setChatOpen(false)
     setArticle(undefined)
+    setPendingCue(undefined)
+    setLibrary(undefined)
     setDetailsArticle(undefined)
     setExportArticle(undefined)
     setCompletionNotice([])
@@ -1572,6 +1602,7 @@ function App({ platform }: { platform: Platform }) {
     }
     setReaderFocusMode(false)
     setReaderTheme(undefined)
+    setPendingCue(undefined)
     if (origin.screen === "settings") setSettingsTarget(undefined)
     setScreen(origin.screen)
     if (origin.tasks) {
@@ -1598,7 +1629,9 @@ function App({ platform }: { platform: Platform }) {
     }
   }
 
-  async function read(selected: Article, { positionFlushed = false, fromShelf = false } = {}) {
+  async function read(selected: Article, { cue, positionFlushed = false, fromShelf = false }: ArticleOpenTarget & {
+    positionFlushed?: boolean; fromShelf?: boolean
+  } = {}) {
     runWithLeaveGuard(() => {
       void (async () => {
         const isCurrent = beginNavigation()
@@ -1610,7 +1643,7 @@ function App({ platform }: { platform: Platform }) {
         if (fromShelf) {
           shelfRevealArticle.current = undefined
         } else if (!sameReaderArticle) {
-          if (screen === "create" || !filterArticles(searchArticles([nextArticle], shelfSearch), shelfFilters).length) {
+          if (screen === "create" || !filterArticles(shelfResults.matching, shelfFilters).some(item => item.id === nextArticle.id)) {
             setShelfSearch("")
             setShelfFilters(defaultShelfFilters)
             shelfScroll.current = 0
@@ -1626,6 +1659,7 @@ function App({ platform }: { platform: Platform }) {
         setStandaloneDownload(undefined)
         setCompletionNotice(current => current.filter(item => item.id !== nextArticle.id))
         setArticle(nextArticle)
+        setPendingCue(cue === undefined ? undefined : { id: nextArticle.id, cue })
         setRecentArticles(current => rememberArticle(current, nextArticle.id))
         setDragging(false)
         setScreen("reader")
@@ -1643,6 +1677,7 @@ function App({ platform }: { platform: Platform }) {
         setReaderFocusMode(false)
         setTaskCenterOpen(false)
         setStandaloneDownload(downloaded)
+        setPendingCue(undefined)
         setArticle({
           id: "preview-" + downloaded.previewId,
           previewId: downloaded.previewId,
@@ -1711,22 +1746,30 @@ function App({ platform }: { platform: Platform }) {
     return () => window.removeEventListener("keydown", handleShortcut)
   }, [screen, previousScreen, quickOpen, taskCenterOpen, nativePaste])
 
-  const toolWarning = !preferencesReady ? undefined
-    : toolError
-    || (preferences.provider === "api"
-      ? (!preferences.api.baseUrl || !preferences.api.model
-        ? tr("Enter the API URL and model in Settings")
-        : toolStatus && !toolStatus.keyAvailable && !isLoopbackBaseUrl(preferences.api.baseUrl)
-          ? tr("Save an API token in Settings") : undefined)
-      : toolStatus && !toolStatus.executable ? tr("{0} not found", providerNames[preferences.provider])
-      : toolStatus && !toolStatus.keyAvailable ? tr("ANTHROPIC_API_KEY is missing") : undefined)
-
-  const { provider, executable, baseUrl, model, reasoningEffort } = taskSettingsForGeneration(preferences)
-  const chatConfiguration = {
-    provider, executable, baseUrl, model, reasoningEffort, providerLabel: providerNames[provider],
-    ready: preferencesReady && Boolean(toolStatus),
-    toolWarning: settingsRecovery ? tr("The last save did not finish. Check your service URLs and keys, then save Settings again.") : toolWarning,
+  function configurationFor(provider: Provider, modelOverride?: string): ArticleChatConfiguration {
+    const check = toolChecks[provider]
+    const current = check?.preferences === preferences && check.tokenVersion === apiTokenVersion ? check : undefined
+    const { status, error } = current ?? {}
+    const cli = provider === "api" ? undefined : preferences.cli?.[provider]
+    const model = modelOverride ?? (provider === "api" ? preferences.api.model : cli?.model ?? "")
+    const baseUrl = provider === "api" ? preferences.api.baseUrl : ""
+    const toolWarning = !preferencesReady ? undefined : error || (provider === "api"
+      ? !baseUrl || !model ? tr("Enter the API URL and model in Settings")
+        : status && !status.keyAvailable && !isLoopbackBaseUrl(baseUrl) ? tr("Save an API token in Settings") : undefined
+      : status && !status.executable ? tr("{0} not found", providerNames[provider])
+      : status && !status.keyAvailable ? tr("ANTHROPIC_API_KEY is missing") : undefined)
+    return { provider, providerLabel: providerNames[provider], model, baseUrl,
+      executable: provider === "api" ? "" : preferences.paths[provider] ?? "",
+      reasoningEffort: modelOverride === undefined ? cli?.reasoningEffort : undefined,
+      ready: preferencesReady && Boolean(status), toolWarning }
   }
+  const defaultChatConfiguration = configurationFor(preferences.provider)
+  const toolWarning = defaultChatConfiguration.toolWarning
+  const chatConfiguration = chatModelOverride ? configurationFor(chatProvider, chatModelOverride.model) : defaultChatConfiguration
+  if (settingsRecovery) chatConfiguration.toolWarning = tr("The last save did not finish. Check your service URLs and keys, then save Settings again.")
+  const cliModelCatalog = chatProvider === "api" ? undefined
+    : chatCatalog?.provider === chatProvider && chatCatalog.executable === chatExecutable
+      ? chatCatalog.catalog : builtinCliCatalog(chatProvider)
 
   const shelfActions = {
     library, error: libraryError, onRead: read, onRefresh: refreshLibrary,
@@ -1805,6 +1848,8 @@ function App({ platform }: { platform: Platform }) {
     updateAvailable: update.status.kind === "available" || update.status.kind === "ready",
   }
   const reader = screen === "reader" && article && <Reader key={`${article.id}:${readerSession}`} article={article} onBack={returnFromReader} backLabel={backLabel}
+    openCue={pendingCue?.id === article.id ? pendingCue.cue : undefined}
+    onOpenCueHandled={() => setPendingCue(current => current === pendingCue ? undefined : current)}
     onRegenerate={regenerate} onDelete={removeArticle} onStateChange={changeArticleState}
     standalonePreview={standaloneDownload && article.previewId === standaloneDownload.previewId
       ? { onGenerate: () => { void start(standaloneDownload) } } : undefined}
@@ -1816,6 +1861,13 @@ function App({ platform }: { platform: Platform }) {
     onOpenReadingSettings={() => void showSettings("reading")}
     chat={!article.previewId ? {
       open: chatOpen, width: chatPanelWidth, configuration: chatConfiguration,
+      defaultConfiguration: defaultChatConfiguration,
+      providerChoices: [...cliTools.map(tool => tool.id), "api" as const].map(provider => configurationFor(provider)),
+      cliModelCatalog, modelOverride: chatModelOverride,
+      onChangeModelOverride: override => {
+        setChatModelOverride(override)
+        saveArticleChatOverride(override)
+      },
       session: articleChatSession(articleChat.articleChats, article.id),
       answerMode: chatAnswerMode, useCliTools: chatUseCliTools,
       onChangeAnswerMode: mode => {
@@ -1876,8 +1928,8 @@ function App({ platform }: { platform: Platform }) {
           <div className="library-workspace" data-home={home} data-reading={screen === "reader"} data-panes-hidden={readerFocusModeActive}
             data-chat-open={Boolean(chatArticleId)}
             style={{ "--library-list-width": `${libraryListWidth}px` } as CSSProperties}>
-            {sidebarAvailable && <LibraryNavigation library={library} home={home} onHome={() => navigateTo("create")} onCreate={() => openNewArticle()}
-              search={home ? "" : shelfSearch} filters={home ? defaultShelfFilters : shelfFilters}
+            {sidebarAvailable && <LibraryNavigation matching={shelfResults.matching} home={home} onHome={() => navigateTo("create")} onCreate={() => openNewArticle()}
+              filters={home ? defaultShelfFilters : shelfFilters}
               onFilters={filters => {
                 setShelfFilters(filters)
                 if (home) goToLibrary()
@@ -1910,10 +1962,12 @@ function App({ platform }: { platform: Platform }) {
                     onSettings={() => void showSettings("asr")} asrEnabled={preferences.asr.enabled} /> : undefined}
                   onSettings={target => void showSettings(target ?? "ai")} onLibrary={goToLibrary} dragging={dragging} />
             </div>}
-            {libraryWorkspace && <Bookshelf {...shelfActions} search={shelfSearch} onSearch={setShelfSearch} filters={shelfFilters}
+            {libraryWorkspace && <Bookshelf {...shelfActions} {...shelfResults} search={shelfSearch} onSearch={setShelfSearch} filters={shelfFilters}
               selectedId={screen === "reader" ? article?.id : undefined} scrollRef={shelfViewport}
               onScroll={rememberShelfScroll} onDelete={removeShelfArticle}
-              onRead={selected => { if (screen !== "reader" || selected.id !== article?.id) void read(selected, { fromShelf: true }) }}
+              onRead={(selected, target) => {
+                if (screen !== "reader" || selected.id !== article?.id || target?.cue !== undefined) void read(selected, { ...target, fromShelf: true })
+              }}
               onFilters={setShelfFilters} onCreate={() => openNewArticle()} />}
             {reader && <LibrarySplitter width={libraryListWidth} onResize={setLibraryListWidth} />}
             {reader}
@@ -1968,7 +2022,7 @@ function App({ platform }: { platform: Platform }) {
         journalError={journalError} onRetryJournal={retryJournal} />}
       {quickOpen && <QuickOpen library={library} error={libraryError} recent={recentArticles}
         onClose={() => setQuickOpen(false)} onRefresh={refreshLibrary}
-        onRead={selected => { setQuickOpen(false); void read(selected) }}
+        onRead={(selected, target) => { setQuickOpen(false); void read(selected, target) }}
         onCreateFromLink={url => { setQuickOpen(false); openNewArticle(url) }}
         onLibrary={query => {
           runWithLeaveGuard(() => {

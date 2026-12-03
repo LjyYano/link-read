@@ -16,6 +16,7 @@ from linkread_desktop.renderers.html import render_html
 from linkread_desktop.renderers.markdown import render_markdown
 from linkread_desktop.renderers.site import build_site, load_document, render_home
 from test_local_cover import JPEG_BYTES
+from test_reading_position import Paragraphs
 
 
 def make_doc(*, title='示例视频', source='youtube', text='你好。', video_id='1-Fo8McCD9w'):
@@ -151,8 +152,8 @@ def test_large_document_not_truncated():
     doc = make_doc()
     doc.segments = [TranscriptSegment(start_ms=i*1000, end_ms=i*1000+990, text=f'第{i}行。') for i in range(1500)]
     html = render_html(doc)
-    paragraphs = re.findall(r'<p class="reading-paragraph"[^>]*>(.*?)</p>', html, re.S)
-    assert lexical_content(''.join(paragraphs)) == lexical_content(''.join(cue.text for cue in doc.segments))
+    paragraphs = Paragraphs(html).items
+    assert lexical_content(''.join(text for _, text in paragraphs)) == lexical_content(''.join(cue.text for cue in doc.segments))
     assert 'id="panel-raw"' not in html
 
 
@@ -267,8 +268,8 @@ def test_html_caps_legacy_summary_and_numbered_outline():
     assert 'id="panel-chapters"' not in html
     assert '<h2>一、主题0</h2>' in html and '<h2>六、主题23</h2>' in html
     assert 'data-go-section="chapter-23">六、主题23</button>' in html
-    paragraphs = re.findall(r'<p class="reading-paragraph"[^>]*>(.*?)</p>', html, re.S)
-    assert lexical_content(''.join(paragraphs)) == lexical_content(''.join(cue.text for cue in transcript.segments))
+    paragraphs = Paragraphs(html).items
+    assert lexical_content(''.join(text for _, text in paragraphs)) == lexical_content(''.join(cue.text for cue in transcript.segments))
 
 
 def test_editorial_summary_and_outline_are_shared_by_render_and_site(tmp_path):

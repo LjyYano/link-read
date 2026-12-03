@@ -924,6 +924,98 @@ def test_codex_restricted_chat_stops_if_mcp_list_cannot_be_read(monkeypatch):
         CodexProvider().chat("Question?", timeout_seconds=60, capability="web")
 
 
+@pytest.mark.parametrize("completed_only", [False, True])
+def test_codex_chat_streams_only_new_agent_message_text(tmp_path, completed_only):
+    import sys
+    executable = tmp_path / "codex"
+    gate = tmp_path / "delta-received"
+    executable.write_text(f"#!{sys.executable}\n" + f"""
+import json, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+if args == ["mcp", "list", "--json"]:
+    print("[]")
+    sys.exit(0)
+assert args[:4] == ["--search", "exec", "--sandbox", "read-only"]
+assert "--json" in args and args[-1] == "-"
+assert sys.stdin.read() == "Question?"
+def event(kind, text):
+    print(json.dumps({{"type": kind, "item": {{"id": "item-0", "type": "agent_message", "text": text}}}}), flush=True)
+if not {completed_only!r}:
+    event("item.updated", "Live ")
+    gate = Path({str(gate)!r})
+    while not gate.exists():
+        time.sleep(0.01)
+    event("item.updated", "Live ")
+    event("item.updated", "Live answer")
+event("item.completed", "Live answer.")
+if {completed_only!r}:
+    Path(args[args.index("--output-last-message") + 1]).write_text("Final answer.")
+""", encoding="utf-8")
+    executable.chmod(0o700)
+    chunks = []
+
+    def record(chunk):
+        chunks.append(chunk)
+        gate.touch()
+
+    answer = CodexProvider(executable=str(executable)).chat_stream(
+        "Question?", timeout_seconds=5, capability="web", on_delta=record,
+    )
+    assert chunks == ([] if completed_only else ["Live ", "answer", "."])
+    assert answer == ("Final answer." if completed_only else "Live answer.")
+
+
+@pytest.mark.parametrize("failure", ["proxy", "after_delta", "old_cli"])
+def test_claude_stream_partial_events_and_web_fallback(tmp_path, failure):
+    import sys
+    executable = tmp_path / "claude"
+    calls = tmp_path / "calls"
+    executable.write_text(f"#!{sys.executable}\n" + f"""
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path({str(calls)!r}).open("a") as file:
+    print(json.dumps(args), file=file)
+assert sys.stdin.read() == "Question?"
+assert "--bare" in args and "--no-session-persistence" in args
+assert "--dangerously-skip-permissions" not in args
+mode = args[args.index("--output-format") + 1]
+if mode == "json":
+    print(json.dumps({{"result": "Legacy final."}}))
+    sys.exit(0)
+assert mode == "stream-json" and "--verbose" in args and "--include-partial-messages" in args
+if {failure!r} == "old_cli":
+    print("error: unknown option '--include-partial-messages'", file=sys.stderr)
+    sys.exit(1)
+def delta(text, kind="text_delta"):
+    print(json.dumps({{"type": "stream_event", "event": {{"delta": {{"type": kind, "text": text}}}}}}), flush=True)
+if args[args.index("--tools") + 1] == "WebSearch,WebFetch":
+    if {failure!r} == "after_delta":
+        delta("Live ")
+    print(json.dumps({{"type": "result", "is_error": True, "result": "Proxy rejected tools"}}))
+    sys.exit(0)
+assert args[args.index("--tools") + 1] == ""
+delta("hidden", "thinking_delta")
+delta("Live ")
+delta("answer.")
+print(json.dumps({{"type": "result", "result": "Live answer."}}))
+""", encoding="utf-8")
+    executable.chmod(0o700)
+    provider = ClaudeProvider(executable=str(executable), model="glm-5.3-flash[1m]")
+    chunks = []
+    if failure == "after_delta":
+        with pytest.raises(ProviderError) as error:
+            provider.chat_stream("Question?", timeout_seconds=5, capability="web", on_delta=chunks.append)
+        assert error.value.code == "provider_exit" and chunks == ["Live "]
+        assert len(calls.read_text().splitlines()) == 1
+    else:
+        final = provider.chat_stream("Question?", timeout_seconds=5, capability="web", on_delta=chunks.append)
+        assert len(calls.read_text().splitlines()) == 2
+        assert chunks == ([] if failure == "old_cli" else ["Live ", "answer."])
+        assert final == ("Legacy final." if failure == "old_cli" else "Live answer.")
+
+
 @pytest.mark.parametrize("capability,web_failure,expected_calls", [
     ("article", None, 1), ("web", None, 1), ("cli_tools", None, 1),
     ("web", "exit", 2), ("web", "envelope", 2), ("web", "empty", 2), ("web", "malformed", 2),

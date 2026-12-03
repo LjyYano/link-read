@@ -80,6 +80,38 @@ def test_selection_context_timestamp_uses_the_original_paragraph_anchor():
     assert paragraph["data-cue-time"] == "04:12"
 
 
+@pytest.mark.parametrize(("platform", "url", "expected"), [
+    ("youtube", "https://untrusted.test/watch?t=1", "https://www.youtube.com/watch?v=1-Fo8McCD9w&t=394s"),
+    ("bilibili", "https://www.bilibili.com/video/BV1H4sJ6XEF5/?p=2&t=1&tracking=x",
+     "https://www.bilibili.com/video/BV1H4sJ6XEF5/?p=2&t=394"),
+    ("bilibili", "https://untrusted.test/video/BV1H4sJ6XEF5/?p=2",
+     "https://www.bilibili.com/video/BV1H4sJ6XEF5/?p=1&t=394"),
+])
+def test_paragraph_starts_link_to_trusted_video_time_once_per_block(platform, url, expected):
+    transcript = raw(platform, url=url)
+    if platform == "bilibili":
+        transcript.source.video_id = "BV1H4sJ6XEF5"
+    cue = transcript.segments[0]
+    cue.start_ms, cue.end_ms, cue.text = 394_999, 396_000, "完整原文。\n\n同一段的下一行。"
+    page = Markup(render_html(transcript, language="zh-CN"))
+    assert [attrs["id"] for _, attrs in page.elements if attrs.get("class") == "reading-paragraph"] == ["para-1", "para-1-2"]
+    timestamp, = [attrs for tag, attrs in page.elements if tag == "a" and attrs.get("class") == "para-time"]
+    assert timestamp == {"class": "para-time", "href": expected, "data-video-jump": expected, "target": "_blank",
+                         "rel": "noopener noreferrer", "title": "跳转到原视频 06:34", "aria-label": "跳转到原视频 06:34"}
+
+
+@pytest.mark.parametrize(("platform", "url"), [
+    ("apple_podcasts", "https://podcasts.apple.com/us/podcast/id1603392589?i=1000757475500"),
+    ("local", None),
+    ("bilibili", "https://untrusted.test/video/BV1H4sJ6XEF5"),
+])
+def test_paragraph_times_without_a_trusted_video_have_anchors_without_links(platform, url):
+    transcript = raw(platform, url=url)
+    page = Markup(render_html(transcript))
+    assert any(attrs.get("data-cue-time") == "00:00" for _, attrs in page.elements)
+    assert not any("data-video-jump" in attrs for _, attrs in page.elements)
+
+
 def test_publisher_html_retains_semantic_content_and_links_without_active_markup():
     source = raw(description='''<h1>本期节目</h1><p>介绍 <b>关键观点</b> &amp; 资料</p>
         <ul><li>00:01 开场</li><li><a href="https://example.org/notes?a=1&amp;b=2" onclick="steal()">参考资料</a></li></ul>

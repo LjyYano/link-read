@@ -25,6 +25,8 @@ pub struct Article {
     pub id: String,
     pub title: String,
     pub category: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub platform: String,
     pub source_url: Option<String>,
     pub author: Option<String>,
@@ -172,6 +174,12 @@ pub struct ArticleChatAnswer {
     pub suggested_questions: Vec<String>,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleChatDelta {
+    pub text: String,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArticleChatContextKind {
@@ -262,6 +270,71 @@ pub struct SourceMetadata {
 pub struct Library {
     pub articles: Vec<Article>,
     pub unavailable: usize,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct LibrarySearchResult {
+    pub query: String,
+    pub hits: Vec<LibrarySearchHit>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySearchHit {
+    pub article_id: String,
+    pub match_kind: LibrarySearchKind,
+    pub snippet: String,
+    pub start_segment_index: Option<u64>,
+    pub time_label: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySearchKind {
+    Title,
+    Tag,
+    Keyword,
+    Summary,
+    Transcript,
+    Highlight,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum UserHighlightColor {
+    Amber,
+    Blue,
+    Green,
+    Rose,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UserHighlight {
+    pub id: String,
+    pub quote: String,
+    pub note: String,
+    pub color: UserHighlightColor,
+    pub start_segment_index: Option<u64>,
+    pub end_segment_index: Option<u64>,
+    pub time_label: Option<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserHighlights {
+    pub article_id: String,
+    pub highlights: Vec<UserHighlight>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserHighlightMutation {
+    pub highlight: UserHighlight,
+    #[serde(flatten)]
+    pub state: UserHighlights,
 }
 
 #[derive(Deserialize)]

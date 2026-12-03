@@ -2,8 +2,9 @@ import type { Article, ArticleState } from "./api"
 
 export type ReadFilter = "all" | "unread" | "completed"
 export type PlatformFilter = "all" | Article["platform"]
-export type ShelfFilters = { read: ReadFilter; starred: boolean; platform: PlatformFilter }
-export const defaultShelfFilters: ShelfFilters = { read: "all", starred: false, platform: "all" }
+export type ShelfSort = "updated" | "published" | "duration_desc" | "duration_asc"
+export type ShelfFilters = { read: ReadFilter; starred: boolean; platform: PlatformFilter; category?: string; tag?: string; sort?: ShelfSort }
+export const defaultShelfFilters: ShelfFilters = { read: "all", starred: false, platform: "all", category: "", tag: "", sort: "updated" }
 
 const platformTerms = {
   youtube: "YouTube", bilibili: "Bilibili B 站 哔哩哔哩",
@@ -14,21 +15,73 @@ export function articleState(article: Pick<Article, "isRead" | "isStarred">): Ar
   return { isRead: article.isRead === true, isStarred: article.isStarred === true }
 }
 
+export function normalizeSearchText(text: string): string {
+  return text.normalize("NFKC").toLowerCase().replace(/ß/g, "ss").replace(/ς/g, "σ")
+}
+
 export function searchArticles(articles: Article[], search: string): Article[] {
-  const query = search.trim().toLocaleLowerCase()
+  const query = normalizeSearchText(search.trim())
   if (!query) return articles
   return articles.filter(article =>
-    [article.title, article.category, platformTerms[article.platform], article.author]
-      .some(text => text?.toLocaleLowerCase().includes(query)),
+    [article.title, article.category, platformTerms[article.platform], article.author, ...(article.tags ?? [])]
+      .some(text => text && normalizeSearchText(text).includes(query)),
   )
 }
 
-export function filterArticles(articles: Article[], filters: ShelfFilters): Article[] {
+export function filterArticles<T extends Article>(articles: T[], filters: ShelfFilters): T[] {
   return articles.filter(article => {
     const state = articleState(article)
     return (!filters.starred || state.isStarred)
       && (filters.read === "all" || (filters.read === "completed" ? state.isRead : !state.isRead))
       && (!filters.platform || filters.platform === "all" || article.platform === filters.platform)
+      && (!filters.category || article.category === filters.category)
+      && (!filters.tag || article.tags?.includes(filters.tag))
+  })
+}
+
+function facetCounts(articles: Article[], values: (article: Article) => string[]) {
+  const counts = new Map<string, number>()
+  for (const article of articles) {
+    for (const key of new Set(values(article))) {
+      if (key.trim()) counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+  }
+  return [...counts].map(([key, count]) => ({ key, count }))
+}
+
+function compareKeys(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function alphabetically(a: string, b: string): number {
+  return a.localeCompare(b) || compareKeys(a, b)
+}
+
+export function shelfCategories(articles: Article[], filters: ShelfFilters) {
+  return facetCounts(filterArticles(articles, { ...filters, category: "" }), article => [article.category])
+    .sort((a, b) => alphabetically(a.key, b.key))
+}
+
+export function shelfTags(articles: Article[], filters: ShelfFilters) {
+  return facetCounts(filterArticles(articles, { ...filters, tag: "" }), article => article.tags ?? [])
+    .sort((a, b) => b.count - a.count || alphabetically(a.key, b.key))
+}
+
+export function sortArticles<T extends Article>(articles: T[], sort: ShelfSort = "updated"): T[] {
+  const key = (article: Article) => {
+    if (sort === "published") return Date.parse(article.publishedAt ?? "")
+    return article.durationMs ?? NaN
+  }
+  const direction = sort === "duration_asc" ? 1 : -1
+  const primary = sort === "updated" ? null : new Map(articles.map(article => [article, key(article)]))
+  return [...articles].sort((a, b) => {
+    if (primary) {
+      const x = primary.get(a) ?? NaN
+      const y = primary.get(b) ?? NaN
+      const order = Number.isNaN(x) ? Number(!Number.isNaN(y)) : Number.isNaN(y) ? -1 : direction * (x - y)
+      if (order) return order
+    }
+    return b.updatedAt - a.updatedAt || compareKeys(a.id, b.id)
   })
 }
 

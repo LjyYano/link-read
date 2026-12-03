@@ -1,25 +1,28 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
 import {
   ArrowDownToLine, ArrowUpRight, BookOpen, Circle, CircleAlert, CircleCheck, FolderOpen, LayoutGrid,
-  House, LoaderCircle, MoreHorizontal, Pencil, Plus, Search, Sparkles, Star, Trash2, X,
+  ArrowDownWideNarrow, House, LoaderCircle, MoreHorizontal, Pencil, Plus, Search, Sparkles, Star, Tag, Trash2, X,
 } from "lucide-react"
-import { exportArticle, openVideo, revealArticle, type Article, type ExportFormat, type Library } from "./api"
+import { exportArticle, openVideo, revealArticle, type Article, type ArticleOpenTarget, type ExportFormat, type Library } from "./api"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { ArticleUpdatedAt, Cover, PlatformIcon, SourceDetails } from "./JobCard"
 import { tr } from "./language.ts"
 import {
-  articleState, defaultShelfFilters, filterArticles, searchArticles, shelfCounts, shelfPlatformCounts,
-  type PlatformFilter, type ReadFilter, type ShelfFilters,
+  articleState, defaultShelfFilters, filterArticles, searchArticles, shelfCategories, shelfCounts, shelfPlatformCounts, shelfTags, sortArticles,
+  type PlatformFilter, type ReadFilter, type ShelfFilters, type ShelfSort,
 } from "./libraryState"
+import { LibrarySearchSnippet } from "./LibrarySearchSnippet"
 import { menuNavigation } from "./menu"
 import { shortcutLabel } from "./readerProtocol"
 import type { ChangeArticleState } from "./ReadingActions"
 import { ShelfSelect, type ShelfSelectOption } from "./ShelfSelect"
+import { mergeLibrarySearch, searchOpenTarget, type MatchedArticle } from "./quickOpenState"
+import { useLibrarySearch } from "./useLibrarySearch"
 
 export type ArticleListProps = {
   library: Library | undefined
   error: string
-  onRead: (article: Article) => void
+  onRead: (article: Article, target?: ArticleOpenTarget) => void
   onRefresh: () => void
   onDelete: (id: string) => Promise<void>
   onRegenerate: (article: Article) => Promise<void>
@@ -257,10 +260,11 @@ function ArticleStatus({ article }: { article: Article }) {
   </span>
 }
 
-function ArticleRow({ article, selected, onRead, onDelete, onRegenerate, onStateChange, onEdit, onExportMarkdown }: {
-  article: Article
+function ArticleRow({ article, search, selected, onRead, onDelete, onRegenerate, onStateChange, onEdit, onExportMarkdown }: {
+  article: MatchedArticle
+  search: string
   selected: boolean
-  onRead: (article: Article) => void
+  onRead: ArticleListProps["onRead"]
   onDelete: (id: string) => Promise<void>
   onRegenerate: (article: Article) => Promise<void>
   onStateChange: ChangeArticleState
@@ -277,7 +281,7 @@ function ArticleRow({ article, selected, onRead, onDelete, onRegenerate, onState
       }}>
       <button type="button" className="shelf-article-link" aria-current={selected || undefined} onClick={event => {
         event.currentTarget.focus({ preventScroll: true })
-        onRead(article)
+        onRead(article, searchOpenTarget(article.searchHit))
       }}>
         <span className="shelf-media"><Cover {...article} withBackdrop /></span>
         <span className="shelf-article-info">
@@ -290,6 +294,7 @@ function ArticleRow({ article, selected, onRead, onDelete, onRegenerate, onState
             <ArticleUpdatedAt value={article.updatedAt} />
             {article.hasAnalysis === false && <span className="shelf-raw">{tr("Raw transcript")}</span>}
           </span>
+          <LibrarySearchSnippet hit={article.searchHit} query={search} />
         </span>
       </button>
       <ArticleActions article={article} onDelete={onDelete} onRegenerate={onRegenerate} onEdit={onEdit}
@@ -345,7 +350,9 @@ export function LibraryState({ library, error, onRefresh }: Pick<ArticleListProp
   return null
 }
 
-function shelfFilterOptions(matching: Article[], filters: ShelfFilters, counts = shelfCounts(matching, filters.starred, filters.platform)) {
+function shelfFilterOptions(matching: Article[], filters: ShelfFilters, counts = shelfCounts(
+  filterArticles(matching, { ...filters, read: "all", starred: false }), filters.starred,
+)) {
   const platformCounts = shelfPlatformCounts(matching, filters)
   const readOptions: ShelfSelectOption<ReadFilter>[] = [
     { key: "all", label: tr("All statuses"), count: counts.all, icon: <BookOpen size={15} strokeWidth={1.8} /> },
@@ -362,9 +369,25 @@ function shelfFilterOptions(matching: Article[], filters: ShelfFilters, counts =
   return { counts, readOptions, channelOptions }
 }
 
-export function LibraryNavigation({ library, search, filters, home, onHome, onCreate, onFilters, footer }: {
-  library: Library | undefined
-  search: string
+function topicOptions(label: string, options: { key: string; count: number }[], current: string, icon: ReactNode): ShelfSelectOption<string>[] {
+  return [
+    { key: "", label, icon },
+    ...options.map(entry => ({ ...entry, label: entry.key, icon })),
+    ...(current && !options.some(entry => entry.key === current) ? [{ key: current, label: current, count: 0, icon }] : []),
+  ]
+}
+
+export function useBookshelfSearch(library: Library | undefined, search: string) {
+  const { hits, pending } = useLibrarySearch(library, search, 200, 40)
+  const matching = useMemo(() => {
+    const articles = library?.articles ?? []
+    return mergeLibrarySearch(articles, searchArticles(articles, search), hits)
+  }, [library, search, hits])
+  return { matching, pending }
+}
+
+export function LibraryNavigation({ matching, filters, home, onHome, onCreate, onFilters, footer }: {
+  matching: Article[]
   filters: ShelfFilters
   home: boolean
   onHome: () => void
@@ -372,8 +395,7 @@ export function LibraryNavigation({ library, search, filters, home, onHome, onCr
   onFilters: (filters: ShelfFilters) => void
   footer: ReactNode
 }) {
-  const matching = searchArticles(library?.articles ?? [], search)
-  const viewCounts = shelfCounts(matching, false, filters.platform)
+  const viewCounts = shelfCounts(filterArticles(matching, { ...filters, read: "all", starred: false }), false)
   const { readOptions, channelOptions } = shelfFilterOptions(matching, filters, viewCounts)
 
   return (
@@ -421,20 +443,31 @@ export function LibraryNavigation({ library, search, filters, home, onHome, onCr
 }
 
 export function Bookshelf({
-  library, error, onRead, onRefresh, onDelete, onRegenerate, onStateChange, onCreate, search, onSearch, filters, onFilters,
+  library, error, onRead, onRefresh, onDelete, onRegenerate, onStateChange, onCreate, search, onSearch, filters, onFilters, matching, pending,
   onEdit, onExportMarkdown, selectedId, scrollRef, onScroll,
 }: ArticleListProps & {
   onCreate: () => void; search: string; onSearch: (text: string) => void
   filters: ShelfFilters; onFilters: (filters: ShelfFilters) => void
+  matching: MatchedArticle[]
+  pending: boolean
   selectedId?: string
   scrollRef: RefObject<HTMLDivElement | null>
   onScroll: () => void
 }) {
   const searchField = useRef<HTMLInputElement>(null)
-  const matching = searchArticles(library?.articles ?? [], search)
-  const articles = filterArticles(matching, filters)
-  const filtered = Boolean(search.trim() || filters.read !== "all" || filters.starred || filters.platform !== "all")
+  const articles = sortArticles(filterArticles(matching, filters), filters.sort)
+  const { category = "", tag = "", sort = "updated" } = filters
+  const filtered = Boolean(search.trim() || filters.read !== "all" || filters.starred || filters.platform !== "all" || category || tag)
   const { counts, readOptions, channelOptions } = shelfFilterOptions(matching, filters)
+  const all = library?.articles ?? []
+  const categoryOptions = topicOptions(tr("All categories"), shelfCategories(matching, filters), category, <LayoutGrid size={15} />)
+  const tagOptions = topicOptions(tr("All tags"), shelfTags(matching, filters), tag, <Tag size={15} />)
+  const sortOptions: ShelfSelectOption<ShelfSort>[] = [
+    { key: "updated", label: tr("Recently updated"), icon: <ArrowDownWideNarrow size={15} /> },
+    { key: "published", label: tr("Publish date"), icon: <ArrowDownWideNarrow size={15} /> },
+    { key: "duration_desc", label: tr("Longest first"), icon: <ArrowDownWideNarrow size={15} /> },
+    { key: "duration_asc", label: tr("Shortest first"), icon: <ArrowDownWideNarrow size={15} /> },
+  ]
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -458,7 +491,7 @@ export function Bookshelf({
 
   function resetFilters() {
     clearSearch()
-    onFilters(defaultShelfFilters)
+    onFilters({ ...defaultShelfFilters, sort })
   }
 
   return (
@@ -479,11 +512,25 @@ export function Bookshelf({
               <Star size={14} aria-hidden="true" fill={filters.starred ? "currentColor" : "none"} />
               <span className="shelf-star-label">{tr("Starred")}</span><span className="shelf-filter-count">{counts.starred}</span>
             </button>
+            {(category || all.some(article => article.category.trim())) && <div className="shelf-topic-filter">
+              <ShelfSelect label={tr("Category")} value={category} options={categoryOptions}
+                onChange={category => onFilters({ ...filters, category })} />
+            </div>}
+            {(tag || all.some(article => article.tags?.length)) && <div className="shelf-topic-filter">
+              <ShelfSelect label={tr("Tag")} value={tag} options={tagOptions}
+                onChange={tag => onFilters({ ...filters, tag })} />
+            </div>}
+            <div className="shelf-sort">
+              <ShelfSelect label={tr("Sort by")} value={sort} options={sortOptions}
+                onChange={sort => onFilters({ ...filters, sort })} />
+            </div>
+            {filtered && articles.length > 0 && <button className="text-button shelf-clear-filters" type="button"
+              onClick={resetFilters}>{tr("Clear filters")}</button>}
           </div>
           <span className="shelf-search">
             <Search size={16} aria-hidden="true" />
             <input ref={searchField} aria-label={tr("Search library")} type="search" value={search} placeholder={tr("Search library")}
-              title={tr("Search by title, author, category, or source")}
+              title={tr("Search titles, keywords, summaries, or transcripts")}
               onChange={event => onSearch(event.target.value)} />
             {search && <button className="icon-button" type="button" aria-label={tr("Clear search")} title={tr("Clear search")} onClick={clearSearch}><X size={15} /></button>}
           </span>
@@ -503,10 +550,11 @@ export function Bookshelf({
           event.preventDefault()
           target.querySelector<HTMLButtonElement>(".shelf-article-link")?.focus()
         }}>
-          {articles.map(article => <ArticleRow key={article.id} article={article} selected={article.id === selectedId}
+          {articles.map(article => <ArticleRow key={article.id} article={article} search={search} selected={article.id === selectedId}
             onRead={onRead} onDelete={onDelete} onRegenerate={onRegenerate} onStateChange={onStateChange} onEdit={onEdit} onExportMarkdown={onExportMarkdown} />)}
         </ul> : library && !error && <div className="shelf-state bookshelf-empty" role="status">
-          {filtered ? <><Search size={20} aria-hidden="true" /><span>{tr("No matching articles")}</span>
+          {pending ? <><LoaderCircle className="spin" size={19} aria-hidden="true" /><span>{tr("Searching library…")}</span></>
+          : filtered ? <><Search size={20} aria-hidden="true" /><span>{tr("No matching articles")}</span>
             <button className="text-button" type="button" onClick={resetFilters}>{tr("Clear search and filters")}</button>
           </> : <><BookOpen size={24} strokeWidth={1.5} aria-hidden="true" /><span>{tr("Your library is empty")}</span>
           </>}

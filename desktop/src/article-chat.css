@@ -17,6 +17,8 @@
 }
 
 .chat-header {
+  position: relative;
+  z-index: 1;
   flex: 0 0 44px;
   gap: 8px;
   padding: 0 10px 0 16px;
@@ -26,13 +28,84 @@
 .chat-header h2 { flex-shrink: 0; font-size: 13px; font-weight: 600; }
 .chat-header-actions { gap: 2px; margin-inline-start: auto; }
 .chat-truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-model-picker { min-width: 0; }
 .chat-tool-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 26px;
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
   padding: 2px 7px;
+  background: transparent;
   color: var(--muted);
   font-size: 11px;
 }
+.chat-tool-pill:hover, .chat-tool-pill[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+.chat-tool-pill svg, .chat-model-row svg { flex-shrink: 0; }
+.chat-model-popover {
+  position: absolute;
+  inset-block-start: calc(100% - 2px);
+  inset-inline-end: 10px;
+  display: grid;
+  width: min(300px, calc(100% - 20px));
+  max-height: min(420px, calc(100vh - 120px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  box-shadow: var(--shadow-popover);
+}
+.chat-model-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  text-align: start;
+  font-size: 12px;
+}
+.chat-model-row:hover:not(:disabled), .chat-model-row[aria-pressed="true"] { background: var(--hover); }
+.chat-model-row svg { margin-inline-start: auto; color: var(--accent-dark); }
+.chat-model-default { min-height: 38px; }
+.chat-model-default-copy { display: grid; min-width: 0; }
+.chat-model-secondary { color: var(--muted); font-size: 11px; }
+.chat-model-dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.chat-model-dot[data-ready="true"] { background: var(--success); }
+.chat-tool-pill .chat-model-dot[data-ready="true"] { background: var(--accent-dark); }
+.chat-model-providers, .chat-model-options, .chat-model-footer {
+  margin-block-start: 4px;
+  padding-block-start: 4px;
+  border-block-start: 1px solid var(--line);
+}
+.chat-model-input { display: flex; align-items: center; gap: 4px; padding: 2px 3px; }
+.chat-model-input input {
+  flex: 1;
+  min-width: 0;
+  min-height: 27px;
+  padding: 3px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xs);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+.chat-model-input button { flex-shrink: 0; }
+.chat-model-list { max-height: 132px; overflow: auto; overscroll-behavior: contain; }
 
 .chat-icon, .chat-quiet, .chat-time {
   display: inline-flex;
@@ -191,6 +264,31 @@ button.chat-citation:hover { background: var(--hover); }
 .chat-context-mode, .chat-answer-footer { margin-top: 6px; color: var(--muted); font-size: 11px; }
 .chat-answer-footer { gap: 8px; }
 .chat-answer-footer .chat-quiet { flex-shrink: 0; margin-inline-start: -5px; padding-inline: 5px; font-size: 11px; }
+.chat-stream-footer {
+  min-height: 29px;
+  border-top: 1px solid var(--line);
+}
+.chat-stream-footer [role="status"] { flex-shrink: 0; }
+.chat-stream-footer .chat-quiet { margin-inline-start: auto; }
+.chat-answer.is-streaming .chat-prose:empty::after,
+.chat-answer.is-streaming .chat-prose > :is(p, h4):last-child::after,
+.chat-answer.is-streaming .chat-prose > :is(ul, ol):last-child > li:last-child::after {
+  display: inline-block;
+  width: 2px;
+  height: 0.95em;
+  margin-inline-start: 3px;
+  border-radius: 1px;
+  background: var(--accent-dark);
+  content: "";
+  vertical-align: -0.1em;
+  animation: chat-caret 1.2s ease-in-out infinite alternate;
+}
+@keyframes chat-caret { to { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-answer.is-streaming .chat-prose:empty::after,
+  .chat-answer.is-streaming .chat-prose > :is(p, h4):last-child::after,
+  .chat-answer.is-streaming .chat-prose > :is(ul, ol):last-child > li:last-child::after { animation: none; }
+}
 .chat-answer-mode {
   flex-shrink: 0;
   padding: 2px 6px;

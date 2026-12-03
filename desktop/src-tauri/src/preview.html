@@ -58,7 +58,7 @@
   });
 
   document.addEventListener("click", event => {
-    if (!event.isTrusted || !(event.target instanceof Element)) return;
+    if (!event.isTrusted || event.defaultPrevented || !(event.target instanceof Element)) return;
     const link = event.target.closest("a[href]");
     if (!link) return;
     if (link.protocol === "https:" || link.protocol === "http:") {

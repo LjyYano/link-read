@@ -13,6 +13,7 @@ class Paragraphs(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.items = []
         self.current = None
+        self.in_timestamp = False
         self.feed(markup)
 
     def handle_starttag(self, tag, attrs):
@@ -20,14 +21,18 @@ class Paragraphs(HTMLParser):
         if tag == "p" and "reading-paragraph" in attrs.get("class", "").split():
             self.current = [attrs, ""]
             self.items.append(self.current)
+        if tag == "a" and attrs.get("class") == "para-time":
+            self.in_timestamp = True
 
     def handle_data(self, text):
-        if self.current is not None:
+        if self.current is not None and not self.in_timestamp:
             self.current[1] += text
 
     def handle_endtag(self, tag):
         if tag == "p":
             self.current = None
+        if tag == "a":
+            self.in_timestamp = False
 
 
 def test_raw_and_reorganized_reader_share_identity_without_losing_cues_or_source_symbols():

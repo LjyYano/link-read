@@ -47,6 +47,7 @@ _FENCED_CODE = (
 )
 _MARKDOWN_CODE = re.compile(f"{_FENCED_CODE}|{_INLINE_CODE.pattern}", re.MULTILINE)
 _FOLLOW_UP_BLOCK = re.compile(rf"{_MARKDOWN_CODE.pattern}|<follow_ups>(?P<questions>[\s\S]*?)</follow_ups>", re.MULTILINE)
+_STREAM_UNSAFE_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
 _FOLLOW_UP_PREFIX = re.compile(r"^(?:[-*+] |\d+[.)] )\s*")
 _CUE_MARKER = re.compile(r"\[\[cue:(\d+)(?:-(\d+))?\]\]")
 _INVALID_CUE_RUN = re.compile(r"(?<![ \t])[ \t]*(?:\[\[cue:[^\[\]\r\n]*\]\][ \t]*)+")
@@ -590,7 +591,8 @@ def ask_article_chat(folder: Path, transcript: TranscriptDocument, note: NoteDoc
                      lock_dir: Path | None = None, title: str | None = None,
                      user_message_id: str | None = None, assistant_message_id: str | None = None,
                      history: ArticleChatHistory | None = None, credential: str | None = None,
-                     answer_mode: AnswerMode = "web", use_cli_tools: bool = False) -> dict:
+                     answer_mode: AnswerMode = "web", use_cli_tools: bool = False,
+                     on_delta: Callable[[str], None] | None = None) -> dict:
     question = question.strip()
     if not question or len(question) > 4000:
         raise LinkReadError("Enter a question with 1 to 4000 characters",
@@ -623,9 +625,57 @@ def ask_article_chat(folder: Path, transcript: TranscriptDocument, note: NoteDoc
             raise ProviderError("The article answer contains an API credential", code="model_output_invalid")
 
     chat = getattr(provider, "chat", None)
-    if callable(chat):
+    chat_stream = getattr(provider, "chat_stream", None)
+    streaming = on_delta is not None and callable(chat_stream)
+    if streaming:
+        raw_tail = ""
+        safe_tail = ""
+        pending = ""
+        tail_length = len(credential or "")
+
+        def check_chunk(tail: str, chunk: str) -> str:
+            combined = tail + chunk
+            if not credential:
+                return ""
+            check = combined
+            if len(tail) == tail_length:
+                # A match starting at the oldest character was already checked. Keep
+                # its word-boundary effect for short, possibly ordinary loopback tokens.
+                check = combined[1:]
+                if tail_length < 8 and re.match(r"\w", tail[0]):
+                    check = ("b" if credential.startswith("a") else "a") + check
+            verify_credentials(check, [], [])
+            return combined[-tail_length:]
+
+        def guarded_delta(chunk: str) -> None:
+            nonlocal raw_tail, safe_tail, pending
+            raw_tail = check_chunk(raw_tail, chunk)
+            # Remove terminal controls and invalid Unicode before sending text across IPC.
+            cleaned = _STREAM_UNSAFE_TEXT.sub("", chunk)
+            safe_tail = check_chunk(safe_tail, cleaned)
+            safe = pending + cleaned
+            # Withhold any possible credential prefix so a split token never reaches the UI.
+            keep = min(tail_length - 1, len(safe)) if tail_length else 0
+            while keep and not credential.startswith(safe[-keep:]):
+                keep -= 1
+            pending = safe[-keep:] if keep else ""
+            visible = safe[:-keep] if keep else safe
+            if visible:
+                on_delta(visible)
+
+        raw_text = chat_stream(built.prompt, timeout_seconds=timeout_seconds,
+                               capability=capability, on_delta=guarded_delta)
+    elif callable(chat):
         raw_text = chat(built.prompt, timeout_seconds=timeout_seconds, capability=capability)
+    else:
+        raw_text = None
+    if streaming or callable(chat):
+        if not isinstance(raw_text, str):
+            raise ProviderError("The model returned an empty answer", code="model_output_invalid")
         verify_credentials(raw_text, [], [])
+        if streaming:
+            raw_text = _STREAM_UNSAFE_TEXT.sub("", raw_text)
+            verify_credentials(raw_text, [], [])
         content, citations, follow_ups = _parse_text_answer(raw_text, transcript, outline, built.included_cues)
         verify_credentials(content, citations, follow_ups)
     else:

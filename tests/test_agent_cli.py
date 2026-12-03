@@ -195,6 +195,35 @@ def test_successful_tool_execution_rejects_response(name, output, fake_cli, monk
     assert error.value.retryable is False
 
 
+@pytest.mark.parametrize("name", ["antigravity", "copilot"])
+def test_agent_chat_streams_assistant_events_and_rejects_article_tools(name, fake_cli, monkeypatch):
+    if name == "antigravity":
+        def partial(text):
+            return {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": text}}
+        result = {"event": "result", "result": {"status": "SUCCESS", "response": "Live answer."}}
+        tool = {"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE"}}
+    else:
+        def partial(text):
+            return {"type": "assistant.message_delta", "data": {"messageId": "a", "deltaContent": text}}
+        result = {"type": "assistant.message", "data": {"content": "Live answer."}}
+        tool = {"type": "tool.execution_complete", "data": {"success": True}}
+    executable, record = fake_cli
+    provider = make_provider(name, executable=str(executable))
+    received = []
+    events(monkeypatch, partial("Live "), partial("answer."), result)
+    assert provider.chat_stream(PROMPT, timeout_seconds=5, on_delta=received.append) == "Live answer."
+    assert received == ["Live ", "answer."]
+    if name == "copilot":
+        [call] = invocations(record)
+        assert call["args"][call["args"].index("--stream") + 1] == "on"
+
+    received.clear()
+    events(monkeypatch, tool, partial("Should not be emitted"), result)
+    with pytest.raises(ProviderError, match="made tool calls"):
+        provider.chat_stream(PROMPT, timeout_seconds=5, on_delta=received.append)
+    assert not received
+
+
 def test_timeout_ends_the_cli_process_group(fake_cli, monkeypatch, tmp_path):
     marker = tmp_path / "descendant-was-running"
     monkeypatch.setenv("FAKE_CHILD", str(marker))

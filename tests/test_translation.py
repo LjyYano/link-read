@@ -9,7 +9,9 @@ from linkread_desktop.desktop import _article_markdown, _prepared_reader
 from linkread_desktop.extractors.youtube import _choose_caption
 from linkread_desktop.generation import generate_article
 from linkread_desktop.ai.models import lexical_content
-from linkread_desktop.translation import EDITION_FILE, _Batch, _SpanBatch, _digest, load_edition, prepare_edition, reading_translation
+from linkread_desktop.renderers.html import render_html
+from linkread_desktop.renderers.reading_state import position_fingerprint
+from linkread_desktop.translation import EDITION_FILE, ReadingEdition, _Batch, _SpanBatch, _digest, load_edition, prepare_edition, reading_translation
 
 from test_ai_notes import FakeProvider, make_transcript
 
@@ -41,7 +43,7 @@ def test_unchanged_translation_cues_use_proofread_dialogue_and_preserve_translat
     assert lexical_content(body) == lexical_content("".join(translated))
 
 
-def test_generation_renders_only_the_final_body_in_chinese_offline(tmp_path, monkeypatch):
+def test_generation_renders_both_bodies_for_offline_language_switching(tmp_path, monkeypatch):
     raw = make_transcript(10, "Original subtitle").model_copy(update={"language": "en-US"})
     before = raw.model_dump_json()
     monkeypatch.setattr("linkread_desktop.generation.extract_document", lambda *args, **kwargs: raw)
@@ -58,15 +60,48 @@ def test_generation_renders_only_the_final_body_in_chinese_offline(tmp_path, mon
     for page in (next(site.glob("pages/*/index.html")), finished.parent / ".reader.html"):
         html = page.read_text(encoding="utf-8")
         assert '<html lang="zh-CN"' in html
+        assert 'data-has-translation="true" data-lang-view="translated"' in html
+        assert 'id="reader-language-toggle"' in html
+        assert 'aria-label="语言对照"' in html and 'aria-label="显示语言 · 译文"' in html
+        for value, label in (("translated", "译文"), ("bilingual", "双语"), ("original", "原文")):
+            assert f'data-lang-choice value="{value}" aria-pressed="{str(value == "translated").lower()}">{label}' in html
         assert "data-select-transcript" not in html
         body = html.split('<article class="article-body"', 1)[1].split("</article>", 1)[0]
-        assert "中文译文" in body
-        assert "Original subtitle" not in body
-        assert 'data-cue-start="0"' in body
+        assert '<p class="reading-translation" lang="zh-CN">中文译文' in body
+        assert '<p class="reading-original" lang="en-us">Original subtitle' in body
+        assert '<div class="reading-paragraph is-translated-block" id="para-1" data-cue-start="0"' in body
         assert "Original subtitle" in html.split('<section class="panel" id="panel-highlights"', 1)[1]
     markdown = _article_markdown(library, finished.parent.name)
     assert "## 译文" in markdown and "## 原始字幕" in markdown
     assert "**[00:00]** Original subtitle" in markdown
+
+
+def test_saved_translation_escapes_original_and_keeps_breaks_and_source_anchor():
+    original = 'Before <tag> & "quote".\n\nAfter.'
+    raw = make_transcript(1).model_copy(update={"language": "en"})
+    cue = raw.segments[0]
+    cue.text, cue.start_ms, cue.end_ms = original, 394_999, 396_000
+    edition = ReadingEdition(language="zh-CN", source_digest=_digest(raw), cues=["译文 <例子>。"])
+    page = render_html(raw, edition=edition, language="en")
+    token = position_fingerprint(lexical_content(original))
+    assert (f'<div class="reading-paragraph is-translated-block" id="para-1" data-cue-start="0" data-cue-end="0" '
+            f'data-cue-time="06:34" data-reading-token="{token}"><a class="para-time"') in page
+    assert 'href="https://www.youtube.com/watch?v=1-Fo8McCD9w&amp;t=394s"' in page
+    assert '<p class="reading-translation" lang="zh-CN">译文 &lt;例子&gt;。</p>' in page
+    assert '<p class="reading-original" lang="en">Before &lt;tag&gt; &amp; &quot;quote&quot;.<br><br>After.</p>' in page
+    assert cue.text == original
+
+
+@pytest.mark.parametrize("same_language_edition", [False, True])
+def test_original_only_reader_keeps_plain_paragraphs_and_omits_language_controls(same_language_edition):
+    raw = make_transcript(1, "An original English sentence.").model_copy(update={"language": "en"})
+    edition = ReadingEdition(language="en", source_digest=_digest(raw)) if same_language_edition else None
+    page = render_html(raw, edition=edition)
+    root = page.split("<html ", 1)[1].split(">", 1)[0]
+    assert "data-has-translation" not in root and "data-lang-view" not in root
+    assert 'id="reader-language-toggle"' not in page and 'data-lang-choice value=' not in page
+    assert '<p class="reading-paragraph" id="para-1"' in page
+    assert '<p class="reading-original"' not in page and '<p class="reading-translation"' not in page
 
 
 def test_translation_recovers_verified_batches_and_prefers_saved_original(tmp_path):
@@ -145,7 +180,6 @@ def test_model_translates_a_dense_batch_without_returning_subtitle_indexes(tmp_p
 
 
 def test_grouped_translation_covers_source_once_across_reading_boundaries(tmp_path):
-    from linkread_desktop.renderers.html import render_html
     from linkread_desktop.renderers.markdown import render_markdown
     from linkread_desktop.ai.models import NoteAnalysis, NoteDocument, ReadingParagraph
 
@@ -405,8 +439,6 @@ def test_untagged_local_and_asr_transcripts_skip_redundant_same_language_transla
 
 
 def test_reader_print_css_resets_dark_theme_and_localizes_copy_time():
-    from linkread_desktop.renderers.html import render_html
-
     raw = make_transcript(2, "Dark mode print test")
     html = render_html(raw, language="zh-CN")
     print_section = html.split("@media print{", 1)[1].split("}", 6)

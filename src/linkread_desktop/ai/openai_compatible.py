@@ -4,6 +4,7 @@ The Token is supplied by macOS Keychain through LINKREAD_API_TOKEN
 or directly to this Python class. It is not written into project files.
 """
 
+from collections.abc import Callable
 import json
 import os
 import random
@@ -130,7 +131,9 @@ class OpenAICompatibleProvider:
 
     def _send_once(
         self, post, session: requests.Session | None, body: dict, headers: dict, timeout: tuple[int, int],
+        *, stream: bool = False,
     ):
+        options = {"stream": True} if stream else {}
         try:
             return post(
                 self.base_url + "/chat/completions",
@@ -138,6 +141,7 @@ class OpenAICompatibleProvider:
                 headers=headers,
                 timeout=timeout,
                 allow_redirects=False,
+                **options,
             )
         except requests.ConnectionError:
             if session is None:
@@ -150,11 +154,13 @@ class OpenAICompatibleProvider:
                 headers=headers,
                 timeout=timeout,
                 allow_redirects=False,
+                **options,
             )
 
     def _post(
         self, payload: dict, *, timeout: tuple[int, int], expect_json: bool = False,
         retry_transient: bool = False, cancel: threading.Event | None = None,
+        stream: bool = False,
     ):
         headers = {"Content-Type": "application/json"}
         if self._token:
@@ -174,7 +180,7 @@ class OpenAICompatibleProvider:
         active_body = body
         if cancel is not None and cancel.is_set():
             raise ProviderError("Generation was cancelled", code="cancelled", retryable=False)
-        response = self._send_once(post, session, active_body, headers, timeout)
+        response = self._send_once(post, session, active_body, headers, timeout, stream=stream)
         if response.status_code == 400 and (disable_thinking or use_json_object):
             # Thinking-only or legacy models may reject enable_thinking or response_format.
             _close_response(response)
@@ -183,10 +189,11 @@ class OpenAICompatibleProvider:
                 if use_json_object:
                     self._use_json_object = False
             active_body = payload
-            response = self._send_once(post, session, active_body, headers, timeout)
+            response = self._send_once(post, session, active_body, headers, timeout, stream=stream)
         if retry_transient:
             attempt = 0
-            while response.status_code in _TRANSIENT_STATUSES and attempt < len(_RETRY_DELAYS):
+            while (response.status_code in _TRANSIENT_STATUSES or stream and 500 <= response.status_code < 600
+                   ) and attempt < len(_RETRY_DELAYS):
                 delay = _retry_delay(response, attempt)
                 if time.monotonic() - started + delay >= timeout[1]:
                     break
@@ -196,7 +203,7 @@ class OpenAICompatibleProvider:
                         raise ProviderError("Generation was cancelled", code="cancelled", retryable=False)
                 else:
                     _sleep(delay)
-                response = self._send_once(post, session, active_body, headers, timeout)
+                response = self._send_once(post, session, active_body, headers, timeout, stream=stream)
                 attempt += 1
         return response
 
@@ -279,6 +286,65 @@ class OpenAICompatibleProvider:
             return answer.strip()
         finally:
             _close_response(response)
+
+    def chat_stream(
+        self, prompt: str, *, timeout_seconds: int, on_delta: Callable[[str], None],
+        capability: ChatCapability = "article", cancel: threading.Event | None = None,
+    ) -> str:
+        def check_cancel() -> None:
+            if cancel is not None and cancel.is_set():
+                raise ProviderError("Generation was cancelled", code="cancelled", retryable=False)
+
+        try:
+            response = self._post(
+                {"model": self.model, "messages": [{"role": "user", "content": prompt}], "stream": True},
+                timeout=(15, timeout_seconds), retry_transient=True, cancel=cancel, stream=True,
+            )
+            try:
+                check_cancel()
+                if 300 <= response.status_code < 400:
+                    raise ProviderError("The API returned a redirect; check the Base URL. It was not followed for security reasons", code="configuration_invalid", retryable=False, action="settings")
+                if response.status_code >= 400:
+                    raise _http_failure(response.status_code)
+                if response.headers.get("Content-Type", "").partition(";")[0].strip().lower() == "text/event-stream":
+                    response.encoding = "utf-8"
+                    chunks = []
+                    # Avoid requests' default 512-byte buffering on non-chunked SSE responses.
+                    for line in response.iter_lines(chunk_size=1, decode_unicode=True):
+                        check_cancel()
+                        if not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        try:
+                            envelope = json.loads(payload)
+                            if envelope.get("error"):
+                                raise ProviderError("The API did not return a text answer. Check the model settings", code="model_output_invalid")
+                            chunk = envelope["choices"][0].get("delta", {}).get("content")
+                        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                            continue
+                        if isinstance(chunk, str) and chunk:
+                            on_delta(chunk)
+                            chunks.append(chunk)
+                            check_cancel()
+                    answer = "".join(chunks)
+                else:
+                    try:
+                        answer = response.json()["choices"][0]["message"]["content"]
+                    except (ValueError, KeyError, IndexError, TypeError):
+                        answer = None
+                check_cancel()
+                if not isinstance(answer, str) or not answer.strip():
+                    raise ProviderError("The API did not return a text answer. Check the model settings", code="model_output_invalid")
+                return answer.strip()
+            finally:
+                _close_response(response)
+        except requests.Timeout as exc:
+            raise ProviderError(f"The API request timed out ({timeout_seconds} seconds). Check the network or increase the timeout", code="model_timeout") from exc
+        except requests.RequestException as exc:
+            check_cancel()
+            raise ProviderError("The API network request failed. Check the Base URL and network connection", code="network_error") from exc
 
     def test_connection(self, *, timeout_seconds: int = 30) -> None:
         """Test the configured model via one inexpensive Chat Completions request.

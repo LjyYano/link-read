@@ -99,6 +99,54 @@ class TextProvider:
         return self.answer
 
 
+class StreamProvider:
+    name = "api"
+    model = "offline-stream"
+
+    def __init__(self, *chunks):
+        self.chunks = chunks
+
+    def chat_stream(self, prompt, *, timeout_seconds, capability, on_delta):
+        for chunk in self.chunks:
+            on_delta(chunk)
+        return "".join(self.chunks)
+
+
+def test_stream_guard_aborts_before_a_split_credential_reaches_output(tmp_path):
+    raw = transcript()
+    folder = archive(tmp_path, raw)
+    received = []
+    provider = StreamProvider("Safe text. private-", "token-key", "Must not be processed.")
+    with pytest.raises(ProviderError, match="The article answer contains an API credential"):
+        chat.ask_article_chat(folder, raw, None, ArticleExtras(), provider, "Where?",
+                              credential="private-token-key", on_delta=received.append)
+    assert received == ["Safe text. "]
+    assert not (folder / chat.CHAT_FILENAME).exists()
+
+
+def test_stream_sidecar_emits_deltas_and_backfills_verified_citations(tmp_path, monkeypatch, capsys):
+    raw = transcript()
+    folder = archive(tmp_path, raw)
+    payload = tmp_path / "question.json"
+    payload.write_text('{"question":"Where does it go?"}', encoding="utf-8")
+    monkeypatch.setattr(desktop, "make_provider", lambda *args, **kwargs: StreamProvider(
+        "Water\x1b flows [[cue:", "1-2]].\n\n<follow_ups>\n- What happens next?\n</follow_ups>",
+    ))
+    monkeypatch.setattr(sys, "argv", ["linkread-sidecar", "--library", str(tmp_path), "article-chat-ask",
+                                    "--provider", "api", "--payload-file", str(payload), "--stream", folder.name])
+    assert desktop.main() == 0
+    first, second, final = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert first == {"type": "article_chat_delta", "text": "Water flows [[cue:"}
+    assert second["type"] == "article_chat_delta"
+    assert final["type"] == "article_chat_answer"
+    answer = final["assistantMessage"]
+    assert "[1]" in answer["content"] and "[[cue:" not in answer["content"]
+    assert answer["follow_ups"] == ["What happens next?"]
+    [citation] = answer["citations"]
+    assert citation["quote"] == cue_text(raw, 1, 2)
+    assert citation["start_ms"] == raw.segments[1].start_ms
+
+
 def material(built):
     prompt = built.prompt if isinstance(built, chat.BuiltChatContext) else built
     return json.loads(prompt.split("ARTICLE AND CONVERSATION DATA (JSON):\n", 1)[1])

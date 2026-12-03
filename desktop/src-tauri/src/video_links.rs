@@ -1,4 +1,5 @@
 //! Canonical video/episode links shared by preview, duplicate checks and generation.
+use crate::types::{video_url, AppResult};
 use tauri::Url;
 
 fn decode_ampersands(text: &str) -> String {
@@ -261,6 +262,44 @@ pub fn canonical(source: &str) -> Result<Url, String> {
     Url::parse(&target).map_err(|_| message.to_owned())
 }
 
+pub fn openable_video_url(source: &str) -> AppResult<String> {
+    let mut url = video_url(source)?;
+    let youtube = url.host_str() == Some("www.youtube.com");
+    if !youtube && url.host_str() != Some("www.bilibili.com") {
+        return Ok(url.to_string());
+    }
+    // Read the seek value from the input URL before the paste parser trims punctuation.
+    let source = source.trim();
+    if source.chars().any(char::is_whitespace) {
+        return Ok(url.to_string());
+    }
+    let Ok(input) = Url::parse(source) else {
+        return Ok(url.to_string());
+    };
+    let mut times = input.query_pairs().filter(|(key, _)| key == "t");
+    let Some((_, time)) = times.next() else {
+        return Ok(url.to_string());
+    };
+    let digits = time.strip_suffix('s').unwrap_or(&time);
+    if times.next().is_some() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Ok(url.to_string());
+    }
+    let Ok(seconds) = digits.parse::<u32>() else {
+        return Ok(url.to_string());
+    };
+    if seconds > 0 {
+        if !youtube && !input.query_pairs().any(|(key, _)| key == "p") {
+            url.set_query(None);
+        }
+        let mut time = seconds.to_string();
+        if youtube {
+            time.push('s');
+        }
+        url.query_pairs_mut().append_pair("t", &time);
+    }
+    Ok(url.to_string())
+}
+
 pub fn source_key(source: &str) -> Option<String> {
     let url = canonical(source).ok()?;
     let host = url.host_str()?;
@@ -307,5 +346,32 @@ mod tests {
                 .map(|u| u.to_string());
             assert_eq!(actual.as_deref(), case["output"].as_str(), "{}", case["input"]);
         }
+    }
+
+    #[test]
+    fn browser_links_keep_video_seek_times_and_explicit_parts() {
+        for (source, expected) in [
+            ("https://www.youtube.com/watch?v=1-Fo8McCD9w&t=394s", "https://www.youtube.com/watch?v=1-Fo8McCD9w&t=394s"),
+            ("https://youtu.be/1-Fo8McCD9w?t=394&feature=share", "https://www.youtube.com/watch?v=1-Fo8McCD9w&t=394s"),
+            ("https://www.bilibili.com/video/BV1H4sJ6XEF5/?t=394", "https://www.bilibili.com/video/BV1H4sJ6XEF5?t=394"),
+            ("https://www.bilibili.com/video/BV1H4sJ6XEF5/?p=2&t=394", "https://www.bilibili.com/video/BV1H4sJ6XEF5?p=2&t=394"),
+        ] {
+            assert_eq!(openable_video_url(source).unwrap(), expected);
+            assert!(!video_url(source).unwrap().query_pairs().any(|(key, _)| key == "t"));
+        }
+    }
+
+    #[test]
+    fn browser_links_drop_invalid_or_unsupported_seek_times() {
+        let youtube = "https://www.youtube.com/watch?v=1-Fo8McCD9w";
+        for time in ["", "0", "-394", "+394", "3.94", "3m", "394!", "3\t94", "394ss", "394s&t=5",
+                     "4294967296", "%20", "javascript%3Aalert(1)", "394s%26next%3Dexample.com"] {
+            assert_eq!(openable_video_url(&format!("{youtube}&t={time}")).unwrap(), youtube, "{time}");
+        }
+        let bilibili = "https://www.bilibili.com/video/BV1H4sJ6XEF5?p=2";
+        assert_eq!(openable_video_url(&format!("{bilibili}&t=394.0")).unwrap(), bilibili);
+        let apple = "https://podcasts.apple.com/us/podcast/id1603392589?i=1000757475500";
+        assert_eq!(openable_video_url(&format!("{apple}&t=394")).unwrap(), apple);
+        assert!(openable_video_url("https://example.com/watch?v=1-Fo8McCD9w&t=394s").is_err());
     }
 }

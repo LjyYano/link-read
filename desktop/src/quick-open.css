@@ -126,6 +126,18 @@
   padding: 0 2px;
   font-weight: 600;
 }
+.library-search-snippet {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-meta);
+  line-height: 1.45;
+}
+.library-search-snippet-label { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.library-search-snippet-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-search-snippet .quick-open-mark { padding: 0; }
 .quick-open-flags { display: flex; gap: 7px; color: var(--muted); }
 .quick-open-enter { color: var(--accent); }
 .quick-open-empty {

@@ -86,6 +86,7 @@ export type Article = {
   id: string
   title: string
   category: string
+  tags?: string[]
   hasAnalysis?: boolean
   platform: "bilibili" | "youtube" | "apple_podcasts" | "local"
   sourceUrl: string | null
@@ -160,6 +161,7 @@ export type ArticleChatAnswer = Pick<ArticleChatData, "articleId" | "messages" |
   userMessage: ArticleChatMessage
   assistantMessage: ArticleChatMessage
 }
+export type ArticleChatDelta = { text: string }
 
 export const loadArticleChat = (id: string) => invoke<ArticleChatData>("load_article_chat", { id, uiLanguage: locale() })
 export const clearArticleChat = (id: string) => invoke<void>("clear_article_chat", { id })
@@ -167,8 +169,30 @@ export const askArticleChat = (params: {
   requestId: string; id: string; question: string; context?: ArticleChatContext
   provider: Provider; executable: string; baseUrl: string; model: string; reasoningEffort?: CliReasoningEffort
   answerMode?: ArticleChatMode; useCliTools?: boolean
-}) => invokeNative<ArticleChatAnswer>("ask_article_chat", { ...params, uiLanguage: locale() })
+}, onDelta?: (text: string) => void) => invokeNative<ArticleChatAnswer>("ask_article_chat", {
+  ...params, uiLanguage: locale(),
+  ...(onDelta ? { onDelta: new Channel<ArticleChatDelta>(({ text }) => onDelta(text)) } : {}),
+})
 export const cancelArticleChat = (requestId: string) => invoke<void>("cancel_article_chat", { requestId })
+
+export type UserHighlightColor = "amber" | "blue" | "green" | "rose"
+export type UserHighlight = {
+  id: string; quote: string; note: string; color: UserHighlightColor
+  startSegmentIndex: number | null; endSegmentIndex: number | null; timeLabel: string | null
+  createdAt: number; updatedAt: number
+}
+export type UserHighlights = { articleId: string; highlights: UserHighlight[] }
+type UserHighlightMutation = UserHighlights & { highlight: UserHighlight }
+type UserHighlightPatch = { note?: string; color?: UserHighlightColor }
+
+export const loadUserHighlights = (id: string) => invoke<UserHighlights>("load_user_highlights", { id })
+export const addUserHighlight = (id: string, quote: string, options: UserHighlightPatch & {
+  startSegmentIndex?: number | null; endSegmentIndex?: number | null
+}) => invoke<UserHighlightMutation>("add_user_highlight", { id, quote, ...options })
+export const updateUserHighlight = (id: string, highlightId: string, patch: UserHighlightPatch) =>
+  invoke<UserHighlightMutation>("update_user_highlight", { id, highlightId, ...patch })
+export const deleteUserHighlight = (id: string, highlightId: string) =>
+  invoke<UserHighlights>("delete_user_highlight", { id, highlightId })
 
 export function normalizeGenerationFailure(error: unknown): GenerationFailure {
   if (error && typeof error === "object" && "message" in error) {
@@ -197,6 +221,15 @@ export type Progress = {
 export type ArticleMetadata = Pick<Article, "title" | "platform" | "sourceUrl" | "author" | "publishedAt" | "durationMs" | "thumbnailUrl">
 
 export type Library = { articles: Article[]; unavailable: number }
+export type LibrarySearchHit = {
+  articleId: string
+  matchKind: "title" | "tag" | "keyword" | "summary" | "transcript" | "highlight"
+  snippet: string
+  startSegmentIndex: number | null
+  timeLabel: string | null
+}
+export type LibrarySearchResult = { query: string; hits: LibrarySearchHit[] }
+export type ArticleOpenTarget = { cue?: number }
 export type Duplicate = { key: string | null; article: Article | null }
 export type ToolStatus = { executable: string | null; keyAvailable: boolean }
 
@@ -230,6 +263,8 @@ export function generateArticle(
 
 export const cancelGeneration = (requestId: string) => invoke("cancel_generation", { requestId })
 export const listArticles = () => invoke<Library>("list_articles")
+export const searchLibrary = (query: string, limit?: number) =>
+  invoke<LibrarySearchResult>("search_library", { query, limit })
 export const checkTool = (provider: Provider, executable: string) =>
   invoke<ToolStatus>("check_tool", { provider, executable })
 export const listCliModels = (provider: CliProvider, executable = "") =>

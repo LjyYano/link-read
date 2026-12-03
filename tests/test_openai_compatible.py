@@ -91,6 +91,133 @@ def test_api_text_chat_honors_cancellation_before_sending(monkeypatch):
     assert error.value.code == "cancelled"
 
 
+def test_api_streams_sse_as_each_chunk_arrives_and_retries_before_emitting(monkeypatch):
+    received = []
+    calls = []
+
+    class StreamingResponse:
+        status_code = 200
+        headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+        closed = False
+
+        def iter_lines(self, *, chunk_size, decode_unicode):
+            assert chunk_size == 1 and decode_unicode and self.encoding == "utf-8"
+            yield ": keepalive"
+            yield 'data: {"choices":[{"delta":{"role":"assistant"}}]}'
+            yield 'data: {"choices":[{"delta":{"content":"水流 "}}]}'
+            assert received == ["水流 "]
+            yield 'data: {"choices":[{"delta":{"content":"[[cue:1]]."}}]}'
+            yield 'data: {"choices":[],"usage":{}}'
+            assert received == ["水流 ", "[[cue:1]]."]
+            yield "data: [DONE]"
+            pytest.fail("Read past the SSE terminator")
+
+        def close(self):
+            self.closed = True
+
+    stream = StreamingResponse()
+    transient = StreamingResponse()
+    transient.status_code = 500
+    responses = iter((transient, stream))
+
+    def post(url, **options):
+        assert url == "https://example.com/v1/chat/completions"
+        calls.append(options)
+        return next(responses)
+
+    monkeypatch.setattr("linkread_desktop.ai.openai_compatible.requests.post", post)
+    monkeypatch.setattr("linkread_desktop.ai.openai_compatible._sleep", lambda delay: None)
+    api = OpenAICompatibleProvider(base_url="https://example.com/v1", model="offline-model", token="private-token")
+    assert api.chat_stream("Question?", timeout_seconds=15, on_delta=received.append) == "水流 [[cue:1]]."
+    assert len(calls) == 2 and all(call["stream"] and call["json"]["stream"] and not call["allow_redirects"] for call in calls)
+    assert transient.closed and stream.closed
+
+
+def test_api_stream_json_fallback_returns_only_the_final_answer(monkeypatch):
+    class Response:
+        status_code = 200
+        headers = {"Content-Type": "application/json"}
+
+        def json(self):
+            return {"choices": [{"message": {"content": " Final answer. "}}]}
+
+    monkeypatch.setattr("linkread_desktop.ai.openai_compatible.requests.post", lambda *a, **kw: Response())
+    api = OpenAICompatibleProvider(base_url="http://localhost:8000/v1", model="offline-model", token="")
+    assert api.chat_stream("Question?", timeout_seconds=5, on_delta=lambda _: pytest.fail("JSON fallback emitted a delta")) == "Final answer."
+
+
+def test_sse_reader_emits_text_while_a_local_http_response_is_still_open():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import json
+    from threading import Event, Thread
+
+    first_received = Event()
+    connection_continued = Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            assert self.path == "/v1/chat/completions"
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert request["stream"] is True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"Live "}}]}\n\n')
+            self.wfile.flush()
+            if first_received.wait(2):
+                connection_continued.set()
+                self.wfile.write(b'data: {"choices":[{"delta":{"content":"answer."}}]}\n\ndata: [DONE]\n\n')
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        serving = Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        chunks = []
+
+        def receive(chunk):
+            chunks.append(chunk)
+            first_received.set()
+
+        try:
+            api = OpenAICompatibleProvider(
+                base_url=f"http://127.0.0.1:{server.server_port}/v1", model="offline-model", token="",
+            )
+            assert api.chat_stream("Question?", timeout_seconds=5, on_delta=receive) == "Live answer."
+            assert connection_continued.is_set() and chunks == ["Live ", "answer."]
+        finally:
+            server.shutdown()
+            serving.join()
+
+
+def test_api_stream_cancel_stops_after_first_delta(monkeypatch):
+    from threading import Event
+    cancel = Event()
+    received = []
+    requests = []
+
+    class Response:
+        status_code = 200
+        headers = {"Content-Type": "text/event-stream"}
+
+        def iter_lines(self, **options):
+            yield 'data: {"choices":[{"delta":{"content":"First"}}]}'
+            yield 'data: {"choices":[{"delta":{"content":"Second"}}]}'
+
+    def post(*args, **kwargs):
+        requests.append(args)
+        return Response()
+
+    def receive(chunk):
+        received.append(chunk)
+        cancel.set()
+
+    monkeypatch.setattr("linkread_desktop.ai.openai_compatible.requests.post", post)
+    api = OpenAICompatibleProvider(base_url="http://localhost:8000/v1", model="offline-model", token="")
+    with pytest.raises(ProviderError) as error:
+        api.chat_stream("Question?", timeout_seconds=5, on_delta=receive, cancel=cancel)
+    assert error.value.code == "cancelled"
+    assert received == ["First"] and len(requests) == 1
+
+
 @pytest.mark.parametrize("status,expected", [
     (302, "redirect"), (401, "Token"), (403, "permission"), (429, "quota"), (503, "503"),
 ])

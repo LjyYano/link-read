@@ -1,8 +1,9 @@
 import { locale, tr } from "./language.ts"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { createPortal } from "react-dom"
 import { ArrowUpRight, ChevronLeft, CircleAlert, Download, Ellipsis, ExternalLink, FileText, FolderOpen, LoaderCircle, MessageSquareText, Pencil, Printer, RotateCw, Share, Sparkles, Trash2, X } from "lucide-react"
 import { exportArticle, exportSubtitles, openArticle, openExternal, openVideo, prepareArticle, preparePreview, refreshShownotes, revealArticle, loadReadingPosition, saveReadingPosition, type Article, type ArticleChatCitation, type ArticleChatContext, type ExportFormat, type SubtitleExportFormat } from "./api"
+import { addUserHighlight, deleteUserHighlight, loadUserHighlights, updateUserHighlight, type UserHighlightColor, type UserHighlights } from "./api"
 import { ArticleChatPanel, type ArticleChatPanelProps } from "./ArticleChatPanel"
 import { buildConceptPrompt, buildSelectionExplainPrompt, clampChatPanelWidth, maxChatPanelWidth } from "./articleChatState"
 import { ConfirmDialog } from "./ConfirmDialog"
@@ -20,7 +21,8 @@ type Menu = "export" | "more"
 type PreparedReader = { status: "loading" } | { status: "ready"; revision: string; readingKey: string; shownotes: boolean }
   | { status: "error"; message: string }
 type ShownotesRefresh = { status: "idle" | "loading" | "empty" } | { status: "error"; message: string }
-type ReaderChat = Omit<ArticleChatPanelProps, "focusRequest" | "onClose" | "onJumpCitation" | "onJumpCue" | "onOpenExternal"> & {
+type ReaderChat = Omit<ArticleChatPanelProps, "focusRequest" | "onClose" | "onJumpCitation" | "onJumpCue" | "onOpenExternal"
+  | "pickerOpen" | "onPickerOpenChange"> & {
   open: boolean
   width: number
   onOpenChange: (open: boolean) => void
@@ -45,7 +47,8 @@ export type ReaderToolbarSlots = {
 
 export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerate, onDelete, onStateChange, standalonePreview,
   onNavigationStart, onEdit, onExportMarkdown, detailsRevision = 0, onThemeChange, onViewRegeneration, onOpenUpdated,
-  youtubeCookies, reading, effectiveTheme, onReadingChange, onOpenReadingSettings, onToggleFocusMode, onExitFocusMode, toolbarSlots, chat }: {
+  youtubeCookies, reading, effectiveTheme, onReadingChange, onOpenReadingSettings, onToggleFocusMode, onExitFocusMode, toolbarSlots, chat,
+  openCue, onOpenCueHandled }: {
   article: Article; onBack: () => void; onRegenerate: (article: Article) => Promise<void>; onDelete?: (id: string) => Promise<void>; onStateChange: ChangeArticleState
   standalonePreview?: StandaloneSubtitlePreview
   backLabel?: string
@@ -65,6 +68,8 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   onExitFocusMode?: () => void
   toolbarSlots?: ReaderToolbarSlots
   chat?: ReaderChat
+  openCue?: number
+  onOpenCueHandled?: () => void
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const readerBody = useRef<HTMLDivElement>(null)
@@ -87,8 +92,10 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
   const escapeBridge = useRef(new ReaderEscapeBridge(message => frame.current?.contentWindow?.postMessage(message, "*")))
   const [positionError, setPositionError] = useState("")
   const [chatFocusRequest, setChatFocusRequest] = useState(0)
+  const [chatPickerOpen, setChatPickerOpen] = useState(false)
   const [chatMaximum, setChatMaximum] = useState(maxChatPanelWidth)
   const isPreview = Boolean(article.previewId)
+  const highlights = useMemo(() => ({ target: null as Window | null, pending: false, version: 0 }), [article.id, isPreview])
   const chatOpen = Boolean(chat?.open && !isPreview)
   const readingKey = prepared.status === "ready" ? prepared.readingKey : null
   const lastDetailsRevision = useRef(detailsRevision)
@@ -99,6 +106,61 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
 
   useLayoutEffect(() => () => escapeBridge.current.cancel(),
     [article.id, article.previewId, prepared.status === "ready" ? prepared.revision : null, menu, focusModeActive, chatOpen])
+
+  useLayoutEffect(() => () => { highlights.target = null; highlights.version++ }, [highlights])
+
+  function loadFrameHighlights(target: Window) {
+    if (isPreview) return
+    highlights.target = target
+    if (highlights.pending) return
+    const version = ++highlights.version
+    void loadUserHighlights(article.id).then(result => {
+      if (version === highlights.version && result.articleId === article.id && frame.current?.contentWindow === target) {
+        target.postMessage({ linkReadCommand: "sync-user-highlights", highlights: result.highlights }, "*")
+      }
+    }).catch(failure => {
+      if (version === highlights.version && frame.current?.contentWindow === target) setError(String(failure))
+    })
+  }
+
+  function handleHighlightEdit(data: Record<string, unknown>) {
+    const add = data.linkReadAddHighlight as { quote?: unknown; startCue?: unknown; endCue?: unknown; openNote?: unknown } | undefined
+    const edit = (data.linkReadUpdateHighlight || data.linkReadDeleteHighlight) as
+      { highlightId?: unknown; note?: unknown; color?: unknown; requestId?: unknown } | undefined
+    if ((!add && !edit) || !highlights.target || isPreview) return
+
+    const send = (fields: Record<string, unknown>) => {
+      if (highlights.target === frame.current?.contentWindow) {
+        highlights.target?.postMessage({ linkReadCommand: "sync-user-highlights", requestId: edit?.requestId, ...fields }, "*")
+      }
+    }
+    if (highlights.pending) {
+      send({ error: tr("A highlight is being saved. Try again.") })
+      return
+    }
+    let operation: Promise<UserHighlights & { highlight?: { id: string } }>
+    if (add && typeof add.quote === "string") {
+      const start = cueIndex(add.startCue), end = cueIndex(add.endCue)
+      operation = addUserHighlight(article.id, add.quote, { startSegmentIndex: start, endSegmentIndex: end })
+    } else if (edit && typeof edit.highlightId === "string") {
+      if (data.linkReadDeleteHighlight) operation = deleteUserHighlight(article.id, edit.highlightId)
+      else {
+        const color = ["amber", "blue", "green", "rose"].includes(String(edit.color))
+          ? edit.color as UserHighlightColor : undefined
+        const note = typeof edit.note === "string" ? edit.note : undefined
+        if (color === undefined || note === undefined) {
+          send({ error: tr("The highlight note or color is invalid") })
+          return
+        }
+        operation = updateUserHighlight(article.id, edit.highlightId, { note, color })
+      }
+    } else return
+    highlights.pending = true
+    highlights.version++
+    void operation.then(result => {
+      if (result.articleId === article.id) send({ highlights: result.highlights, openNoteId: add?.openNote === true ? result.highlight?.id : undefined })
+    }).catch(failure => send({ error: String(failure) })).finally(() => { highlights.pending = false })
+  }
 
   useLayoutEffect(() => {
     const body = readerBody.current
@@ -112,6 +174,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
 
   function closeChat() {
     escapeBridge.current.cancel()
+    setChatPickerOpen(false)
     chat?.onOpenChange(false)
     chatButton.current?.focus({ preventScroll: true })
   }
@@ -310,6 +373,10 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       if (event.key !== "Escape" || event.repeat) return
       event.preventDefault()
       event.stopImmediatePropagation()
+      if (chatOpen && chatPickerOpen) {
+        setChatPickerOpen(false)
+        return
+      }
       if (prepared.status !== "ready" || !frame.current?.contentWindow) {
         finishEscape()
         return
@@ -337,7 +404,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
       window.removeEventListener("linkread-reader-print", onMenuPrint)
       window.removeEventListener("linkread-reader-toggle-contents", onMenuContents)
     }
-  }, [onBack, menu, onNavigationStart, prepared.status, onToggleFocusMode, onExitFocusMode, chat, chatOpen, isPreview])
+  }, [onBack, menu, onNavigationStart, prepared.status, onToggleFocusMode, onExitFocusMode, chat, chatOpen, chatPickerOpen, isPreview])
 
   useLayoutEffect(() => {
     function handleFrameMessage(event: MessageEvent) {
@@ -360,6 +427,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         openExternalLink(event.data.linkReadExternal)
       }
       if (event.data?.linkReadRefreshShownotes === true && !isPreview) void prepare(true)
+      if (!readerShortcutsBlocked() && event.data && typeof event.data === "object") handleHighlightEdit(event.data)
       if (chat && !isPreview && !readerShortcutsBlocked()) {
         const concept = event.data?.linkReadAskConcept
         const term = contextText(concept?.term, 160)
@@ -369,7 +437,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         }
         const selection = event.data?.linkReadAskSelection
         const text = contextText(selection?.text, 1000)
-        if (Array.from(text).length >= 2 && (selection.mode === "draft" || selection.mode === "explain")) {
+        if (text && (selection.mode === "draft" || selection.mode === "explain")) {
           const start = cueIndex(selection.startCue), end = cueIndex(selection.endCue)
           const anchored = start !== null && end !== null && start <= end
           askWithContext({ kind: "selection", label: tr("Selected passage"), text,
@@ -399,7 +467,7 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
     }
     window.addEventListener("message", handleFrameMessage)
     return () => window.removeEventListener("message", handleFrameMessage)
-  }, [onBack, prepare, isPreview, onNavigationStart, onThemeChange, onReadingChange, onOpenReadingSettings, onToggleFocusMode, chat, chatOpen, prepared.status, openExternalLink])
+  }, [onBack, prepare, isPreview, onNavigationStart, onThemeChange, onReadingChange, onOpenReadingSettings, onToggleFocusMode, chat, chatOpen, prepared.status, openExternalLink, highlights])
 
   useEffect(() => {
     if (!menu) return
@@ -624,8 +692,13 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
         style={chatOpen ? { "--chat-panel-width": `${dockedChatWidth}px` } as CSSProperties : undefined}>
         {prepared.status === "ready" ? <iframe ref={frame} className="desktop-reader-frame" sandbox="allow-scripts allow-same-origin allow-modals" title={article.title}
           onLoad={() => {
+            if (frame.current?.contentWindow) loadFrameHighlights(frame.current.contentWindow)
             if (reading) frame.current?.contentWindow?.postMessage({ linkReadCommand: "set-reading", reading, effectiveTheme }, "*")
             else if (effectiveTheme) frame.current?.contentWindow?.postMessage({ linkReadCommand: "set-theme", theme: effectiveTheme }, "*")
+            if (openCue !== undefined && frame.current?.contentWindow) {
+              jumpToCue(openCue, openCue)
+              onOpenCueHandled?.()
+            }
           }}
           src={readerArticleUrl(`${article.previewId ? `preview/${encodeURIComponent(article.previewId)}` : encodeURIComponent(article.id)}?v=${encodeURIComponent(prepared.revision)}&platform=${article.platform}${prepared.shownotes ? "#shownotes" : ""}`)} />
           : <div className="desktop-reader-loading" role={prepared.status === "error" ? "alert" : "status"}>
@@ -638,7 +711,8 @@ export function Reader({ article, onBack, backLabel = tr("Library"), onRegenerat
           <button type="button" className="chat-drawer-scrim" tabIndex={-1} aria-label={tr("Close article Q&A")} onClick={closeChat} />
           <LibrarySplitter chat={{ maximum: chatMaximum }} width={dockedChatWidth} onResize={chat.onResize} />
           <ArticleChatPanel {...chat} focusRequest={chatFocusRequest} onClose={closeChat} onJumpCue={jumpToCue}
-            onJumpCitation={onJumpCitation} onOpenExternal={openExternalLink} />
+            onJumpCitation={onJumpCitation} onOpenExternal={openExternalLink}
+            pickerOpen={chatPickerOpen} onPickerOpenChange={setChatPickerOpen} />
         </>}
       </div>
       {confirmDeleteOpen && onDelete && (

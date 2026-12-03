@@ -124,6 +124,17 @@
 .bookshelf-title { grid-area: title; }
 .bookshelf-create { grid-area: create; }
 .shelf-toolbar { grid-area: toolbar; margin-top: 18px; }
+.shelf-toolbar .shelf-filters { min-width: 0; }
+.shelf-topic-filter { min-width: 0; max-width: 100%; }
+.shelf-topic-filter .shelf-select-trigger { max-width: min(175px, 100%); }
+.shelf-topic-filter .shelf-select-trigger > span:nth-child(2) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shelf-topic-filter .shelf-select-chevron { flex-shrink: 0; }
+.shelf-toolbar .shelf-select-panel { max-height: min(288px, 50vh); overflow: auto; }
+.shelf-clear-filters { min-height: 30px; padding-inline: 6px; white-space: nowrap; }
 .bookshelf-count { display: none; }
 .bookshelf-scroll { overflow: auto; min-height: 0; padding-bottom: 24px; scrollbar-gutter: stable; }
 .library-splitter { display: none; }
@@ -211,6 +222,7 @@
   .library-workspace[data-reading="true"] .shelf-article-title { font-size: 13px; font-weight: 500; line-height: 1.42; }
   .library-workspace[data-reading="true"] .shelf-row[data-selected="true"] .shelf-article-title { font-weight: 600; }
   .library-workspace[data-reading="true"] .shelf-date { display: none; }
+  .library-workspace[data-reading="true"] .library-search-snippet { padding-inline-end: 24px; }
   .library-workspace[data-reading="true"] :is(.shelf-star-label, .shelf-raw) {
     position: absolute;
     width: 1px;
@@ -254,13 +266,11 @@
   }
   .library-navigation { display: flex; }
   .library-workspace[data-reading="false"] .bookshelf-controls {
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    grid-template-areas: "title toolbar create";
     padding-bottom: 12px;
     border-bottom: 1px solid var(--line);
   }
-  .library-workspace[data-reading="false"] .shelf-toolbar { margin: 0; }
-  .library-workspace[data-reading="false"] .shelf-search { width: 280px; }
+  .library-workspace[data-reading="false"] .shelf-toolbar { margin: 12px 0 0; }
+  .library-workspace[data-reading="false"] .shelf-search { flex-basis: 220px; max-width: 340px; }
   .library-workspace[data-reading="false"] .bookshelf-count {
     display: inline-flex;
     padding: 2px 7px;
@@ -272,7 +282,6 @@
   }
   .library-workspace .shelf-read-filter,
   .library-workspace .shelf-channel-filter,
-  .library-workspace .shelf-filters,
   .library-workspace .shelf-filters .shelf-star-filter { display: none; }
 }
 

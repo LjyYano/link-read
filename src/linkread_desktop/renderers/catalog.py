@@ -19,7 +19,7 @@ class CatalogMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     category: str = Field(min_length=1)
-    tags: list[str]
+    tags: list[str] = Field(default_factory=list)
     date: str = ""
     date_source: Literal["published", "archived", "custom", ""] = ""
 

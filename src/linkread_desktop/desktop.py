@@ -44,6 +44,7 @@ _DEFAULT_GENERATE_ARTICLE = generate_article
 from .errors import LinkReadError, error_context, error_details
 from .fs_safe import file_lock
 from .links import canonical_link
+from .library_search import search_library
 from .extractors.bilibili import BILIBILI_SHORT_HOSTS
 from .extractors.local import extract_local
 from .models import SourceInfo, TranscriptDocument
@@ -65,15 +66,20 @@ from .transcript_previews import (
     cleanup_stale_previews, load_preview, save_preview, prepare_preview, resume_preview, preview_folder, snapshot_id,
 )
 from .translation import PageLanguage, load_edition
+from .user_highlights import (
+    USER_HIGHLIGHTS_FILENAME, _add_locked as _add_highlight_locked, delete_user_highlight,
+    load_user_highlights, preserve_user_highlights, read_highlight_payload, update_user_highlight,
+)
 from .reading_preferences import (
     normalize_reading_preferences, parse_reading_preferences_json, reading_preferences_signature,
 )
-from .reader_cache import (CACHE_VERSION, LIBRARY_INDEX, archive_signature, implementation_signature,
+from .reader_cache import (INDEX_VERSION, LIBRARY_INDEX, archive_signature, implementation_signature, library_tags,
                            cached_reader, materialize_dataless_archive, reader_cache_paths,
                            remember_reader, read_cache, save_cache)
 
 _STAGING_ONLY_NAMES = frozenset({
     CHAT_FILENAME,
+    USER_HIGHLIGHTS_FILENAME,
     ".ai-checkpoints",
     ".generation-identity.json",
     ".reader.html",
@@ -130,6 +136,34 @@ def _source_metadata(raw: TranscriptDocument) -> dict:
     return _source_info_metadata(raw.source)
 
 
+def _user_highlights_command(args: argparse.Namespace, library: Path, cache_dir: Path | None) -> None:
+    action = args.command.removeprefix("user-highlights-")
+    payload = (read_highlight_payload(args.payload_file, update=action == "update")
+               if action in ("add", "update") else {})
+    highlight = None
+    with _library_lock(library, cache_dir):
+        article = _article_path(library, args.article_id)
+        if action == "load":
+            document = load_user_highlights(article.parent)
+            if not document.highlights:
+                _emit("user_highlights", articleId=args.article_id, highlights=[])
+                return
+        archive_signature(article.parent)
+        try:
+            raw = load_transcript(article.with_name("transcript.json"))
+        except LinkReadError as exc:
+            raise LinkReadError("Could not read the saved article materials. Check the article and try again") from exc
+        if action == "add":
+            highlight, document = _add_highlight_locked(article.parent, raw, **payload)
+    if action == "update":
+        highlight, document = update_user_highlight(article.parent, args.highlight_id, lock_dir=cache_dir, **payload)
+    elif action == "delete":
+        document = delete_user_highlight(article.parent, args.highlight_id, lock_dir=cache_dir)
+    fields = {"highlight": highlight.grounded(raw).model_dump(by_alias=True)} if highlight is not None else {}
+    _emit("user_highlights", articleId=args.article_id,
+          highlights=[item.grounded(raw).model_dump(by_alias=True) for item in document.highlights], **fields)
+
+
 def _source_info_metadata(source: SourceInfo) -> dict:
     return {
         "title": source.title,
@@ -162,6 +196,7 @@ def _article_record(article: Path, *, archived: tuple[Path, TranscriptDocument |
         "id": article.parent.name,
         "title": metadata["title"],
         "category": metadata["category"],
+        "tags": library_tags(metadata["tags"]),
         "hasAnalysis": isinstance(document, NoteDocument),
         "updatedAt": int(article.stat().st_mtime * 1000),
         "readingKey": reading_state_key(raw),
@@ -297,13 +332,14 @@ def _article_markdown(library: Path, article_id: str, *, content: str = "full",
         metadata = article_metadata(document, source, overview=load_extras(source).reading)
         return render_markdown(document, content=content, include_timestamped=include_timestamped,
                                title=metadata["title"], category=metadata["category"],
-                               edition=load_edition(article.parent, raw))
+                               edition=load_edition(article.parent, raw),
+                               user_highlights=load_user_highlights(article.parent).highlights)
 
 
 def _valid_cached_record(record: object, article_id: str) -> bool:
     if not isinstance(record, dict) or record.get("id") != article_id:
         return False
-    if set(record) != {"id", "title", "category", "hasAnalysis", "updatedAt", "isRead", "isStarred",
+    if set(record) != {"id", "title", "category", "tags", "hasAnalysis", "updatedAt", "isRead", "isStarred",
                        "platform", "sourceUrl", "author", "publishedAt", "durationMs", "thumbnailUrl",
                        "localCover", "readingKey"}:
         return False
@@ -312,6 +348,8 @@ def _valid_cached_record(record: object, article_id: str) -> bool:
     if any(type(record[key]) is not bool for key in ("hasAnalysis", "isRead", "isStarred")):
         return False
     if any(not isinstance(record[key], str) for key in ("title", "category")):
+        return False
+    if record["tags"] != library_tags(record["tags"]):
         return False
     if not isinstance(record["readingKey"], str) or not 0 < len(record["readingKey"]) <= 2048:
         return False
@@ -353,7 +391,7 @@ def _library_records(library: Path, *, cache_dir: Path | None = None) -> dict:
         path = index_root / LIBRARY_INDEX
         implementation = implementation_signature()
         cached = read_cache(path, limit=32 * 1024 * 1024)
-        entries = (cached.get("entries") if cached and cached.get("version") == CACHE_VERSION
+        entries = (cached.get("entries") if cached and cached.get("version") == INDEX_VERSION
                    and cached.get("implementation") == implementation else None)
         if not isinstance(entries, dict):
             entries = {}
@@ -402,7 +440,7 @@ def _library_records(library: Path, *, cache_dir: Path | None = None) -> dict:
                 articles.append(record)
             except (LinkReadError, OSError, ValueError):
                 unavailable += 1
-        index = {"version": CACHE_VERSION, "implementation": implementation, "entries": updated}
+        index = {"version": INDEX_VERSION, "implementation": implementation, "entries": updated}
         if writable and index != cached:
             save_cache(path, index)
         if writable:
@@ -433,12 +471,12 @@ def _prepared_reader(article: Path, *, reading: dict | None = None,
     """Reuse a verified current reader; archived JSON remains untouched."""
     normalized_reading = normalize_reading_preferences(reading)
     reading_sig = reading_preferences_signature(normalized_reading)
-    signature = archive_signature(article.parent)
+    signature = archive_signature(article.parent, reader=True)
     previous = cached_reader(article, signature, reading_signature=reading_sig, cache_dir=cache_dir)
     if previous is not None:
         return previous
     if materialize_dataless_archive(article.parent):
-        signature = archive_signature(article.parent)
+        signature = archive_signature(article.parent, reader=True)
         previous = cached_reader(article, signature, reading_signature=reading_sig, cache_dir=cache_dir)
         if previous is not None:
             return previous
@@ -458,8 +496,9 @@ def _prepared_reader(article: Path, *, reading: dict | None = None,
                            description=metadata["description"], extras=extras,
                            reading_state=reading_state(article.parent), edition=load_edition(article.parent, raw),
                            cover_url=cover, cover_platform=linked.get("platform") if linked else None,
-                           reading_preferences=normalized_reading)
-        after = archive_signature(article.parent)
+                           reading_preferences=normalized_reading,
+                           user_highlights=load_user_highlights(article.parent).highlights)
+        after = archive_signature(article.parent, reader=True)
         if after == signature:
             write_text(cached, html)
             return remember_reader(article, signature, html, reading_state_key(document),
@@ -674,6 +713,7 @@ def _publish_replacement_locked(generated: Path, library: Path, *, separate_cach
                 write_text(target, text)
             save_reading_state(publish_source, reading_state(destination))
             preserve_article_chat(destination, publish_source)
+            preserve_user_highlights(destination, publish_source)
             # A regeneration may use older cached subtitles. Keep explicitly fetched
             # source notes, even when that older transcript has a stale description.
             previous_metadata = destination / ".source-metadata.json"
@@ -958,7 +998,7 @@ def _stop_article_chat(signum: int, _frame: object) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="LinkRead desktop generation and offline reader")
-    parser.add_argument("--library", type=Path, required=True)
+    parser.add_argument("--library", type=Path)
     parser.add_argument("--cache-dir", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     generate = commands.add_parser("generate")
@@ -1009,11 +1049,22 @@ def build_parser() -> argparse.ArgumentParser:
     test_yt.add_argument("--cookies-from-browser")
     test_yt.add_argument("--cookies", type=Path)
     commands.add_parser("library")
+    search = commands.add_parser("search-library")
+    search.add_argument("--library", type=Path, default=argparse.SUPPRESS)
+    search.add_argument("--query", required=True)
+    search.add_argument("--limit", type=int, default=30)
     markdown = commands.add_parser("markdown")
     markdown.add_argument("--content", choices=("readable", "full"), default="full")
     markdown.add_argument("--include-timestamped", choices=("true", "false"), default="true")
     markdown.add_argument("article_id")
     commands.add_parser("article-details").add_argument("article_id")
+    for operation in ("load", "add", "update", "delete"):
+        highlights = commands.add_parser(f"user-highlights-{operation}")
+        if operation in ("add", "update"):
+            highlights.add_argument("--payload-file", required=True, type=Path)
+        highlights.add_argument("article_id")
+        if operation in ("update", "delete"):
+            highlights.add_argument("highlight_id")
     chat_load = commands.add_parser("article-chat-load")
     chat_load.add_argument("--language", choices=("en", "zh-CN"), default="en")
     chat_load.add_argument("article_id")
@@ -1026,6 +1077,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat_ask.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high", "xhigh", "max", "ultra"))
     chat_ask.add_argument("--language", choices=("en", "zh-CN"), default="en")
     chat_ask.add_argument("--payload-file", required=True, type=Path)
+    chat_ask.add_argument("--stream", action="store_true")
     chat_ask.add_argument("article_id")
     details = commands.add_parser("update-article-details")
     details.add_argument("--values", required=True)
@@ -1052,7 +1104,10 @@ def main() -> int:
     if os.name == "nt" and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     _start_parent_watcher()
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.library is None:
+        parser.error("the following arguments are required: --library")
     library = args.library.expanduser()
     cache_dir = args.cache_dir.expanduser() if args.cache_dir is not None else None
     # Pop secret tokens from process env immediately so child processes (codex, claude, ffmpeg, yt-dlp) never inherit them.
@@ -1150,8 +1205,13 @@ def main() -> int:
             _emit("subtitle_validated")
         elif args.command == "library":
             _emit("library", **_library_records(library, cache_dir=cache_dir))
+        elif args.command == "search-library":
+            query = args.query.strip()[:200]
+            _emit("library_search", query=query, hits=search_library(library, query, limit=args.limit, cache_dir=cache_dir))
         elif args.command == "article-details":
             _emit("article_details", **_get_article_details(library, args.article_id, cache_dir=cache_dir))
+        elif args.command.startswith("user-highlights-"):
+            _user_highlights_command(args, library, cache_dir)
         elif args.command == "article-chat-load":
             _, raw, note, extras, history, title = _article_chat_inputs(library, args.article_id, cache_dir)
             _emit("article_chat", articleId=args.article_id,
@@ -1163,7 +1223,7 @@ def main() -> int:
             clear_article_chat(article.parent, lock_dir=cache_dir)
             _emit("article_chat_cleared", articleId=args.article_id)
         elif args.command == "article-chat-ask":
-            if args.provider in AGENT_CLI_SPECS:
+            if args.provider in AGENT_CLI_SPECS or args.stream and args.provider in ("codex", "claude"):
                 _register_shutdown_handler(_stop_article_chat)
             payload = read_chat_payload(args.payload_file)
             folder, raw, note, extras, history, title = _article_chat_inputs(library, args.article_id, cache_dir)
@@ -1175,6 +1235,7 @@ def main() -> int:
                 language=args.language, lock_dir=cache_dir, history=history, title=title,
                 credential=api_token if args.provider == "api" else None,
                 answer_mode=payload.answer_mode, use_cli_tools=payload.use_cli_tools,
+                on_delta=(lambda chunk: _emit("article_chat_delta", text=chunk)) if args.stream else None,
             ))
         elif args.command == "update-article-details":
             _emit("article", **_update_article_details(library, args.article_id, json.loads(args.values),
@@ -1209,6 +1270,8 @@ def main() -> int:
                 include_timestamped=args.include_timestamped == "true", cache_dir=cache_dir))
     except (LinkReadError, OSError, ValueError) as exc:
         error = error_details(exc)
+        if args.command.startswith("user-highlights-") and not isinstance(exc, LinkReadError):
+            error.update(message="Could not read or save the article highlights. Try again.", retryable=True, action="retry")
         if args.command.startswith("article-chat-"):
             if isinstance(exc, ProviderError) and exc.code != "model_output_invalid":
                 safe_messages = {

@@ -3,7 +3,7 @@ import { Check, ChevronDown } from "lucide-react"
 import { tr } from "./language.ts"
 import { menuNavigation } from "./menu"
 
-export type ShelfSelectOption<T extends string> = { key: T; label: string; count: number; icon: ReactNode }
+export type ShelfSelectOption<T extends string> = { key: T; label: string; count?: number; icon: ReactNode }
 
 function OptionIcon({ icon }: { icon: ReactNode }) {
   return <span className="shelf-select-icon" aria-hidden="true">{icon}</span>

@@ -8,6 +8,7 @@ from ..ai.models import NoteDocument
 from ..ai.polish import group_source_blocks
 from ..models import TranscriptDocument
 from ..translation import ReadingEdition, page_locale
+from ..user_highlights import UserHighlight
 from .formatting import display_title, duration_label, source_link, time_label, group_paragraphs
 from .shownotes import description_markdown
 
@@ -18,6 +19,7 @@ _EN = {
     "原节目": "Original episode", "原视频": "Original video", "摘要": "Summary", "核心观点": "Takeaways",
     "章节导读": "Chapters", "金句": "Highlights", "关键词": "Keywords", "节目简介": "Shownotes",
     "阅读正文": "Transcript", "完整字幕": "Full transcript", "原始字幕": "Original subtitles", "译文": "Translation",
+    "我的高亮与批注": "My Highlights & Notes", "批注": "Note",
 }
 
 
@@ -25,10 +27,16 @@ def _single_line(value: str) -> str:
     return re.sub(r"[\r\n]+", " ", value).strip()
 
 
+def _annotation_text(value: str) -> list[str]:
+    safe = escape(value, quote=False)
+    return re.sub(r"([\\`*_\[\]~])", r"\\\1", safe).splitlines()
+
+
 def render_markdown(document: TranscriptDocument | NoteDocument, *,
                     content: Literal["readable", "full"] = "full",
                     include_timestamped: bool = True,
-                    title: str | None = None, category: str | None = None, edition: ReadingEdition | None = None) -> str:
+                    title: str | None = None, category: str | None = None, edition: ReadingEdition | None = None,
+                    user_highlights: list[UserHighlight] | None = None) -> str:
     """CLI defaults remain complete; the GUI can request a clean reading copy.
 
     Both modes retain every paragraph of the reading transcript. The subtitle
@@ -87,6 +95,16 @@ def render_markdown(document: TranscriptDocument | NoteDocument, *,
                 metadata.append("")
         if content == "full" and analysis.keywords:
             metadata.extend(["", "## " + label("关键词"), "", (", " if language == "en" else "、").join(analysis.keywords)])
+    if user_highlights:
+        metadata.extend(["", "## " + label("我的高亮与批注"), ""])
+        for highlight in user_highlights:
+            clock = highlight.grounded(document).time_label
+            prefix = f"**[{clock}]** " if clock else ""
+            quote = _annotation_text(highlight.quote)
+            metadata.extend([f"> {prefix}{quote[0]}", *(f"> {line}" for line in quote[1:]), ""])
+            if highlight.note.strip():
+                lines = _annotation_text(highlight.note.strip())
+                metadata.extend([f"- {label('批注')}{colon}{lines[0]}", *(f"  {line}" for line in lines[1:]), ""])
     shownotes = description_markdown(source)
     if content == "full" and shownotes:
         metadata.extend(["", "## " + (label("节目简介") if edition else "Shownotes"), "", shownotes])

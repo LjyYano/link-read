@@ -1,8 +1,9 @@
-import { ArrowRight, ArrowUp, Check, CircleAlert, Copy, FileText, Globe, LoaderCircle, Square, Trash2, Wrench, X } from "lucide-react"
+import { ArrowRight, ArrowUp, Check, ChevronDown, CircleAlert, Copy, FileText, Globe, LoaderCircle, Square, Trash2, Wrench, X } from "lucide-react"
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { providerNames, type ArticleChatCitation, type ArticleChatContext, type ArticleChatMessage, type ArticleChatMode } from "./api"
 import { isProvider } from "./aiTools"
-import { parseChatAnswer, type AnswerInline, type ArticleChatSession, type PendingArticleChat } from "./articleChatState"
+import { cleanStreamingAnswer, parseChatAnswer, type AnswerInline, type ArticleChatOverride, type ArticleChatSession, type PendingArticleChat } from "./articleChatState"
+import { filterCliModels, isValidCliModel, type CliModelCatalog } from "./cliModels"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { locale, tr, translateDetail } from "./language.ts"
 import { articleChatToolLabel, type ArticleChatConfiguration } from "./useArticleChat"
@@ -11,6 +12,13 @@ import "./article-chat.css"
 export type ArticleChatPanelProps = {
   session: ArticleChatSession
   configuration: ArticleChatConfiguration
+  defaultConfiguration: ArticleChatConfiguration
+  providerChoices: ArticleChatConfiguration[]
+  cliModelCatalog?: CliModelCatalog
+  modelOverride: ArticleChatOverride
+  onChangeModelOverride: (override: ArticleChatOverride) => void
+  pickerOpen: boolean
+  onPickerOpenChange: (open: boolean) => void
   answerMode: ArticleChatMode
   useCliTools: boolean
   focusRequest: number
@@ -68,6 +76,7 @@ function UserQuestion({ question, context, onJumpCue }: {
 }
 
 type AnswerActions = Pick<ArticleChatPanelProps, "onJumpCitation" | "onOpenExternal">
+const noCitations: readonly ArticleChatCitation[] = []
 
 function renderInline(nodes: AnswerInline[], actions: AnswerActions): ReactNode {
   return nodes.map((node, index) => {
@@ -89,13 +98,26 @@ function renderInline(nodes: AnswerInline[], actions: AnswerActions): ReactNode 
   })
 }
 
+function AnswerProse({ text, citations = noCitations, ...actions }: AnswerActions & {
+  text: string; citations?: readonly ArticleChatCitation[]
+}) {
+  const blocks = useMemo(() => parseChatAnswer(text, citations), [text, citations])
+  return <div className="chat-prose">
+    {blocks.map((block, index) => {
+      if (block.type === "paragraph") return <p key={index}>{renderInline(block.children, actions)}</p>
+      if (block.type === "heading") return <h4 key={index} className="chat-answer-heading">{renderInline(block.children, actions)}</h4>
+      const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item, actions)}</li>)
+      return block.ordered ? <ol key={index} start={block.start}>{items}</ol> : <ul key={index}>{items}</ul>
+    })}
+  </div>
+}
+
 function AssistantAnswer({ message, followUps, canAsk, onFollowUp, ...actions }: AnswerActions & {
   message: ArticleChatMessage
   followUps: string[]
   canAsk: boolean
   onFollowUp: (question: string) => void
 }) {
-  const blocks = useMemo(() => parseChatAnswer(message.content, message.citations), [message.content, message.citations])
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle")
   const copyTimer = useRef<number>(undefined)
   useEffect(() => () => window.clearTimeout(copyTimer.current), [])
@@ -115,14 +137,7 @@ function AssistantAnswer({ message, followUps, canAsk, onFollowUp, ...actions }:
   }
 
   return <div className="chat-answer" role="group" aria-label={tr("AI answer")}>
-    <div className="chat-prose">
-      {blocks.map((block, index) => {
-        if (block.type === "paragraph") return <p key={index}>{renderInline(block.children, actions)}</p>
-        if (block.type === "heading") return <h4 key={index} className="chat-answer-heading">{renderInline(block.children, actions)}</h4>
-        const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item, actions)}</li>)
-        return block.ordered ? <ol key={index} start={block.start}>{items}</ol> : <ul key={index}>{items}</ul>
-      })}
-    </div>
+    <AnswerProse text={message.content} citations={message.citations} {...actions} />
     {message.citations.length > 0 && <div className="chat-sources">
       <h3>{tr("Sources")}</h3>
       <ul>{message.citations.map(citation => <li key={citation.id}>
@@ -150,6 +165,145 @@ function AssistantAnswer({ message, followUps, canAsk, onFollowUp, ...actions }:
     {followUps.length > 0 && <div className="chat-follow-ups" role="group" aria-label={tr("Follow-up questions")}>
       {followUps.map(question => <button type="button" key={question} disabled={!canAsk}
         onClick={() => onFollowUp(question)}>{question}</button>)}
+    </div>}
+  </div>
+}
+
+function StreamingAnswer({ pending, stopping, onStop, ...actions }: AnswerActions & {
+  pending: PendingArticleChat; stopping: boolean; onStop: () => void
+}) {
+  return <div className="chat-answer is-streaming" role="group" aria-label={tr("AI answer in progress")}>
+    <AnswerProse text={cleanStreamingAnswer(pending.streamingText)} {...actions} />
+    <div className="chat-answer-footer chat-stream-footer">
+      <span role="status">{stopping ? tr("Stopping…") : tr("Generating…")}</span>
+      {pending.toolLabel && <span className="chat-truncate" title={pending.toolLabel}>{pending.toolLabel}</span>}
+      <button type="button" className="chat-quiet" disabled={stopping} onClick={onStop}>{tr("Stop")}</button>
+    </div>
+  </div>
+}
+
+function ChatModelOptions({ configuration, catalog, onSelect }: {
+  configuration: ArticleChatConfiguration
+  catalog?: CliModelCatalog
+  onSelect: (model: string) => void
+}) {
+  const [draft, setDraft] = useState("")
+  const { model } = configuration
+  const cliDefault = catalog?.defaultModel
+  const options = filterCliModels(catalog?.models ?? [], draft, model)
+  const custom = draft.trim()
+  const valid = isValidCliModel(draft) && isValidCliModel(custom)
+  return <div className="chat-model-options" role="group" aria-label={tr("Model")}>
+    <form className="chat-model-input" onSubmit={event => {
+      event.preventDefault()
+      if (valid) onSelect(custom)
+    }}>
+      <input value={draft} onChange={event => setDraft(event.target.value)} aria-label={tr("Model ID")}
+        placeholder={tr("Search or enter a model ID")} autoComplete="off" />
+      <button type="submit" className="chat-quiet" disabled={!valid}>{tr("Use model")}</button>
+    </form>
+    <div className="chat-model-list">
+      <button type="button" className="chat-model-row" aria-pressed={!model} onClick={() => onSelect("")}>
+        <span className="chat-truncate">{tr("CLI default")}</span>
+        {cliDefault && <span className="chat-truncate chat-model-secondary">{cliDefault}</span>}
+        {!model && <Check size={14} aria-hidden="true" />}
+      </button>
+      {options.map(option => <button type="button" key={option.id} className="chat-model-row"
+        title={option.id} aria-pressed={model === option.id} onClick={() => onSelect(option.id)}>
+        <span className="chat-truncate">{option.label}</span>
+        {model === option.id && <Check size={14} aria-hidden="true" />}
+      </button>)}
+    </div>
+  </div>
+}
+
+function ChatModelPicker({ configuration, defaultConfiguration, providerChoices, cliModelCatalog, modelOverride,
+  onChangeModelOverride, pickerOpen, onPickerOpenChange, onOpenAiSettings }: Pick<ArticleChatPanelProps,
+    "configuration" | "defaultConfiguration" | "providerChoices" | "cliModelCatalog" | "modelOverride"
+    | "onChangeModelOverride" | "pickerOpen" | "onPickerOpenChange" | "onOpenAiSettings">) {
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const popover = useRef<HTMLDivElement>(null)
+  const toolLabel = articleChatToolLabel(configuration)
+  const restoreFocus = useRef(false)
+
+  useLayoutEffect(() => {
+    if (pickerOpen) {
+      restoreFocus.current = true
+      popover.current?.querySelector("button")?.focus({ preventScroll: true })
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false
+      trigger.current?.focus({ preventScroll: true })
+    }
+  }, [pickerOpen])
+
+  useEffect(() => {
+    if (!pickerOpen) return
+    function outside(event: Event) {
+      if (!(event.target instanceof Node) || root.current?.contains(event.target)) return
+      restoreFocus.current = false
+      onPickerOpenChange(false)
+    }
+    function onBlur() {
+      window.requestAnimationFrame(() => {
+        if (document.activeElement instanceof HTMLIFrameElement && popover.current) {
+          restoreFocus.current = false
+          onPickerOpenChange(false)
+        }
+      })
+    }
+    document.addEventListener("pointerdown", outside, true)
+    window.addEventListener("blur", onBlur)
+    return () => {
+      document.removeEventListener("pointerdown", outside, true)
+      window.removeEventListener("blur", onBlur)
+    }
+  }, [pickerOpen, onPickerOpenChange])
+
+  function select(override: ArticleChatOverride) {
+    onChangeModelOverride(override)
+    onPickerOpenChange(false)
+  }
+
+  return <div className="chat-model-picker" ref={root}>
+    <button type="button" ref={trigger} className="chat-tool-pill" aria-haspopup="dialog" aria-expanded={pickerOpen}
+      aria-controls={pickerOpen ? "chat-model-popover" : undefined} aria-label={tr("Switch Q&A model")}
+      title={tr("Switch Q&A model")} onClick={() => onPickerOpenChange(!pickerOpen)}>
+      {modelOverride && <span className="chat-model-dot" data-ready="true" role="img" aria-label={tr("Using a dedicated Q&A model")} />}
+      <span className="chat-truncate">{toolLabel}</span>
+      <ChevronDown size={13} aria-hidden="true" />
+    </button>
+    {pickerOpen && <div ref={popover} id="chat-model-popover" className="chat-model-popover" role="dialog" aria-label={tr("Switch Q&A model")}>
+      <button type="button" className="chat-model-row chat-model-default" aria-pressed={!modelOverride} onClick={() => select(null)}>
+        <span className="chat-model-default-copy">
+          <span className="chat-truncate">{tr("Follow AI Generation default")}</span>
+          <span className="chat-truncate chat-model-secondary">{articleChatToolLabel(defaultConfiguration)}</span>
+        </span>
+        {!modelOverride && <Check size={14} aria-hidden="true" />}
+      </button>
+      <div className="chat-model-providers" role="group" aria-label={tr("AI tool")}>
+        {providerChoices.map(choice => {
+          const ready = choice.ready && !choice.toolWarning
+          const selected = modelOverride?.provider === choice.provider
+          return <button type="button" key={choice.provider} className="chat-model-row" aria-pressed={selected}
+            disabled={!ready} title={choice.toolWarning}
+            onClick={() => { if (!selected) onChangeModelOverride({ provider: choice.provider, model: choice.model }) }}>
+            <span aria-hidden="true" className="chat-model-dot" data-ready={ready} />
+            <span className="chat-truncate">{choice.providerLabel}</span>
+            {choice.toolWarning && <span className="chat-truncate chat-model-secondary">{tr("Unavailable")}</span>}
+            {selected && <Check size={14} aria-hidden="true" />}
+          </button>
+        })}
+      </div>
+      {configuration.provider !== "api" && configuration.ready && !configuration.toolWarning &&
+        <ChatModelOptions key={configuration.provider} configuration={configuration} catalog={cliModelCatalog}
+          onSelect={model => select({ provider: configuration.provider, model })} />}
+      <footer className="chat-model-footer">
+        <button type="button" className="chat-model-row" onClick={() => {
+          onPickerOpenChange(false)
+          onOpenAiSettings()
+        }}>{tr("Open AI settings…")}</button>
+      </footer>
     </div>}
   </div>
 }
@@ -182,7 +336,7 @@ function Waiting({ pending, stopping, onStop }: { pending: PendingArticleChat; s
 
 export function ArticleChatPanel({ session, configuration, answerMode, useCliTools, focusRequest, onClose, onOpenAiSettings,
   onChangeAnswerMode, onToggleUseCliTools, onOpenExternal, onDraft, onAttach, onAsk, onStop, onClear, onReload,
-  onJumpCue, onJumpCitation }: ArticleChatPanelProps) {
+  onJumpCue, onJumpCitation, ...modelPicker }: ArticleChatPanelProps) {
   const composer = useRef<HTMLTextAreaElement>(null)
   const thread = useRef<HTMLDivElement>(null)
   const keepLatest = useRef(true)
@@ -192,7 +346,6 @@ export function ArticleChatPanel({ session, configuration, answerMode, useCliToo
   const [stopError, setStopError] = useState("")
   const { messages, pending, draft, attachedContext, lastFailed, error, loadError, status } = session
   const { toolWarning, ready } = configuration
-  const toolLabel = articleChatToolLabel(configuration)
   const showCliTools = answerMode === "web" && configuration.provider !== "api"
   const composerHint = !ready ? tr("Checking AI settings…")
     : answerMode === "article" ? (locale() === "zh-CN" ? tr("Grounded in this article") : tr("Article only"))
@@ -248,7 +401,7 @@ export function ArticleChatPanel({ session, configuration, answerMode, useCliToo
   return <aside className="article-chat-panel" id="article-chat-panel" aria-labelledby="article-chat-title">
     <header className="chat-header">
       <h2 id="article-chat-title">{tr("Ask AI")}</h2>
-      <span className="chat-tool-pill chat-truncate" title={toolLabel}>{toolLabel}</span>
+      <ChatModelPicker configuration={configuration} onOpenAiSettings={onOpenAiSettings} {...modelPicker} />
       <div className="chat-header-actions">
         <button className="chat-icon" type="button" aria-label={tr("Clear conversation")} title={tr("Clear conversation")}
           disabled={status !== "ready" || !messages.length || Boolean(pending)} onClick={event => {
@@ -298,7 +451,10 @@ export function ArticleChatPanel({ session, configuration, answerMode, useCliToo
           onOpenExternal={onOpenExternal} followUps={message === latestAnswer ? message.followUps : []} onFollowUp={ask} />)}
       {pending && <>
         <UserQuestion question={pending.question} context={pending.context} onJumpCue={onJumpCue} />
-        <Waiting pending={pending} stopping={stopping} onStop={() => void stop()} />
+        {pending.streamingText
+          ? <StreamingAnswer pending={pending} stopping={stopping} onStop={() => void stop()}
+            onJumpCitation={onJumpCitation} onOpenExternal={onOpenExternal} />
+          : <Waiting pending={pending} stopping={stopping} onStop={() => void stop()} />}
         {stopError && <p className="chat-inline-error" role="alert">{stopError}</p>}
       </>}
       {error && lastFailed && <>

@@ -13,12 +13,14 @@ from .covers import COVER_FILENAMES
 from .errors import LinkReadError
 from .fs_safe import is_regular_file, open_regular_fd, read_regular_file
 from .storage import write_text
+from .user_highlights import USER_HIGHLIGHTS_FILENAME
 
 
 # Bump when a packaged metadata/renderer algorithm changes without asset changes.
-CACHE_VERSION = 27
+CACHE_VERSION = 29
 READER_MANIFEST = ".reader-cache.json"
 LIBRARY_INDEX = ".library-index.json"
+INDEX_VERSION = 29
 _DERIVED = {".reader.html", READER_MANIFEST}
 # macOS <sys/stat.h> SF_DATALESS: iCloud Drive File Provider placeholder file.
 _MACOS_SF_DATALESS = 0x40000000
@@ -39,10 +41,19 @@ _RENDER_RELEVANT_MODULES = frozenset({
     "source_notes.py",
     "storage.py",
     "translation.py",
+    "user_highlights.py",
 })
 
 
-def _is_archive_input_name(name: str) -> bool:
+def library_tags(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(tag.strip() for tag in value if isinstance(tag, str) and tag.strip()))[:4]
+
+
+def _is_archive_input_name(name: str, *, reader: bool = False) -> bool:
+    if name == USER_HIGHLIGHTS_FILENAME:
+        return reader
     if name in _DERIVED or name == ".article-chat.json" or name.startswith(".linkread-"):
         return False
     if name == "mindmap-links.json" or name.endswith(".mindmap-links.json"):
@@ -64,7 +75,7 @@ def materialize_dataless_archive(folder: Path) -> bool:
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
-                if not _is_archive_input_name(entry.name):
+                if not _is_archive_input_name(entry.name, reader=True):
                     continue
                 try:
                     info = entry.stat(follow_symlinks=False)
@@ -88,7 +99,7 @@ def materialize_dataless_archive(folder: Path) -> bool:
     return materialized
 
 
-def archive_signature(folder: Path) -> str:
+def archive_signature(folder: Path, *, reader: bool = False) -> str:
     """Detect changed content, atomic replacement and new/deleted sidecars cheaply.
 
     ctime/inode accompany mtime and size: an editor preserving mtime or replacing
@@ -101,7 +112,7 @@ def archive_signature(folder: Path) -> str:
     rows.append(["/", info.st_dev, info.st_ino])
     with os.scandir(folder) as entries:
         for entry in entries:
-            if not _is_archive_input_name(entry.name):
+            if not _is_archive_input_name(entry.name, reader=reader):
                 continue
             # On Windows, DirEntry.stat does not fill in the volume or file ID.
             info = os.lstat(entry.path) if os.name == "nt" else entry.stat(follow_symlinks=False)

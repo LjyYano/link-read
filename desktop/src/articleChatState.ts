@@ -1,8 +1,11 @@
 import type { ArticleChatAnswer, ArticleChatCitation, ArticleChatContext, ArticleChatData, ArticleChatMode, GenerationFailure } from "./api.ts"
+import { isProvider, type Provider } from "./aiTools.ts"
+import { isValidCliModel } from "./cliModels.ts"
 
 type ChatQuestion = { question: string; context: ArticleChatContext | null }
 export type PendingArticleChat = ChatQuestion & {
   requestId: string; startedAt: number; toolLabel?: string; answerMode: ArticleChatMode; usedCliTools: boolean
+  streamingText: string
 }
 export type ArticleChatSession = {
   status: "idle" | "loading" | "ready" | "error"
@@ -19,6 +22,27 @@ export type ArticleChatSessions = Record<string, ArticleChatSession>
 
 const chatModeKey = "linkread.articleChat.mode"
 const chatUseCliToolsKey = "linkread.articleChat.useCliTools"
+const chatOverrideKey = "linkread.articleChat.override"
+
+export type ArticleChatOverride = { provider: Provider; model: string } | null
+
+function sanitizeChatOverride(value: unknown): ArticleChatOverride {
+  if (!value || typeof value !== "object" || !("provider" in value) || !isProvider(value.provider)
+    || !("model" in value) || typeof value.model !== "string" || /[\u0000-\u001f\u007f-\u009f]/.test(value.model)) return null
+  const model = value.model.trim()
+  if (value.provider === "api" ? !model || Array.from(model).length > 256 : model && !isValidCliModel(model)) return null
+  return { provider: value.provider, model }
+}
+
+export function loadArticleChatOverride(storage?: Pick<Storage, "getItem">): ArticleChatOverride {
+  try { return sanitizeChatOverride(JSON.parse((storage ?? localStorage).getItem(chatOverrideKey) ?? "null")) }
+  catch { return null }
+}
+
+export function saveArticleChatOverride(override: ArticleChatOverride, storage?: Pick<Storage, "setItem">): void {
+  try { (storage ?? localStorage).setItem(chatOverrideKey, JSON.stringify(sanitizeChatOverride(override))) }
+  catch { /* Keep the preference in memory when storage is unavailable. */ }
+}
 
 export function loadArticleChatMode(storage?: Pick<Storage, "getItem">): ArticleChatMode {
   try { return (storage ?? localStorage).getItem(chatModeKey) === "article" ? "article" : "web" }
@@ -91,14 +115,33 @@ export function clearContext(sessions: ArticleChatSessions, articleId: string) {
   return updateSession(sessions, articleId, session => session.attachedContext ? { ...session, attachedContext: null } : session)
 }
 
-export function beginAsk(sessions: ArticleChatSessions, articleId: string, pending: PendingArticleChat) {
+export function beginAsk(sessions: ArticleChatSessions, articleId: string, pending: Omit<PendingArticleChat, "streamingText">) {
   return updateSession(sessions, articleId, session => {
     const question = pending.question.trim()
     if (session.pending || !question) return session
     const sentDraft = question === session.draft.trim() && pending.context === session.attachedContext
-    return { ...session, pending: { ...pending, question }, error: null, lastFailed: null,
+    return { ...session, pending: { ...pending, question, streamingText: "" }, error: null, lastFailed: null,
       draft: sentDraft ? "" : session.draft, attachedContext: sentDraft ? null : session.attachedContext }
   })
+}
+
+export function appendAskDelta(sessions: ArticleChatSessions, articleId: string, requestId: string, delta: string) {
+  if (!delta) return sessions
+  return updateSession(sessions, articleId, session => session.pending?.requestId === requestId
+    ? { ...session, pending: { ...session.pending, streamingText: session.pending.streamingText + delta } } : session)
+}
+
+export function cleanStreamingAnswer(raw: string): string {
+  const prose = raw.replace(/<follow_ups(?:>|\s|$)[\s\S]*$/i, "")
+    .replace(/[ \t]*\[\[cue:[^\]\r\n]*\]\](?=[\s.,!?;:。，！？、；：)）])/gi, "")
+    .replace(/\[\[cue:.*?(?:\]\]|(?=\r?$))/gim, "")
+  const lower = prose.toLowerCase()
+  for (const marker of ["<follow_ups>", "[[cue:"]) {
+    for (let length = marker.length - 1; length > 0; length--) {
+      if (lower.endsWith(marker.slice(0, length))) return prose.slice(0, -length).trimEnd()
+    }
+  }
+  return prose.trimEnd()
 }
 
 export function finishAsk(sessions: ArticleChatSessions, articleId: string, requestId: string, answer: ArticleChatAnswer) {
